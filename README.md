@@ -16,19 +16,19 @@ work and launch an agent in the workspace its workflow requires.
 Paste the one-use code from the terminal. With a configured user email you
 can file and triage issues, preview launches and steer sessions; otherwise
 the console is read-only.
-Use `--no-open` for a headless URL or `--terminal` for the deprecated dashboard shown below.
+Use `--no-open` for a headless URL or `--json` for a snapshot.
 [`trk dashboard --tailscale`](docs/install-upgrade.md#private-https-with-tailscale)
 gives a trusted phone or laptop the same access over private HTTPS.
 **Pairing can authorize code execution on the tracker host.**
 
-[![Terminal tour: independent work and a Harbor checkout](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
-
-[Complete tour and local playback](docs/dashboard-tour.md) ·
-[Offline player](docs/media/dashboard/index.html) · [Asciicast](docs/media/dashboard/tour.cast)
+**Try it:** press `/` to find visible work or `Ctrl`/`⌘`+`K` to jump to an exact
+`#ID`. Press `G` for the blocker graph, `W` for Automation and `?` for shortcuts.
+Follow the [browser walkthrough](docs/install-upgrade.md#try-the-web-dashboard)
+to file a checkout issue, preview a launch and recover from an interrupted write.
 
 **Beta software.** Keep backups of the tracker home. The versioned JSON envelope
 (`schema_version` and error codes) is intended to be stable.
-Config keys, seed prompts, the database schema across versions, and the Herdr mod
+Config keys, seed prompts and the database schema across versions
 may change without notice.
 
 **Coming from project trackers?** Keep their binaries and data intact. `trk install`
@@ -206,7 +206,7 @@ or browse the chapter sources below.
 - [Configuration, harnesses, and templates](docs/configuration.md)
 - [Schema-2 authoring](docs/config-schema-2.md) and [standard compute](docs/standard-compute.md)
 - [Web dashboard](docs/install-upgrade.md#try-the-web-dashboard)
-- Legacy dashboards: [Terminal tour](docs/dashboard-tour.md) · [Herdr](docs/herdr.md)
+- [Herdr launcher and old panel cleanup](docs/herdr.md)
 - [Cleanup](docs/cleanup.md)
 - [Development and implementation notes](docs/development.md)
 - [Design and state machine](docs/design.md)

@@ -33,6 +33,9 @@ interface Issue extends Edge {
 }
 export interface Row extends Issue {
   group: typeof groups[number][0];
+  tags: string[];
+  updated_at: string;
+  created_at: string;
   attention: string[];
   blocked_by: Edge[];
   session: { run_id?: string; actor: string; agent: string | null; alive: boolean | null } | null;
@@ -83,6 +86,7 @@ export interface Snapshot {
 export interface GraphIssue {
   id: string; title: string; state: string; close_reason: string | null;
   priority: string; repository_id: string | null; epic: string | null; blocker_mode: 'all' | 'any';
+  tags: string[];
 }
 
 export interface Navigation {

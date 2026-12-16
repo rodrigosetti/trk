@@ -11,18 +11,12 @@ or `--target-dir` at the primary checkout. Seed-dependent tests materialize the
 installer's embedded defaults in temporary directories, so their binaries also
 work after the checkout they were compiled in has been removed.
 
-GitHub Actions runs the workspace tests, lint, and Herdr mod tests on
+GitHub Actions runs the workspace tests, lint and web console checks on
 `ubuntu-latest` and `macos-latest` for pushes and pull requests. The Rust matrix
 covers both the minimum supported Rust version (MSRV), read from
-`workspace.package.rust-version` in `Cargo.toml`, and current stable. Herdr mod
-tests use Node.js 24 and
-`node --experimental-vm-modules --test herdr/mods/*/*.test.mjs`.
-
-The mod suite requires Cargo: its contract regression builds the current CLI in
-the worktree's `target/`, initializes a disposable user tracker, and renders real
-dashboard/detail envelopes and a note submitted through the dashboard. Keep this
-consumer test in step with JSON schema changes; fabricated envelopes alone cannot
-detect a stale embedded mod version.
+`workspace.package.rust-version` in `Cargo.toml`, and current stable. The
+Linux stable job also exercises the embedded dashboard in Chrome using the
+newly built CLI and disposable tracker homes.
 
 ### Web console
 
@@ -53,7 +47,8 @@ through a private CLI fixture and a loopback TLS proxy. It doesn't use a
 real tailnet or verify device policy or certificate issuance.
 Run `npm run smoke -- /absolute/path/to/trk --navigation` for the keyboard
 navigation trial. It covers cross-repository graph paths, scoped epic progress,
-saved views and reconnect behavior without starting a worker or queue. Inspect
+tag filters, sort and fold controls, saved views and reconnect behavior
+without starting a worker or queue. Inspect
 `target/console-graph-{wide,small}.png`; the trial substitutes the browser's
 desktop notification boundary so it can check denied and granted permission
 and notification clicks without showing real desktop alerts.
@@ -99,12 +94,12 @@ Never repoint a managed session. Follow the [human cutover runbook](install-upgr
 | Catalog and prompts | `schema2`, core `config_v2` and agent `plan_prompt` retain user and optional primary-checkout graphs and declaring bundle identities. Exercise both filing defaults, including independent work inside a checkout with invalid configuration. Keep configuration targets separate from workspaces. |
 | Launch identity | CLI `commands/{claims,agents,install/guided,upgrade/semantic}` and `run/schema2` distinguish invocation Git, selected primary, component cwd and session files. `launcher`, `rex`, `herdr`, `session`, `run_status` and core `run`, `rex`, `worker`, `wake` retain profile, destination, run, claim and generation bindings. `gates` inspects actual worktree metadata; `check/gate` and the branch handlers use pinned context, not current cwd. |
 | Locks and cleanup | Queue, worker and GC reservations are installation-owned. Propagate `TRK_HOME` to children; use the recorded run, checkout and actual paths to establish ownership before removal. Test missing and changed identities. |
-| IDs and clients | Keep exact string IDs and nullable repository data separate in CLI, JSON, dashboard, Herdr and agent prompts. Check leading zeroes, `#ID` mentions, historical import lookup, `observe`, branch naming and gate bindings together. |
+| IDs and clients | Keep exact string IDs and nullable repository data separate in CLI, JSON, browser and agent prompts. Check leading zeroes, `#ID` mentions, historical import lookup, `observe`, branch naming and gate bindings together. |
 
 Edit `skills/trk/` and its references in source. Build the CLI, run its `install`
 in an isolated home and compare the resulting `.agents/skills/trk` tree with
 the source. Do not edit a generated skill or refresh a live package for a test.
-For terminal UI changes, [record and replay the dashboard tour](dashboard-tour.md).
+For dashboard changes, exercise the [browser workflows](#web-console).
 
 ### Offline import fixture matrix
 
@@ -175,8 +170,7 @@ rehearsal may still carry that Cargo version; identify builds by commit.
 2. Promote the **Unreleased** section of [CHANGELOG.md](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
    to that version and date. Commit and land these changes before tagging.
 3. Record the full candidate commit SHA. Run `cargo test --workspace --locked`,
-   `cargo lint`, and
-   `node --experimental-vm-modules --test herdr/mods/trk/main.test.mjs` on that exact
+   `cargo lint`, and the [web console checks and browser trials](#web-console) on that exact
    commit. Resolve failures before proceeding. Rehearse **Release archives** on a
    remote branch with `workflow_dispatch` (never publishing), and record its URL,
    head SHA and outcome, or the access blocker.
@@ -192,7 +186,7 @@ rehearsal may still carry that Cargo version; identify builds by commit.
    into a temporary directory under this worktree's `target/`. Use isolated
    `HOME`, `TRK_HOME`, configuration directories and `PATH` for the binary's smoke
    check, without inherited tracker/session variables. Keep the build cache in this
-   worktree; do not invoke the live binary or refresh its Herdr mod.
+   worktree; do not invoke the live binary or change launcher settings.
 5. **Human only:** after landing, confirm the landing receipt identifies the exact
    candidate SHA verified above, and that it is an ancestor of `main`. Pending
    landing is not release readiness. If integration creates a different commit,
@@ -417,7 +411,7 @@ do not maintain parallel release pipelines.
 
 `seed/` holds installation settings; `bundles/standard/` holds the standard
 catalog, prompts and gates. `skills/trk/` supplies shared agent guidance.
-`herdr/` holds the Herdr mod and layout, embedded the same way.
+`web/` holds the embedded browser console and its Playwright trials.
 
 ## Notes on the implementation
 

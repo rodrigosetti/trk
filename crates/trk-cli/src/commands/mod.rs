@@ -4,7 +4,6 @@ mod create;
 mod edit;
 mod epic;
 mod fields;
-mod herdr;
 mod history;
 pub(crate) mod import;
 mod install;
@@ -30,7 +29,7 @@ use trk_core::view::With;
 
 use crate::env::Env;
 use crate::render::{Format, Out, Renderer};
-use crate::{Cmd, Global, HerdrCmd, ImportCmd, QueueCmd, check, dashboard, gc, herdr_ui, run};
+use crate::{Cmd, Global, ImportCmd, QueueCmd, check, dashboard, gc, run};
 
 /// A value given as text, `@file`, or `@-` for stdin.
 fn read_value(v: &str) -> Result<String> {
@@ -119,21 +118,6 @@ pub(super) fn dispatch(
         } => return crate::server::stop(),
         _ => {}
     }
-    // The mod is machine-wide: installing and removing it need no project.
-    let cmd = match cmd {
-        Cmd::Herdr {
-            cmd: HerdrCmd::Install { if_installed },
-        } => {
-            return herdr_ui::install(
-                &herdr_ui::app_home(),
-                herdr_ui::InstallOpts { if_installed },
-            );
-        }
-        Cmd::Herdr {
-            cmd: HerdrCmd::Uninstall { force },
-        } => return herdr_ui::uninstall(&herdr_ui::app_home(), force),
-        cmd => cmd,
-    };
     let readonly = matches!(
         &cmd,
         Cmd::Gates { .. }
@@ -162,13 +146,7 @@ pub(super) fn dispatch(
     let env = if matches!(
         cmd,
         Cmd::Queue { .. } | Cmd::Wait { .. } | Cmd::Gates { .. } | Cmd::Server { .. }
-    ) || (matches!(
-        cmd,
-        Cmd::Dashboard {
-            terminal: false,
-            ..
-        }
-    ) && r.format == Format::Pretty)
+    ) || (matches!(cmd, Cmd::Dashboard { .. }) && r.format == Format::Pretty)
     {
         Env::installation(g)?
     } else if readonly {
@@ -225,10 +203,6 @@ pub(super) fn dispatch(
             unreachable!()
         }
         Cmd::Repo { cmd } => repo::run(&env, cmd),
-        Cmd::Herdr {
-            cmd: HerdrCmd::Open { split, space },
-        } => herdr::open(&env, split, space),
-        Cmd::Herdr { .. } => unreachable!(),
         Cmd::List { .. } | Cmd::Ready { .. } => list::run(&env, cmd),
         Cmd::Show { .. } => show::run(&env, cmd),
         Cmd::Observe {
@@ -365,7 +339,6 @@ pub(super) fn dispatch(
         Cmd::Server { cmd } => crate::server::command(env, r, cmd),
         Cmd::Dashboard {
             repo,
-            terminal,
             no_open,
             tailscale,
             wait_change,
@@ -385,7 +358,7 @@ pub(super) fn dispatch(
                 return Err(bad_args("--no-open requires pretty output"));
             }
             let checkout = repo.as_deref().map(Checkout::discover).transpose()?;
-            if !terminal && r.format == Format::Pretty {
+            if r.format == Format::Pretty {
                 if revive_queue {
                     check::lifecycle::revive(&env)?;
                 }
@@ -394,7 +367,6 @@ pub(super) fn dispatch(
             dashboard::dashboard(
                 &env,
                 checkout.as_ref(),
-                r.format != Format::Pretty,
                 wait_change.as_deref(),
                 timeout.as_deref(),
                 revive_queue,

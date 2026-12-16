@@ -21,27 +21,29 @@ struct Node {
     epic: Option<String>,
     repository_id: Option<String>,
     blocker_mode: String,
+    tags: Vec<String>,
 }
 
 pub fn index(c: &Ctx<'_>) -> Result<Navigation> {
-    let mut issues = c.conn.prepare(
-        "SELECT id, title, state, close_reason, priority, epic, repository_id, blocker_mode
+    let mut statement = c.conn.prepare(
+        "SELECT id, title, state, close_reason, priority, epic, repository_id, blocker_mode, tags
          FROM issue ORDER BY id",
     )?;
-    let issues = issues
-        .query_map([], |r| {
-            Ok(Node {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                state: r.get(2)?,
-                close_reason: r.get(3)?,
-                priority: r.get(4)?,
-                epic: r.get(5)?,
-                repository_id: r.get(6)?,
-                blocker_mode: r.get(7)?,
-            })
-        })?
-        .collect::<std::result::Result<_, _>>()?;
+    let mut rows = statement.query([])?;
+    let mut issues = Vec::new();
+    while let Some(r) = rows.next()? {
+        issues.push(Node {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            state: r.get(2)?,
+            close_reason: r.get(3)?,
+            priority: r.get(4)?,
+            epic: r.get(5)?,
+            repository_id: r.get(6)?,
+            blocker_mode: r.get(7)?,
+            tags: serde_json::from_str(&r.get::<_, String>(8)?)?,
+        });
+    }
     let mut edges = c
         .conn
         .prepare("SELECT src, dst FROM dep ORDER BY src, dst")?;

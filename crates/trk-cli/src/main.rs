@@ -11,7 +11,6 @@ mod gates;
 mod gc;
 mod graph;
 mod herdr;
-mod herdr_ui;
 mod install_source;
 mod launcher;
 mod query;
@@ -568,7 +567,7 @@ enum Cmd {
     #[command(
         visible_alias = "dash",
         after_help = "Paste the one-use code in the browser. Local starts on demand; stop with trk server stop.\n\
-        Use --no-open to skip the browser, or --terminal for the deprecated TUI.\n\
+        Use --no-open to print the URL without launching a browser.\n\
         --tailscale pairs trusted devices with the same access as local. Repeat it to pair another device.\n\
         WARNING: With [user] email configured, pairing can authorize code execution on this host.\n\
         Without it, pairing is read-only. Restrict tailnet access to trusted devices on TCP 8444.\n\
@@ -580,14 +579,11 @@ enum Cmd {
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         /// Share the full dashboard over private HTTPS via Tailscale Serve (port 8444)
-        #[arg(long, conflicts_with_all = ["terminal", "json", "revive_queue"])]
+        #[arg(long, conflicts_with_all = ["json", "revive_queue"])]
         tailscale: bool,
         /// Print the URL without opening a browser; show the code on a terminal only
-        #[arg(long, conflicts_with_all = ["terminal", "json"])]
+        #[arg(long, conflicts_with = "json")]
         no_open: bool,
-        /// Use the deprecated interactive terminal dashboard until web parity
-        #[arg(long)]
-        terminal: bool,
         /// Revive an enabled queue with no live runner or supervisor (human only)
         #[arg(long)]
         revive_queue: bool,
@@ -653,17 +649,6 @@ enum Cmd {
     Tag {
         #[command(subcommand)]
         cmd: TagCmd,
-    },
-    /// Deprecated Herdr dashboard panel; prefer `trk dashboard`
-    #[command(
-        after_help = "`trk herdr install` installs the dashboard and companion mods and the trk layout without activating it.\n\
-        Activate: herdr-app do layout.switch --name trk; revert: --name main.\n\
-        The trk layout adds a fixed first dashboard tab to every space, including non-Git folders.\n\
-        `trk herdr open` instead opens an ordinary, closable dashboard as a tab or split."
-    )]
-    Herdr {
-        #[command(subcommand)]
-        cmd: HerdrCmd,
     },
     /// Resolved actor, installation and effective catalog
     Whoami {
@@ -880,31 +865,6 @@ impl DepArgs {
             )
         }
     }
-}
-
-#[derive(Subcommand)]
-enum HerdrCmd {
-    /// Install or refresh the mods and trk layout (activate with layout.switch --name trk)
-    Install {
-        /// Only refresh an existing installation
-        #[arg(long)]
-        if_installed: bool,
-    },
-    /// Open or reveal the user dashboard in a Herdr space
-    Open {
-        /// Beside this terminal's pane instead of as a tab
-        #[arg(long, value_parser = ["right", "down"])]
-        split: Option<String>,
-        /// Space ID from `herdr-app ls` (default: this terminal's space, else a unique folder match)
-        #[arg(long)]
-        space: Option<String>,
-    },
-    /// Remove the mods and unedited trk layout; preserve personal overrides
-    Uninstall {
-        /// Remove an edited layout too
-        #[arg(long)]
-        force: bool,
-    },
 }
 
 #[derive(Subcommand)]

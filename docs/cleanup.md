@@ -67,7 +67,7 @@ recovery, preview again with `trk gc ID --dry-run`. Herdr retains dedicated-spac
 cleanup for worktree sessions, protecting your current space and other issues'
 active or waiting sessions. Shared project-space sessions record their ownership:
 closing marks only the issue tab, and GC closes only the recorded issue terminal's
-pane, preserving the dashboard, project space, other issue tabs and user-created
+pane, preserving the project space, unrelated tabs (including old panels) and user-created
 splits. Uncertain ownership is skipped rather than deleting a tab or space.
 The last pane of the last native tab is retained because closing it would also
 close the shared project space.

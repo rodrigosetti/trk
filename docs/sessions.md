@@ -22,7 +22,6 @@ trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run # preview the
 trk sessions                          # active and waiting sessions, terminal presence
 trk runs 04kq7 --json                 # retained attempts and diagnostics
 trk dashboard                         # live web console; paste the one-use terminal code
-trk dashboard --terminal              # deprecated TUI; ? lists the keys
 trk attach 04kq7                      # human: open the active or eligible waiting terminal
 trk attach 04kq7 --run "$run_id" --json # human: open a specific retained attempt
 trk send 04kq7 "Wrap up and finish"    # deliver a message, not a claim
@@ -68,103 +67,25 @@ An issue can carry **links** to what its work produced: a pull request, a previe
 A session adds one with `trk link ID URL --json`. For example, after obtaining
 the actual PR URL, use `trk link 04kq7 "$pr_url" -l "acme/api#12" --json`;
 `trk unlink` removes it.
-In the terminal dashboard, left-click the first link's compact row chip or any
-label/URL in the detail **Links** section to open its full stored URL. Truncation
-does not change the target. Surrounding text and the `+N` count are not clickable.
-Mouse-reporting terminals need **no modifier**; terminal-specific shortcuts such
-as Cmd-click or Ctrl-click may instead invoke the terminal's own URL detection,
-which cannot reliably resolve labeled or truncated chips. Lowercase `l` still opens
-the selected issue's first link without a mouse. In Herdr the links are clickable.
+Use **Links** in the [browser dashboard](install-upgrade.md#try-the-web-dashboard)
+to open the stored URLs. Press `#` in detail for issue mentions; browser Back
+retraces links without changing the dependency graph.
 
-For the default [web console](install-upgrade.md#try-the-web-dashboard),
-use the browser filters and issue links. The terminal shortcuts below
-apply only to the deprecated TUI.
+### From the browser
 
-`trk dashboard --terminal` opens all repositories and unassociated issues, regardless of
-the current directory. `--repo PATH` starts with a checkout filter. Press `B`
-to choose all work, **No repository**, or a checkout; combine with `/` and `T`
-and clear with Esc. The repository column shows a short name or distinguishing
-path (`—` for no repository). Enter shows full paths, including blockers outside
-the filter. Activity, automation and attention remain installation-wide.
+| Task | Browser controls |
+| --- | --- |
+| Find work | `B` for repository, `E` for epics, `T` for tags, `/` for text. `J`/`K` move between visible rows; Enter opens details. `Ctrl`/`⌘`+`K` searches all issues, including closed work. |
+| Organize the board | Sort active work within each state and reverse the order. **Group by epic** nests issues under their epic, with unassigned work last. Activate a heading to fold it. Counts include folded rows. `V` opens saved views. |
+| Check readiness | `G` in details opens the dependency graph, including blockers outside the filter. `Esc` returns to the issue, then the list. |
+| File and start | `C` starts a new independent issue even in a filtered list. Select and review a trusted checkout explicitly. On ready work use **Preview launch**, check the destination, then confirm. |
+| Steer | Select the exact attempt under **Sessions**. **Focus terminal** requests launcher focus. **Send message** does not restore a claim. **Resume session** requires instructions and authorizes only the original live session. For a confirmed missing session see [human recovery](waiting-and-queue.md#human-authorized-resume). |
+| Watch automation | `W` opens **Queue** and **Workers**. Review the serial schedule, evidence, supervisor log, selection previews and occupied slots. Pausing a worker does not stop its sessions or the queue. Starting the queue can land changes. |
 
-Press `c` to create. **No repository** is always selected first, even in a
-filtered view. Deliberately choose the current checkout or a listed path for
-repository work. `r` runs the selected issue using its saved context.
+Use `?` for shortcuts. Tab and Shift+Tab reach controls and links. The browser
+does not inherit a terminal selection or automatically enable automation.
 
-In details press `#` to pick a mention in the description, answers or notes.
-Enter opens a read-only view, even for closed or filtered-out issues. Esc
-returns one step. An unresolved `#ID` or imported `path:ID` stays as written;
-activation explains the failure. Historical paths require recorded import
-mappings, not access to an old checkout. Mentions do not affect readiness.
-
-The terminal dashboard keeps **Needs you**, **In flight**, **Waiting**, **Ready**, and
-**Blocked** as its top-level groups. Press **`E`** (uppercase; `e` edits) to toggle
-epic grouping inside every state group. Grouping starts on for each dashboard session;
-flat rows show dim epic tags, truncated or dropped before the title, link, or status
-loses space on narrow terminals.
-
-With grouping on, epic sub-headers show bold names and **N/total** counts: matching
-issues in that state group over all epic members, including closed issues and other
-states. Search and folds never change the total. **No epic** shows only its matching
-section count. Issues retain the fixed priority (P0 first), oldest creation time, then
-ID order; there is no selectable sort in the TUI. Buckets rank by their top issue's
-priority, then creation time, with epic-name ties. **No epic** is always last.
-Issues and their continuation lines indent three columns under epic sub-headers,
-including **No epic**. An entirely unassigned state group stays flat.
-`j`/`k` or Up/Down traverse visible section headers, epic headers and issues;
-`g`/`G` select the first/last visible item. `Enter` folds or unfolds a header,
-or opens an issue's details (press again to return). Both header types use
-`▾`/`▸` disclosures and retain their counts when folded; `›` marks the selection.
-Folds start expanded and remain in memory through refresh, grouping toggles and
-parent folds. Each epic, including **No epic**, folds independently in each state.
-Filtering temporarily reveals matches beneath folded headers; clearing it restores
-the unfiltered folds. Folding within a filtered view does not change those folds.
-Toggling grouping preserves visible issue/header focus. Opening an owned issue from
-Automation clears the filter and expands its ancestors to reach the requested issue.
-The `blocked by` hint names a blocker's epic when different from the blocked issue's,
-including **No epic** for an unassigned blocker. `?` and the footer show the toggle.
-
-The header shows the queue's **running**, **working**, **stopped**, **down**,
-**unmanaged**, or **restarting** status, plus recorded failures and restart backoff.
-The header keeps queue health visible; queue controls live in Automation. Press
-**`w`** to open the installation's **Automation** overview, then focus **Waiting checks**
-to start the queue with **`S`**, stop it with **`X`** (confirmation required), or
-follow `trk queue log -f` with **`L`**. Start and stop run in the background; errors
-appear in the footer. Stopping disables automatic restarts; starting enables the
-queue, including session-requested merges. The log temporarily takes over the
-terminal: Ctrl-C, then Enter returns to the dashboard. See
-[Waiting and the queue](waiting-and-queue.md) for lifecycle details.
-
-Press **`w`** for the installation's **Automation** overview: separate **Workers** and
-**Waiting checks** sections, using the CLI's read-only status model. `Tab` cycles the
-worker list, selected worker details and waiting checks; `j`/`k`, arrows, `g`/`G`
-and page keys navigate. Worker rows show occupied/total slots and explicit paused,
-no-ready-match, full, service-down and failed/uncertain-launch states. Details show
-the selector, selected ready issues, occupied-slot ownership and recovery guidance.
-Waiting-to-land sessions still occupy slots. Use left/right in worker details to
-select an occupied slot, then `Enter` to open its issue.
-
-In the main dashboard, **`S`**, **`X`** and **`L`** are not queue shortcuts;
-use **`w`** to enter Automation's Waiting checks section to access these actions.
-For the selected worker, **`s`** starts admissions and **`x`** pauses new starts;
-both require confirmation bound to that worker. Pausing never cancels sessions or
-waiting checks. **`p`** previews with `trk worker tick NAME --dry-run` and shows
-selected IDs without launching. Pending actions are not reported as successful
-until the command returns; errors and hints appear in the footer. Queue controls
-are available only in Automation's Waiting checks section. **`w`** returns to issues.
-
-In the terminal dashboard, select a waiting issue (including one under **Needs
-you**) and press `v` to **Resume**. Enter nonblank instructions. **Start
-replacement if original is gone** starts on each time the prompt opens. Press
-`Tab` to turn it off for this submission without changing the draft. Press `Enter`
-to submit or `Esc` to cancel without changes. The CLI still requires
-`--start-if-gone` to authorize a replacement.
-Resume is human-only and runs in the background. The footer distinguishes a
-resumed original session from a newly started replacement; neither means the
-agent completed the work. If it fails, inspect the error and current issue/run
-state before trying again. See [Human-authorized resume](waiting-and-queue.md#human-authorized-resume)
-for replacement and recovery rules. `s` **Send** never restores a claim; `x`
-**Close** and `o` **Reopen** are separate actions. `?` lists the keys.
+### Selecting ready work
 
 Omitting the ID selects ready issues ordered by priority (P0–P3), then oldest
 creation time, then ID, matching `trk ready`. The default is one session;

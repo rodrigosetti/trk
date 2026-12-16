@@ -1013,10 +1013,6 @@ fn terminal_of(env: &Env, id: &str) -> Result<(String, Claim, Launcher)> {
     Ok((id, claim, launcher))
 }
 
-pub fn attach(env: &Env, id: &str) -> Result<Out> {
-    attach_run(env, id, None)
-}
-
 pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
     let (id, run_id, terminal, l) = if let Some(run_id) = run_id {
         let (id, record) = env.store()?.read(None, |c| {

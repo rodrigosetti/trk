@@ -1471,76 +1471,6 @@ fn resume_replacement_keeps_wait_on_preflight_failure_and_claim_on_uncertain_sta
 }
 
 #[test]
-fn dashboard_resume_pty_cancels_and_distinguishes_original_from_replacement() {
-    for gone in [false, true] {
-        let tmux = Tmux::new();
-        let id = tmux.launch();
-        tmux.e
-            .ok(&["wait", &id, "--force", "-r", "Human decision needed"]);
-        let original = tmux.e.ok(&["show", &id, "--with", "runs"]);
-        if gone {
-            std::fs::remove_file(tmux.e.dir.path().join("sessions/$41")).unwrap();
-        }
-        let mut terminal = queue::DashboardTerminal::with_command(tmux.std_cmd(), 120, 36);
-        terminal.expect_frame("Named launcher issue");
-        terminal.send(b"v");
-        terminal.expect_frame(&format!("Resume {id}"));
-        terminal.expect_frame("Start replacement if original is gone: ON");
-        terminal.send(b"\r");
-        terminal.expect_frame("instructions (required)");
-        terminal.send(b"Discard this");
-        terminal.expect_frame("Discard this");
-        terminal.send(b"\t");
-        terminal.expect_frame("Start replacement if original is gone: OFF");
-        terminal.send(b"\x1b");
-        terminal.expect_frame("Named launcher issue");
-        assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), original);
-
-        terminal.send(b"v");
-        terminal.expect_frame("Start replacement if original is gone: ON");
-        terminal.send(b"-Use option B");
-        terminal.expect_frame("-Use option B");
-        if gone {
-            terminal.send(b"\t");
-            terminal.expect_frame("Start replacement if original is gone: OFF");
-            terminal.expect_frame("-Use option B");
-            terminal.send(b"\r");
-            terminal.expect_frame("original waiting session is absent");
-            assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), original);
-            terminal.send(b"v");
-            terminal.expect_frame("Start replacement if original is gone: ON");
-            terminal.send(b"-Use option B");
-            terminal.expect_frame("-Use option B");
-        }
-        terminal.send(b"\r");
-        let after = if gone {
-            terminal.expect_frame(&format!("started replacement session for {id}"));
-            let after = tmux.e.ok(&["show", &id, "--with", "notes,runs"]);
-            assert_ne!(after["claim"]["run_id"], original["runs"][0]["id"]);
-            assert!(
-                after["notes"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|note| note["body"].as_str().unwrap().contains("-Use option B"))
-            );
-            after
-        } else {
-            terminal.expect_frame(&format!("resumed original session for {id}"));
-            let after = tmux.e.ok(&["show", &id, "--with", "runs"]);
-            assert_eq!(after["claim"]["run_id"], original["runs"][0]["id"]);
-            assert!(tmux.text("messages").contains("-Use option B"));
-            after
-        };
-        assert_eq!(after["state"], "claimed");
-        assert_eq!(
-            after["runs"].as_array().unwrap().len(),
-            if gone { 2 } else { 1 }
-        );
-    }
-}
-
-#[test]
 fn named_seed_selects_hc_when_herdr_is_unavailable() {
     for (output, address) in [
         (r#"{"address":"t147","agent":"sh","state":"live"}"#, "t147"),
@@ -2006,47 +1936,6 @@ fn foreground_and_prepared_runs_do_not_require_a_usable_launcher() {
             }
             assert_eq!(fixture.text("trace"), "");
             assert_eq!(fixture.text("rex-calls"), "");
-        }
-    }
-}
-
-#[test]
-fn dashboard_starts_explicit_legacy_profiles_with_or_without_rex() {
-    for profile in ["tmux", "hc"] {
-        for rex_installed in [false, true] {
-            let fixture = compatibility_profile(profile, rex_installed);
-            let id = fixture
-                .e
-                .create(&["Dashboard legacy launch", "--type", "research"]);
-            let executable = fixture.bin.join(profile);
-            let script = std::fs::read(&executable).unwrap();
-            std::fs::write(&executable, "#!/bin/sh\nexit 3\n").unwrap();
-            let mut command = fixture.e.std_cmd();
-            command
-                .env("PATH", &fixture.bin)
-                .env("TRK_TEST_LAUNCHER", fixture.e.dir.path())
-                .env("TRK_TEST_START", "normal")
-                .env_remove("HC_TERMINAL_ID")
-                .env_remove("TMUX")
-                .env_remove("TMUX_PANE");
-            let mut terminal = queue::DashboardTerminal::with_command(command, 140, 40);
-            terminal.expect_frame("Dashboard legacy launch");
-            // The only issue is the last selectable row, including grouped views.
-            terminal.send(b"Gr");
-            terminal.expect_frame("Start");
-            terminal.send(b"y");
-            terminal.expect_frame("no available launcher");
-            let unadmitted = fixture.e.ok(&["show", &id, "--with", "runs"]);
-            assert_eq!(unadmitted["state"], "open");
-            assert!(unadmitted["claim"].is_null());
-            assert!(unadmitted["runs"].as_array().unwrap().is_empty());
-            assert_eq!(fixture.text("rex-calls"), "");
-            std::fs::write(executable, script).unwrap();
-            terminal.send(b"Gr");
-            terminal.expect_frame("Start");
-            terminal.send(b"y");
-            terminal.expect_frame(&format!("session started on {id}"));
-            assert_legacy_claim(&fixture, &id, profile);
         }
     }
 }

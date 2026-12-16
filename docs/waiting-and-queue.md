@@ -787,14 +787,13 @@ locally verified one-shot runner is present; otherwise it contains
 `pid`, `host`, `started_at`, `heartbeat_at` and
 `busy`, plus nullable `pause_seconds`, `last_pass_started_at`,
 `last_pass_finished_at`, `next_pass_at`, `current_issue_id`, `current_started_at`
-and `timeout_seconds`. Both dashboards use this snapshot: an idle watcher remains
+and `timeout_seconds`. The browser uses this snapshot: an idle watcher remains
 “on”; `busy` means the queue lock is held, including by another watcher, a one-shot
-condition, resume or cleanup. The terminal queue status line shows the running issue,
-next pass, pause and PID, followed by queued conditions in order with approximate
-ETAs as space permits. Herdr's Upcoming queue shows the same schedule.
+condition, resume or cleanup. Press `W` in the browser to inspect the running
+issue, next pass, pause and PID, followed by the serial schedule and estimates.
 `--watch --dry-run` still advertises its presence, but previews conditions and cleanup.
 
-Waiting rows and details in `trk list`, `trk show` and the dashboards distinguish
+Waiting rows and details in `trk list` and `trk show` distinguish
 `running 12s`, `queued #2 · ~40s`, a future check and `due · no runner`.
 A gate's due time is its earliest eligibility, not a promise
 that it starts then: checks run serially and a watcher may be paused between passes.
@@ -850,8 +849,8 @@ work, including a running condition within `[queue] timeout`, cleanup or resume.
 This signal detects absent/idle runners, not timeout overruns by a busy runner.
 
 The dashboard snapshot adds the reason to the issue's `attention` list and counts
-the issue under attention. The terminal dashboard and Herdr consume this same
-signal; Herdr announces newly attentive issues and includes them in its Dock badge.
+the issue under attention. In the browser, enable **Desktop notifications**
+to receive an alert when an issue newly needs attention.
 The condition, due timestamp and queue phase are unchanged; the warning clears
 when execution starts or the condition is rescheduled.
 
@@ -891,9 +890,9 @@ a replacement. Automatic gate follow-up has a
 JSON `data.outcome` is `resumed` for original-session restoration and
 `replacement_started` for a newly launched run. For the original session,
 `delivered: true` confirms launcher delivery, not that the agent read or completed
-the request. In the [terminal dashboard](sessions.md), `v` Resume defaults to
-allowing a replacement if the original is confirmed gone locally. Press `Tab`
-to turn it off for the current submission without changing the draft.
+the request. In the [browser](sessions.md#from-the-browser), **Resume session**
+authorizes only the original live session. Use the human CLI for an explicit
+`--start-if-gone` decision after checking the recorded attempt.
 Historical pi-host runs and inbox receipts remain readable, but the removed
 runtime cannot resume or accept delivery. These sessions never fall back to
 terminal input.

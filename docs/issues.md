@@ -475,12 +475,9 @@ they remain visible and can be retained or removed without restoring the definit
 Create history includes tags; membership changes record a `set` event.
 `--dry-run` validates and previews tag changes without saving them.
 
-In the terminal dashboard, `T` opens the tag filter; it narrows the current
-text filter and issue scope. Choose **Unset** for issues without tags, or clear
-the tag filter to restore that scope. `t` edits the selected issue's tags:
-Space toggles a name, `c` clears the draft, Enter saves, and Esc cancels.
-Removed definitions remain visible and removable. List chips use spare width;
-details show full names and literal instructions. The create and edit actions
-open the issue editor with the selected catalog alongside the tags array.
+In the browser, `T` focuses the tag filter. Combine it with text, repository
+and epic filters. Choose **Untagged** for issues without tags, or **All tags**
+to clear it. **Edit issue** changes assignments. Filtering uses recorded names,
+including assignments whose definitions are no longer configured.
 
 

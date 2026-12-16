@@ -317,7 +317,7 @@ pub(crate) fn focus(record: &RexRun) -> Result<()> {
     let (session, window) =
         resolve_block(&rex, block)?.ok_or_else(|| invalid("the pinned Rex terminal is gone"))?;
     // Resolve the invoking pane, never the destination issue's session. A pane
-    // viewed by several apps cannot identify which device invoked the TUI.
+    // viewed by several apps cannot identify which device requested focus.
     let client = attach_client(&rex)?;
     rex.output(&["focus", block])?;
     let mut args = Vec::new();
@@ -386,7 +386,7 @@ fn attach_client(rex: &Rex<'_>) -> Result<Option<String>> {
         .collect::<Vec<_>>()
         .join(", ");
     Err(invalid(format!("multiple Rex apps; caller is ambiguous: {choices}"))
-        .with_hint("set REX_CLIENT to the intended client ID before starting the dashboard or running attach; list clients with `rex client ls`"))
+        .with_hint("set REX_CLIENT to the intended client ID before running attach; list clients with `rex client ls`"))
 }
 
 /// Resolve only a durable full block ID on its attested local server. No context

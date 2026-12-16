@@ -941,7 +941,17 @@ fn herdr_shared_focus_send_attach_and_wake_keep_each_exact_returned_address() {
     let second = ui.issue("Second live review");
     let gate = ui.e.gate(&second, "echo exact wake evidence; exit 1");
     ui.launch(&first);
+    // An upgrade leaves old mods on disk. Neither launching nor steering
+    // an existing session may require, refresh or remove those files.
+    let mods = ui.e.dir.path().join("home/.config/herdr-app/mods");
+    assert!(!mods.exists());
+    let panel = mods.join("trk/main.js");
+    std::fs::create_dir_all(panel.parent().unwrap()).unwrap();
+    std::fs::write(&panel, "personal edits").unwrap();
     ui.launch(&second);
+    assert_eq!(std::fs::read_to_string(&panel).unwrap(), "personal edits");
+    let archived = ui.e.dir.path().join("archived-mods");
+    std::fs::rename(&mods, &archived).unwrap();
     ui.ok(&["send", &first, "only first"]);
     ui.ok(&["send", &second, "only second"]);
     ui.ok(&["attach", &first]);
@@ -992,6 +1002,11 @@ fn herdr_shared_focus_send_attach_and_wake_keep_each_exact_returned_address() {
     assert_eq!(ui.creations().len(), 2);
     ui.assert_claim(&first, "worker/terminal-1");
     ui.assert_claim(&second, "worker/terminal-2");
+    assert!(!mods.exists());
+    assert_eq!(
+        std::fs::read_to_string(archived.join("trk/main.js")).unwrap(),
+        "personal edits"
+    );
 }
 
 #[test]

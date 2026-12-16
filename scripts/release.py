@@ -174,6 +174,8 @@ def smoke(archive, data):
 
         installed = cli("install")
         require(installed["db_created"], "install did not create a database")
+        herdr = home / ".config/herdr-app"
+        require(not herdr.exists(), "fresh install created Herdr resources")
         shared_skill = home / ".agents/skills/trk"
         require(not shared_skill.is_symlink() and cli("whoami")["skill"] == "current",
                 "standalone binary did not materialize its embedded skill")
@@ -195,6 +197,17 @@ def smoke(archive, data):
         package_dir.mkdir()
         packaged_skill = package_dir / "skill"
         packaged_skill.symlink_to("../skill", target_is_directory=True)
+        # A previous panel may contain personal edits. Upgrading the CLI
+        # must neither refresh it nor clean up the user's layout or bindings.
+        for path in ("mods/trk/main.js", "mods/trk-tabs/main.js", "mods/trk-spaces/main.js",
+                     "layouts/trk.json", "keys.json"):
+            (herdr / path).parent.mkdir(parents=True, exist_ok=True)
+            (herdr / path).write_text(f"personal edits: {path}")
+
+        def panel_files():
+            return {p.relative_to(herdr): p.read_bytes() for p in herdr.rglob("*") if p.is_file()}
+
+        previous = panel_files()
         require(not cli("install")["db_created"], "reinstall replaced the tracker")
         require(shared_skill.is_symlink() and os.readlink(shared_skill) == str(packaged_skill),
                 "user skill not linked to the stable packaged skill path")
@@ -227,7 +240,11 @@ def smoke(archive, data):
         require(cli("show", change["id"], cwd=web)["repository"]["primary_root"] == str(repo),
                 "show selected the caller's checkout")
         checkout_quick_start(cli, web, repo)
-        cli("dashboard", cwd=repo)
+        snapshot = cli("dashboard", cwd=repo)
+        polled = cli("dashboard", "--wait-change", snapshot["etag"], "--timeout", "0s", cwd=repo)
+        require(snapshot["issues"] == polled["issues"] and snapshot["etag"] == polled["etag"],
+                "unchanged dashboard long poll disagrees with snapshot")
+        require(panel_files() == previous, "upgrade modified existing Herdr resources")
         require(not (repo / ".trk").exists() and not (web / ".trk").exists(),
                 "checkout acquired tracker files")
         exercise_bundle(binary, root, env, Path.cwd().resolve())

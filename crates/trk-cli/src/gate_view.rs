@@ -39,24 +39,6 @@ pub(crate) fn summary(result: &Value) -> String {
     })
 }
 
-pub(crate) fn record_summary(result: &trk_core::waits::GateResultRecord) -> String {
-    use trk_core::waits::GateEvidence;
-    sanitize_text(&match &result.evidence {
-        GateEvidence::Observation { observation } => format!(
-            "{}: {}",
-            match observation.outcome {
-                trk_core::gate::GateOutcome::Pending => "pending",
-                trk_core::gate::GateOutcome::Satisfied => "satisfied",
-                trk_core::gate::GateOutcome::NeedsAttention => "needs_attention",
-            },
-            observation.summary
-        ),
-        GateEvidence::RunnerError { error } => {
-            format!("runner error {}: {}", error.code, error.diagnostic.text)
-        }
-    })
-}
-
 pub(crate) fn fields(result: &Value) -> Vec<(String, String)> {
     let mut fields = Vec::new();
     let mut push =

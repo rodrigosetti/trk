@@ -15,8 +15,8 @@ trk is beta. The JSON envelope, identified by `schema_version`, and its error co
 are intended to be stable, as is the CLI command interface. Treat `schema_version` as
 the JSON API version, not the application version or the SQLite schema version.
 Config keys, bundled public exports, required filing fields, prompt inputs,
-authority/workflow contracts, seed prompts, the database schema across trk versions,
-and the Herdr mod may change without notice. Bundle changes do not require a new
+authority/workflow contracts, seed prompts and the database schema across trk versions
+may change without notice. Bundle changes do not require a new
 `@` major and need not retain old exports or prompt behavior. Keep backups of
 the complete tracker home before upgrading; do not assume an older binary can open a database
 migrated by a newer one.
@@ -57,10 +57,10 @@ For actual replacement follow the [human cutover runbook](#human-cutover-runbook
 
 ### Try the web dashboard
 
-**For keyboard navigation:** use a build with `dashboard --no-open` and console generation 6
-(local API v1, OpenAPI document version 1.7), using the current per-user SQLite **30** home and JSON schema
+Use a build with `dashboard --no-open` and console generation 7
+(local API v1, OpenAPI document version 1.8), using the current per-user SQLite **30** home and JSON schema
 12. Check `--version` against the candidate revision and `dashboard --help`
-for `--terminal`; older 0.1.0 builds are not equivalent. Use a current
+for `--no-open`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,
 extension or internet connection is needed to browse. Launching requires a
 configured [launcher and harness](launchers.md).
@@ -139,8 +139,7 @@ configured [launcher and harness](launchers.md).
    session** only to authorize the original live waiting agent to continue.
    [Session controls](json.md#session-controls) require a paired human operator.
 10. **Rollback:** close the tab and run `"$candidate" server stop` before
-   switching binaries. Use `"$candidate" dashboard --terminal` for the deprecated
-   interactive controls or return to the original CLI. No data conversion,
+   switching binaries. Return to the previous compatible CLI. No data conversion,
    queue revival, worker activation or settings change is needed. This
    does not undo committed writes or stop already launched sessions.
 
@@ -222,7 +221,7 @@ If this machine already runs project trackers, **do not run the replacement
 commands below**. Stage a separate executable and follow the
 [human cutover runbook](#human-cutover-runbook).
 
-The binary, per-user tracker home, shared agent skill, and optional Herdr integration
+The binary, per-user tracker home and shared agent skill
 are separate. There is no self-updater. Use the same binary channel for upgrades
 and removals, and check `command -v trk` and `trk --version` afterward so another
 copy on `PATH` does not hide the replacement.
@@ -260,7 +259,7 @@ Requires `curl`, `tar`, and `sha256sum` or `shasum`; Linux must have glibc 2.35+
 Use `--bin-dir /absolute/per-user/bin` for another destination. It prints the
 destination, shell-only PATH guidance, and the exact package removal command.
 It never uses sudo, edits shell rc files, executes `trk`, initializes a tracker,
-migrates data, or refreshes Herdr. Failed downloads, checksums or
+migrates data or changes Herdr settings. Failed downloads, checksums or
 incomplete archives leave the previous package intact.
 
 For an update, finish active sessions and follow the backup/upgrade procedure
@@ -296,7 +295,7 @@ Stop on a checksum error; do not extract or install that archive. Checksums dete
 corruption, not an independently authenticated publisher. Keep `RELEASE.json`
 with the downloaded archive for the build commit and platform floors.
 Put `~/.local/bin` on `PATH`. An upgrade repeats this replacement **after the
-backup procedure below**; it does not initialize a tracker or refresh Herdr.
+backup procedure below**; it does not initialize a tracker.
 For automatic skill upgrades, use the shell installer instead of this procedure.
 
 #### Source / Cargo installation
@@ -310,7 +309,7 @@ From a checkout of the desired revision:
 This builds a release binary with locked dependencies and installs the `trk-cli`
 package's `trk` binary to `$CARGO_HOME/bin/trk` when `CARGO_HOME` is set, otherwise
 `~/.cargo/bin/trk`. Put that directory on `PATH`. It does **not** initialize
-the tracker or refresh Herdr. The equivalent direct Cargo install is:
+the tracker. The equivalent direct Cargo install is:
 
 ```sh
 cargo install --path crates/trk-cli --locked --force
@@ -322,12 +321,11 @@ root if you customized it. Do not install an archive over a Cargo-managed binary
 remove the old channel's binary first if changing channels.
 Source/Cargo binaries installed this way are standalone and use the embedded copy.
 
-#### Optional Herdr refresh
+#### Previously installed Herdr panels
 
-After replacing the binary, `trk herdr install --if-installed` refreshes existing
-machine-wide mods separately from `trk install`. Development mod-folder symlinks
-are left untouched; update their source separately. Personal layouts are preserved. See
-[Herdr](herdr.md) if the dashboard reports an incompatible JSON schema.
+The launcher needs no mod. The new binary leaves old panel files and keyboard
+overrides untouched. Switch to the stock layout and follow the
+[manual cleanup steps](herdr.md) without closing underlying sessions.
 
 #### Initialize one tracker
 
@@ -1136,7 +1134,7 @@ legacy descriptions, history and custom resource files remain preserved; no
 automatic answer conversion or invented evidence repairs a changed contract.
 
 Preview inspects a locked private copy of the database and WAL/journal. It does not
-use migrate-on-open, create/prune backups, refresh skills or Herdr, or change tracker
+use migrate-on-open, create/prune backups, refresh skills or change tracker
 files. Unsupported configuration remains unsupported. JSON includes
 `database`, `install_source`, `selected_source`, `resources`, `semantic_migration`,
 `apply`, and `warnings`; an incomplete source comparison is reported separately
@@ -1224,8 +1222,7 @@ requirement, and database migration does not convert configuration.
 
 Run `trk install` once to refresh shared guidance. It preserves existing
 configuration, custom data and resources. It does not switch compositions,
-import databases or refresh Herdr. Refresh [optional Herdr mods](#optional-herdr-refresh)
-separately. Check `trk whoami --json`, `trk fields --json` and
+import databases or modify Herdr. Check `trk whoami --json`, `trk fields --json` and
 `trk agent check --json`, then repeat with `--repo PATH` for each trusted
 checkout. Compare with the saved outputs, including defaults and launcher order.
 
@@ -1759,7 +1756,7 @@ work with the earlier archive.
    version, then use that executable with the original `TRK_HOME` to inspect
    `trk whoami --json`, `trk show ID` and the restored configuration.
    Keep incompatible binaries away from the restored home.
-4. Refresh installed Herdr mods from the matching binary if needed. Restart
+4. Restart
    only compatible harness sessions (and legacy MCP servers if required by the
    old binary). Review old claims, waiting conditions, worktrees and worker
    destinations before the human restarts the queue or worker admissions.
@@ -1778,10 +1775,8 @@ Ordinary uninstall removes the executable and any package-managed skill,
 **not tracker data**. Finish sessions and stop workers and the queue first; deleting the
 file does not stop running servers.
 
-If removing the optional Herdr integration too, do it **before** removing trk:
-switch to the stock `main` layout, close trk panels, then run
-`trk herdr uninstall`. It removes installed mods and unedited layout resources,
-preserving personal overrides; see [Herdr cleanup](herdr.md).
+If you previously installed a Herdr panel, see [manual cleanup](herdr.md).
+Removing trk does not uninstall Herdr or change its files.
 
 | Binary channel | Removal |
 | --- | --- |

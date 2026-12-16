@@ -123,6 +123,10 @@
             <button onclick={() => steer({ kind: 'resume', issue, current: active })}>Resume session</button>
           {/if}
         </div>
+      {:else if active && run.terminal_presence === false && active.wait_id && active.wait_id === issue.waiting?.wait_id}
+        <p class="reason">The original terminal is absent. Check <code>trk runs {issue.id} --json</code> on the launcher host.
+          Only a human can authorize a replacement after confirmed local absence:
+          <code>trk resume {issue.id} --start-if-gone --message "your decision"</code>.</p>
       {:else if !active && current}
         <p><a href={issueLink(route, issue.id, current.run_id)}>View current session →</a></p>
       {/if}

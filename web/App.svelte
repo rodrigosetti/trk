@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
   import { tick } from 'svelte';
   import { follow, identify, navigation, pair, savedView } from './api';
   import { attentionNotifications } from './attention';
@@ -34,6 +35,11 @@
   let online = $state(navigator.onLine);
   let search = $state('');
   let filter = $state<HTMLInputElement>();
+  let sort = $state<'default' | 'priority' | 'updated_at' | 'created_at' | 'type'>('default');
+  let reverse = $state(false);
+  let grouped = $state(false);
+  const boardFolds = new SvelteSet<string>();
+  const filteredFolds = new SvelteSet<string>();
   let route = $state.raw(new URLSearchParams(location.hash.slice(1)));
   let mode = $state<Mode>();
   let index = $state.raw<Navigation>();
@@ -49,6 +55,14 @@
   const selected = $derived(route.get('issue'));
   const repo = $derived(route.get('repo') ?? '');
   const view = $derived(route.get('view') ?? '');
+  const tag = $derived(route.get('tag') ?? '');
+  const tags = $derived.by(() => {
+    const names = new Set<string>();
+    if (tag.startsWith(':')) names.add(tag.slice(1));
+    for (const row of snapshot?.issues ?? []) for (const name of row.tags) names.add(name);
+    for (const row of closedCandidates ?? []) for (const name of row.tags) names.add(name);
+    return [...names].sort();
+  });
   const graph = $derived.by((): Direction | undefined => {
     const direction = route.get('graph');
     return selected && (direction === 'incoming' || direction === 'outgoing') ? direction : undefined;
@@ -69,6 +83,7 @@
     const requested = route.get('epic') ?? '';
     return validEpic(requested, epics) || index?.epics.some(item => ':' + item.name === requested) ? requested : '';
   });
+  const folded = $derived(tag || search || repo || epic || view ? filteredFolds : boardFolds);
   const rows = $derived.by(() => {
     if (!snapshot) return [];
     if (!view) return snapshot.issues.filter(inBoard);
@@ -83,18 +98,43 @@
   const epicMembers = $derived(epic ? index?.issues.filter(issue => inScope(issue.repository_id, issue.epic)) : undefined);
   const epicDone = $derived(epicMembers?.filter(issue => issue.state === 'closed' && issue.close_reason === 'done').length ?? 0);
   const epicAbandoned = $derived(epicMembers?.filter(issue => issue.state === 'closed' && issue.close_reason === 'abandoned').length ?? 0);
-  const closed = $derived.by(() => {
-    const candidates = view ? viewIds?.flatMap(id => {
+  const closedCandidates = $derived.by(() => {
+    return view ? viewIds?.flatMap(id => {
       const node = nodes?.get(id);
       return node ? [node] : [];
     }) : epicMembers;
-    return candidates?.filter(issue => issue.state === 'closed' && inScope(issue.repository_id, issue.epic) && issueMatches(issue, search)) ?? [];
+  });
+  const closed = $derived(closedCandidates?.filter(issue =>
+    issue.state === 'closed' && inScope(issue.repository_id, issue.epic) && matches(issue)) ?? []);
+
+  const sections = $derived.by(() => {
+    const key = sort;
+    const direction = (reverse ? -1 : 1) * (key === 'updated_at' ? -1 : 1);
+    return groups.map(([group, label]) => {
+      const items = rows.filter(row => row.group === group);
+      if (key !== 'default') items.sort((a, b) => direction * a[key].localeCompare(b[key]));
+      const buckets = new Map<string | null, typeof items>();
+      if (grouped && items.some(row => row.epic)) {
+        for (const row of items) {
+          const bucket = buckets.get(row.epic);
+          if (bucket) bucket.push(row);
+          else buckets.set(row.epic, [row]);
+        }
+        const unassigned = buckets.get(null);
+        if (unassigned) {
+          buckets.delete(null);
+          buckets.set(null, unassigned);
+        }
+      }
+      return { group, label, items, buckets };
+    });
   });
   const commands = $derived.by(() => {
     const list: Command[] = [
       { label: 'Command palette', key: 'Ctrl/⌘ K', run: () => mode = 'commands' },
       { label: 'Find visible work', key: '/', run: focusSearch },
       { label: 'Choose repository', key: 'B', run: focusRepository },
+      { label: 'Choose tag', key: 'T', run: () => showBoard('work-tag') },
       { label: 'Browse epics', key: 'E', run: () => mode = 'epics' },
       { label: 'Open saved views', key: 'V', run: () => mode = 'views' },
       { label: 'Open Automation', key: 'W', run: openAutomation },
@@ -112,13 +152,17 @@
       (!epic || (epicName ? `:${epicName}` : 'none') === epic);
   }
 
+  function matches(issue: { id: string; title: string; tags: string[] }) {
+    return (!tag || (tag === 'none' ? !issue.tags.length : issue.tags.includes(tag.slice(1)))) && issueMatches(issue, search);
+  }
+
   function inBoard(row: Snapshot['issues'][number]) {
-    return inScope(row.repository?.id ?? null, row.epic) && issueMatches(row, search);
+    return inScope(row.repository?.id ?? null, row.epic) && matches(row);
   }
 
   function graphMatch(id: string) {
     const issue = nodes?.get(id);
-    return !!issue && (!viewSet || viewSet.has(id)) && inScope(issue.repository_id, issue.epic) && issueMatches(issue, search);
+    return !!issue && (!viewSet || viewSet.has(id)) && inScope(issue.repository_id, issue.epic) && matches(issue);
   }
 
   $effect(() => { browserFilters = readFilters(actor); });
@@ -319,13 +363,14 @@
 
   function saveFilters(name: string) {
     if (browserFilters.some(item => item.name === name)) return 'A browser view already has this name.';
-    return preserveFilters([...browserFilters, { name, repo, epic, view, search }]);
+    return preserveFilters([...browserFilters, { name, repo, epic, tag, view, search }]);
   }
 
   function useFilters(filters: SavedFilters) {
     const params = new URLSearchParams();
-    for (const key of ['repo', 'epic', 'view'] as const) {
-      if (filters[key]) params.set(key, filters[key]);
+    for (const key of ['repo', 'epic', 'tag', 'view'] as const) {
+      const value = filters[key];
+      if (value) params.set(key, value);
     }
     search = filters.search;
     mode = undefined;
@@ -530,13 +575,26 @@
             {#each epics as name (name)}<option value={':' + name}>{name}</option>{/each}
             {#if epic.startsWith(':') && !epics.includes(epic.slice(1))}<option value={epic}>{epic.slice(1)}</option>{/if}
           </select>
+          <select id="work-tag" aria-label="Tag" value={tag} onchange={e => setFilter('tag', e.currentTarget.value)}>
+            <option value="">All tags</option><option value="none">Untagged</option>
+            {#each tags as name}<option value={':' + name}>{name}</option>{/each}
+          </select>
           <input id="work-search" type="search" aria-label="Find issue" placeholder="Find issue  /" bind:this={filter} bind:value={search} />
+          <select aria-label="Sort active issues" bind:value={sort} onchange={() => reverse = false}>
+            <option value="default">{view ? 'View order' : 'Default order'}</option>
+            <option value="priority">Priority</option>
+            <option value="updated_at">Updated</option>
+            <option value="created_at">Created</option>
+            <option value="type">Type</option>
+          </select>
+          <button class="secondary" disabled={sort === 'default'} aria-pressed={reverse} onclick={() => reverse = !reverse}>Reverse</button>
         </div>
         <nav class="actions work-navigation" aria-label="Work navigation">
           <button class="secondary" onclick={() => mode = 'commands'}>Commands <kbd>Ctrl/⌘ K</kbd></button>
           <button class="secondary" onclick={() => mode = 'epics'}>Epics</button>
           <button class="secondary" onclick={() => mode = 'views'}>Saved views</button>
           <button class="secondary" onclick={() => mode = 'shortcuts'}>Shortcuts</button>
+          <button class="secondary" aria-pressed={grouped} onclick={() => grouped = !grouped}>Group by epic</button>
         </nav>
         {#if actor}
           <div class="actions attention-settings">
@@ -562,17 +620,22 @@
           </div>
         {/if}
         {#if needsIndex && navError && !mode && !graph}<p role="alert">{navError} <button class="inline" onclick={() => navRetry++}>Retry</button></p>{/if}
-        {#each groups as [group, label]}
-          {@const items = rows.filter(row => row.group === group)}
-          <section class={group}>
-            <h2>{label} <span>{items.length}</span></h2>
-            {#each items as row (row.id)}
+        {#snippet disclosure(key: string, title: string, count: string)}
+          <button class="inline fold" aria-expanded={!folded.has(key)}
+            onclick={() => folded.has(key) ? folded.delete(key) : folded.add(key)}>
+            {title} <span>{count}</span>
+          </button>
+        {/snippet}
+        {#each sections as { group, label, items, buckets } (group)}
+          {#snippet issueRows(list: typeof items)}
+            {#each list as row (row.id)}
               {@const runId = actor ? row.session?.run_id : undefined}
               <a class="row" href={issueLink(boardRoute, row.id, runId)} data-id={row.id} aria-current={selected === row.id ? 'page' : undefined}>
                 <code>#{row.id}</code>
                 <div>
                   <b>{row.title}</b>
                   <div class="hint" title={row.repository?.primary_root}>{repository(row.repository)}{row.epic ? ' / ' + row.epic : ''} · {row.type}</div>
+                  {#if row.tags.length}<div class="hint">{row.tags.join(' · ')}</div>{/if}
                   {#if row.attention.length}<div class="reason">{row.attention.join(' · ')}</div>{/if}
                   {#if row.waiting}<div>{row.waiting.pending_work}</div>
                   {:else if row.session}<div>{row.session.agent ?? row.session.actor}{row.session.alive === false ? ' · offline' : ''}</div>
@@ -582,6 +645,18 @@
                 <small>{row.priority}</small>
               </a>
             {/each}
+          {/snippet}
+          <section class={group}>
+            <h2>{@render disclosure(group, label, String(items.length))}</h2>
+            {#if !folded.has(group)}
+              {#each buckets as [name, bucket] (name)}
+                {@const key = group + ':' + (name ?? '')}
+                <h3>{@render disclosure(key, name ?? 'No epic', name ? `${bucket.length}/${snapshot.epic_totals[name]}` : String(bucket.length))}</h3>
+                {#if !folded.has(key)}{@render issueRows(bucket)}{/if}
+              {:else}
+                {@render issueRows(items)}
+              {/each}
+            {/if}
           </section>
         {/each}
         {#if closed.length}

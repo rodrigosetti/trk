@@ -603,7 +603,7 @@ fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
 }
 
 #[test]
-fn rex_dashboard_attach_selects_claimed_and_waiting_sessions_and_preserves_errors() {
+fn rex_attach_selects_claimed_and_waiting_sessions_and_preserves_errors() {
     for waiting in [false, true] {
         let rex = Rex::new(false, false);
         let id = rex.launch_claim(false, "started");
@@ -625,10 +625,7 @@ fn rex_dashboard_attach_selects_claimed_and_waiting_sessions_and_preserves_error
                 .unwrap();
         }
         let before = rex.history(&id);
-        let mut terminal = queue::DashboardTerminal::with_command(rex.cmd(), 200, 40);
-        terminal.expect_frame("Same title");
-        terminal.send(b"Ga");
-        terminal.expect_frame(&format!("showing Rex session for {id}"));
+        rex.ok(&["attach", &id]);
         let state = rex.state();
         assert_eq!(state["selected_session"], state["blocks"][0]["session_id"]);
         assert_eq!(state["selected_window"], state["blocks"][0]["window_id"]);
@@ -638,8 +635,11 @@ fn rex_dashboard_attach_selects_claimed_and_waiting_sessions_and_preserves_error
             ("multiple-clients", "multiple Rex apps"),
         ] {
             rex.mode(mode);
-            terminal.send(b"a");
-            terminal.expect_frame(reason);
+            let (ok, response) = rex.response(&["attach", &id]);
+            assert!(
+                !ok && response["error"].to_string().contains(reason),
+                "{response}"
+            );
         }
         assert_eq!(rex.history(&id), before);
         assert!(rex.requests("block.close").is_empty());
@@ -679,7 +679,7 @@ fn rex_attach_honors_explicit_client_without_leaking_context_into_resolution() {
 }
 
 #[test]
-fn rex_dashboard_attach_targets_only_the_identifiable_invoking_app() {
+fn rex_attach_targets_only_the_identifiable_invoking_app() {
     for scenario in [
         "owner",
         "explicit",
@@ -729,9 +729,7 @@ fn rex_dashboard_attach_targets_only_the_identifiable_invoking_app() {
         if scenario == "explicit" {
             command.env("REX_CLIENT", "phone");
         }
-        let mut terminal = queue::DashboardTerminal::with_command(command, 240, 40);
-        terminal.expect_frame("Same title");
-        terminal.send(b"Ga");
+        let output = command.args(["attach", &id, "--json"]).output().unwrap();
         if [
             "shared",
             "no-context",
@@ -741,7 +739,8 @@ fn rex_dashboard_attach_targets_only_the_identifiable_invoking_app() {
         ]
         .contains(&scenario)
         {
-            terminal.expect_frame("set REX_CLIENT");
+            assert!(!output.status.success(), "{scenario}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("set REX_CLIENT"));
             let after = rex.state();
             assert_eq!(
                 after["client_selections"], state["client_selections"],
@@ -749,7 +748,7 @@ fn rex_dashboard_attach_targets_only_the_identifiable_invoking_app() {
             );
             assert!(after.get("focused_block").is_none(), "{scenario}");
         } else {
-            terminal.expect_frame(&format!("showing Rex session for {id}"));
+            assert!(output.status.success(), "{scenario}: {output:?}");
             let after = rex.state();
             let selected = if scenario == "explicit" {
                 "phone"
@@ -833,10 +832,6 @@ fn rex_root_activity_refreshes_without_changing_readiness_authority_or_history()
     rex.ok(&["run", &id]);
     let before = rex.history(&id);
     let inputs = rex.terminal_inputs();
-    let mut terminal = queue::DashboardTerminal::with_command(rex.cmd(), 220, 80);
-    terminal.expect_frame("unverified");
-    terminal.send(b"G\r");
-    terminal.expect_frame("Session");
     for (report, expected) in [
         (
             json!({"records": [{"app": "omp", "state": "working"}]}),
@@ -908,9 +903,6 @@ fn rex_root_activity_refreshes_without_changing_readiness_authority_or_history()
             expected,
             "{report}"
         );
-        terminal.expect_frame(
-            &expected.map_or_else(|| "unverified".into(), |state| format!("omp({state})")),
-        );
     }
     rex.update_state(|state| state["unsupported_program_status"] = true.into());
     assert!(rex.ok(&["runs", &id])[0]["harness_activity"].is_null());
@@ -928,7 +920,6 @@ fn rex_root_activity_refreshes_without_changing_readiness_authority_or_history()
                 .any(|arg| arg == "program_status"))
             .all(|call| call.as_array().unwrap().iter().any(|arg| arg == block))
     );
-    drop(terminal);
     let actor = before["runs"][0]["actor"].as_str().unwrap();
     rex.actor_ok(actor, &["release", &id]);
     rex.update_state(|state| {

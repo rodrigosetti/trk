@@ -86,6 +86,11 @@ section { margin: 1rem 0; --group: #536762; }
 section h2 { padding: .7rem 1rem; display: flex; align-items: center; gap: .6rem; color: var(--group); }
 section h2::before { content: ''; width: 5px; height: 1em; background: currentColor; border-radius: 2px; }
 section h2 span { font-size: .85rem; font-weight: 500; }
+section h3 { margin: 0; padding: .35rem 1.5rem; border-top: 1px solid var(--line); }
+button.inline.fold { text-align: left; flex: 1; font-size: inherit; color: inherit; padding: 0; }
+button.fold::after { content: ''; float: right; margin: .35em; width: .45em; height: .45em; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+button.fold[aria-expanded=false]::after { transform: rotate(-45deg); }
+.work-navigation button[aria-pressed=true] { background: var(--teal); color: white; }
 .attention { --group: var(--amber); }
 .running { --group: #225fa0; }
 .waiting { --group: #73519e; }
@@ -198,7 +203,6 @@ kbd { border: 1px solid var(--line); border-radius: 4px; padding: .1em .35em; fo
   .inspecting .board { display: none; }
   aside { position: static; max-height: none; padding: 1rem; margin-top: 1rem; }
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .filters input { grid-column: 1 / -1; }
   .row { padding: .75rem; gap: .5rem; }
   #back { scroll-margin-top: 75px; }
 }

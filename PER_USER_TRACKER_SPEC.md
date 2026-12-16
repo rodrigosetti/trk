@@ -298,7 +298,7 @@ Expose canonical `id` and nullable `repository` separately. Example projection (
 ]
 ```
 
-Use the same semantics in CLI, editor, dashboard JSON, terminal UI, Herdr panels, agent skills and integrations. Add repository filters, a compact repository column, and a deliberate “No repository” choice. Show paths on inspection or name collision. Grouping must not hide dependencies or switch the database. Update client schemas, snapshot change detection, completion, launch previews and error hints; do not leave consumers parsing the first hyphen of an ID.
+Use the same semantics in CLI, editor, dashboard JSON, browser console, agent skills and integrations. Add repository filters, a compact repository column, and a deliberate “No repository” choice. Show paths on inspection or name collision. Grouping must not hide dependencies or switch the database. Update client schemas, snapshot change detection, completion, launch previews and error hints; do not leave consumers parsing the first hyphen of an ID.
 
 ## 7. Architecture boundaries
 

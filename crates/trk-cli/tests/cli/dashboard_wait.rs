@@ -54,17 +54,10 @@ impl Drop for Process {
 }
 
 fn command(e: &Env, args: &[&str]) -> StdCommand {
-    let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
+    let mut command = e.std_cmd();
     command
-        .current_dir(e.repo())
-        .env("HOME", e.dir.path().join("home"))
-        .env("TRK_USER_DIR", e.user_dir())
-        .env("TRK_HOME", e.trk_dir())
-        .env("TRK_ACTOR", "human:alice@example.com")
         // These tests observe generated_at advancing, rather than Env's fixed clock.
         .env_remove("TRK_NOW")
-        .env_remove("TRK_FORMAT")
-        .env_remove("TRK_DIR")
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

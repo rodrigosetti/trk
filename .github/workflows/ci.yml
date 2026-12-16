@@ -65,5 +65,9 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run check
-      - name: Test Herdr mod
-        run: node --experimental-vm-modules --test herdr/mods/*/*.test.mjs
+      - name: Exercise browser workflows in Chrome
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        working-directory: web
+        run: |
+          npm run smoke -- ../target/debug/trk
+          npm run smoke -- ../target/debug/trk --navigation

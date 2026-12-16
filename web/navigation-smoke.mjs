@@ -13,7 +13,7 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   }
   const left = scoped('Inland branch', 'inland', '--blocked-by', chain).id;
   const right = scoped('Harbor branch', 'harbor', '--epic', epic, '--blocked-by', shared).id;
-  const root = scoped('Navigation root', 'harbor', '--id', '00002', '--epic', epic, '--blocked-by', left, '--blocked-by', right).id;
+  const root = scoped('Navigation root', 'harbor', '--id', '00002', '--epic', epic, '--tag', 'timetable', '--blocked-by', left, '--blocked-by', right).id;
   cli('note', root, `Review #${shared} before departure.`);
   const done = create('Closed navigation work', '--id', '00003', '--epic', epic);
   close(done);
@@ -52,6 +52,34 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   const row = id => page.locator(`.row[data-id="${id}"]`);
   await row(root).waitFor();
   await page.setViewportSize({ width: 1200, height: 840 });
+  await key('t');
+  await page.waitForFunction(() => document.activeElement?.id === 'work-tag');
+  const tag = page.getByLabel('Tag', { exact: true });
+  await tag.selectOption({ label: 'timetable' });
+  await row(right).waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.locator('.row').evaluateAll(rows => rows.map(row => row.dataset.id)), [root]);
+  await tag.selectOption('none');
+  await row(root).waitFor({ state: 'hidden' });
+  await row(right).waitFor();
+  await tag.selectOption('');
+  await row(right).waitFor();
+  await row(root).waitFor();
+  const sort = page.getByLabel('Sort active issues');
+  await sort.selectOption('type');
+  const first = page.locator('.blocked .row').first();
+  assert.match(await first.innerText(), /change/);
+  await page.getByRole('button', { name: 'Reverse' }).click();
+  assert.match(await first.innerText(), /research/);
+  await sort.selectOption('default');
+  const group = page.getByRole('button', { name: 'Group by epic' });
+  await group.click();
+  const bucket = page.locator('.blocked').getByRole('button', { name: /keyboard-work 2\/4/ });
+  await bucket.press('Enter');
+  await row(root).waitFor({ state: 'hidden' });
+  await row(left).waitFor();
+  await bucket.press('Enter');
+  await row(root).waitFor();
+  await group.click();
 
   // Empty and nonempty epics are browsable, including closed/abandoned members.
   await key('e');

@@ -663,6 +663,8 @@ Authenticated GETs return JSON directly, without the CLI envelope:
 | --- | --- |
 | `/api/v1/openapi.json` | OpenAPI 3.1 contract |
 | `/api/v1/dashboard` | `dashboard --json` snapshot without worker log paths; optional `?repo=` takes a recorded repository **ID**, not a path. Send the returned weak `ETag` in `If-None-Match` for a 304 on unchanged content. |
+| `/api/v1/navigation` | Issue index including closed issues, assigned tag names, dependency edges, epics and configured view names |
+| `/api/v1/navigation/views/{name}` | Ordered issue IDs for a configured view |
 | `/api/v1/issues/{id}` | Exact string ID; issue including opaque `revision`, dependencies, notes, events, claims and runs |
 | `/api/v1/sessions` | Active and waiting session diagnostics |
 | `/api/v1/issues/{id}/runs` | Durable attempts, `can_wait` and current `run_id`, `generation` and optional `wait_id` |
@@ -818,7 +820,7 @@ Every dashboard issue also includes its sorted `tags` array. The snapshot's top-
 `tags` object maps configured tag names to their literal instruction text; historical
 memberships can include names absent from this menu. Menu changes affect the snapshot etag.
 
-The terminal dashboard uses these totals independently of its search and folds.
+Browser epic group totals are independent of search and folds.
 
 ### Accepted waits
 

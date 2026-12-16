@@ -680,6 +680,11 @@ async function exerciseSession(page, id) {
   await panel.getByText(/Review after cooldown/).waitFor();
   const accepted = cli('show', id).waiting;
   await button(panel, 'Resume session').click();
+  await dialog.getByLabel('Decision or instructions').fill('Discard this decision');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(cli('show', id).waiting.wait_id, accepted.wait_id);
+  await button(panel, 'Resume session').click();
   await dialog.getByLabel('Decision or instructions').fill('Continue with route A');
   const [resumed] = await Promise.all([page.waitForResponse(actions), button(dialog, 'Resume session').click()]);
   assert.equal(resumed.request().postDataJSON().resume.wait_id, accepted.wait_id);
@@ -692,4 +697,10 @@ async function exerciseSession(page, id) {
   await panel.getByText('Absent', { exact: true }).waitFor();
   assert.equal(await button(panel, 'Send message').count(), 0);
   assert.equal(new URL(page.url()).hash, hash);
+  execFileSync(binary, ['--json', 'wait', id, '--reason', 'Recover this attempt'], {
+    ...options, env: { ...env, TRK_ACTOR: claim.actor, TRK_RUN_ID: run_id },
+  });
+  await panel.getByText(`trk resume ${id} --start-if-gone`, { exact: false }).waitFor();
+  assert.equal(await button(panel, 'Resume session').count(), 0);
+  assert.equal(cli('show', id).state, 'waiting');
 }

@@ -110,11 +110,12 @@ Herdr uses the first live terminal cwd in tab order and consults
 the creation folder only when no live terminal cwd is available. Git subdirectories
 of the primary tree match even without `.trk/`; a linked worktree does not.
 Space matching does not change the run's working directory or select a tracker.
-Dashboard launches prefer their exact space ID only when its effective project
-and machine match. With no matching space, the first launch creates the project
-space with the issue as its first named tab; later launches reuse it. Multiple
-matching spaces require launching from the intended project's dashboard rather
-than guessing. Shared placement verifies the returned terminal in the expected
+No dashboard mod is needed. With no matching space, the first launch creates
+the project space with the issue as its first named tab; later launches reuse it.
+If several spaces match, inspect `herdr-app ls` and run
+`TRK_HERDR_SPACE=SPACE_ID trk run ID` from your shell. The hint is honored
+only for a matching local project. See [old panel cleanup](herdr.md).
+Shared placement verifies the returned terminal in the expected
 tab and space, not the space's creation folder.
 JSON includes the actual terminal address and `placement` (`visible` or `failed`).
 Observation timeout warns without ending the session. An uncertain creation
@@ -148,12 +149,14 @@ A missing CLI, unavailable endpoint or unsupported capability is an actionable
 failure, never permission to launch on another server or fall through to another
 profile. `--dry-run` performs no Rex calls and creates no claims, bindings or files.
 
-Each new manual or dashboard run resolves the invoking terminal's full `REX_BLOCK`
+Each new manual CLI run resolves the invoking terminal's full `REX_BLOCK`
 on the configured endpoint and opens a background window in the session that
 currently contains that pane. Moving the pane changes where subsequent manual
 runs open. No project session is created or remembered, and historical
 project-session bindings are ignored. Missing, invalid or unavailable caller
 identity refuses these launches instead of choosing another session.
+Browser launches instead require an explicit full Rex session ID on the chosen
+profile's server. Review it with **Check destination** before starting work.
 
 Workers own separate durable destinations. The first human `trk worker start NAME`
 with a selected Rex profile captures the invoking live pane's full session ID,
@@ -219,30 +222,19 @@ This avoids native paste-burst heuristics swallowing Enter; it is not a timing
 guess or a harness-setting override. Success means launcher delivery only, not
 harness acknowledgement, conversation identity or completion.
 
-An explicitly opened `trk dashboard --terminal` labels its Rex pane without
-changing shell titles or session names. A single-pane tab is also named
-`Dashboard` when the other panes can be verified inside the tracker home;
-mixed or unknown sessions use `trk · All repositories`. Explicit Rex pane/tab labels
-are preserved. Splits and floating panes keep their shared tab name. Names set
-by the dashboard are restored on exit only if the user has not changed them.
+Use **Desktop notifications** for new attention items in a paired browser
+tab. `W` opens Automation for queue diagnostics. Viewing an issue does not
+dismiss attention; resolving the underlying state does.
 
-The dashboard reports native Rex program status only for actionable installation
-state: manual decisions, recovery work, overdue checks, or gated waits stranded
-by an enabled-but-down queue. Normal work and healthy CI/landing waits remain
-idle. `!` shows the issues behind the summary, clearing text/tag/repository filters; `w`
-opens Automation for queue diagnostics. Viewing does not dismiss attention;
-resolving the underlying state does. No dashboard opens implicitly on `trk run`.
-Other terminals and `dashboard --json` do not opt into this integration.
-
-Rex attach (`a` in the dashboard) selects the pinned block's current session and
+`trk attach ID` or **Focus terminal** selects the pinned block's current session and
 tab in Rex.app, including while its issue is waiting. This needs a connected app
 with Remote Control enabled. `REX_CLIENT` explicitly selects the app. Otherwise,
 attach uses the invoking terminal's connected app owner when the caller is
 uniquely identifiable, or the sole connected app. It never chooses the app from
 the target issue. If the caller is unknown or shared by several apps, attach
-shows client choices: set `REX_CLIENT` to the intended ID before starting the
-dashboard (list IDs with `rex client ls`). Attach failures retain Rex's diagnostic
-in the dashboard; server-side terminal presence alone does not prove visibility.
+shows client choices: list IDs with `rex client ls` and run
+`REX_CLIENT=CLIENT_ID trk attach ID`. Server-side terminal presence alone
+does not prove visibility.
 
 Legacy tmux, hc and Herdr remain supported for new runs. Existing configurations
 keep their launcher selection; only unconfigured fresh installs gain the preference.

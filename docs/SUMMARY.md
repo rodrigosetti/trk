@@ -4,13 +4,12 @@
 - [Installation, human cutover and recovery](install-upgrade.md)
 - [Glossary](glossary.md)
 - [Queries and saved views](queries.md)
-- [Dashboard tour](dashboard-tour.md)
 - [Your first managed run (optional)](first-managed-run.md)
 - [Agent sessions, workers and shared skill](sessions.md)
 - [Waiting, queue and resume](waiting-and-queue.md)
 - [Launcher profiles](launchers.md)
 - [Configuration and harnesses](configuration.md)
-- [Herdr dashboard](herdr.md)
+- [Herdr launcher and old panel cleanup](herdr.md)
 - [Cleanup](cleanup.md)
 
 # Reference

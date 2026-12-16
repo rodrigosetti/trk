@@ -108,7 +108,7 @@ pub fn focus(terminal: &str) -> Result<bool, String> {
     focus_in_window(terminal, Some(&own))
 }
 
-/// An explicit paired focus request does not need a dashboard pane.
+/// An explicit paired focus request does not need a caller terminal.
 pub(crate) fn focus_in_window(terminal: &str, caller: Option<&str>) -> Result<bool, String> {
     let Ok(ui) = json_command("herdr-app", &["ls"]) else {
         return Ok(false);
@@ -171,7 +171,7 @@ fn project_location<'a>(space: &'a Value, terminals: &'a [Value]) -> Option<&'a 
         .or_else(|| space["folder"].as_str().filter(|cwd| !cwd.is_empty()))
 }
 
-/// Resolve the dashboard's effective local project, never focus or display name.
+/// Match the effective local project, never focus or display name.
 fn project_space<'a>(
     ui: &'a Value,
     terminals: &[Value],
@@ -202,7 +202,7 @@ fn project_space<'a>(
             .map(Some)
             .ok_or("space omitted its ID".into()),
         _ => Err(format!(
-            "several local Herdr spaces match project {cwd}; launch from the intended project's dashboard"
+            "several local Herdr spaces match project {cwd}; use `herdr-app ls` and set TRK_HERDR_SPACE to the intended space ID for `trk run`"
         )),
     }
 }
