@@ -43,14 +43,18 @@ impl Store {
 
     /// Reserve an external operation without advancing tracker state. The
     /// domain operation owns its transactions, including any lease sweep.
+    /// A preparation error vetoes only a new dispatch, never a recorded one.
     pub fn reserve_dispatch(
         &mut self,
         actor: &str,
         id: Uuid,
         binding: &impl Serialize,
         authorize: impl FnOnce(&Ctx) -> Result<()>,
+        prepared: Result<()>,
     ) -> Result<Outcome<()>> {
-        self.journal(actor, id, binding, authorize, |_| Ok(Outcome::Dispatch(())))
+        self.journal(actor, id, binding, authorize, |_| {
+            prepared.map(Outcome::Dispatch)
+        })
     }
 
     fn journal<T>(

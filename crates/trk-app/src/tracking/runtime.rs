@@ -57,7 +57,7 @@ pub enum Query {
     Automation {},
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
     pub id: Option<String>,

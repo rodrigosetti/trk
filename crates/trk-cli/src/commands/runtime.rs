@@ -20,6 +20,26 @@ fn project(out: Out) -> Projection {
     Projection { data, text, silent }
 }
 
+// Explicit overrides must be compatible before even a terminal ticket is
+// reserved. Use the same probe-free planner as preview. Batch attempts have
+// independent outcomes; one invalid override must not veto the other issues.
+pub(super) fn preflight(env: &Env, action: &Action) -> Result<()> {
+    if let Action::Launch(spec) = action
+        && spec.limit.unwrap_or(1) == 1
+        && (spec.agent.is_some() || spec.harness.is_some() || spec.model.is_some())
+    {
+        launch(
+            env,
+            Launch {
+                full: false,
+                ..spec.clone()
+            },
+            true,
+        )?;
+    }
+    Ok(())
+}
+
 fn launch(env: &Env, spec: Launch, dry_run: bool) -> Result<Out> {
     if spec.note.is_some() && spec.id.is_none() {
         return Err(bad_args("a launch note requires an issue ID"));

@@ -224,6 +224,32 @@ fn runtime_retries_a_lost_send_receipt_without_delivering_twice() {
 }
 
 #[test]
+fn override_launch_replay_returns_receipt_after_issue_is_claimed() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    e.create(&repo, ".", "Launch once", &["--id", "00001"]);
+    let (_server, _) = serve(&e);
+    let run = lose_first_reply(
+        &e,
+        e.cli(&e.root)
+            .args(["run", "00001", "--harness", "harnesses.local"]),
+    );
+    assert_eq!(run["terminal"], "same-terminal");
+    assert_eq!(
+        e.trk(&e.root, &["show", "00001"])["claim"]["run_id"],
+        run["run_id"]
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn runtime_uses_the_callers_checkout_and_protects_only_the_callers_terminal() {
     let e = Fixture::new();
     let repo = e.init("api", "main");
