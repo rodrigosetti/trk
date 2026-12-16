@@ -338,7 +338,7 @@ fn execute(
     } else {
         env.actor()?
     };
-    // Reuse the caller's selection connection (a private snapshot for dry-run).
+    // Reuse the caller's selection connection (a private copy only for previews).
     // Opening a second source reader can create sidecars before validation;
     // raw snapshot file descriptors can release another Store's POSIX locks.
     // This read transaction ends before compilation, claims or external work.

@@ -198,9 +198,6 @@ fn dispatch(mut env: Env, key: Uuid, action: Action) -> Result<Value> {
             &renderer,
         )?)?);
     }
-    // Finish snapshot reads before opening a write connection. Replays
-    // must still return the original receipt if the issue is no longer ready.
-    let prepared = super::runtime::preflight(&env, &action);
     let mut store = env.store()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     let caller = env.caller.as_mut().expect("service invocation");
@@ -231,6 +228,9 @@ fn dispatch(mut env: Env, key: Uuid, action: Action) -> Result<Value> {
     // values. Deliver them once, but never persist them as API receipts.
     let private_plan = matches!(&action, Action::Launch(spec) if spec.print || spec.full);
     let terminal = crate::server::terminal::required(&action);
+    // Plan against the dispatch connection before reserving. A file snapshot
+    // would need to freeze concurrent writers. Replays still use their receipt.
+    let prepared = super::runtime::preflight(&env, &store, &action);
     match store.reserve_dispatch(actor, key, &binding, |c| validate_run(c, actor), prepared)? {
         Outcome::Recorded(data) if !terminal => Ok(data),
         Outcome::Conflict => Err(Error::new(Code::InvalidState, "request ID was already used for a different operation")),

@@ -565,7 +565,7 @@ fn launch_store(env: &Env, browser: bool) -> Result<trk_core::Store> {
     trk_core::Store::open(&env.loc.home.db, opts)
 }
 
-pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
+pub fn run(env: &Env, store: &trk_core::Store, a: RunArgs) -> Result<Out> {
     let limit = a.limit.unwrap_or(1);
     if limit == 0 {
         return Err(trk_core::error::bad_args("--limit must be positive"));
@@ -581,12 +581,6 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         ));
     }
     let human = env.actor()?.to_string();
-    let (_snapshot, store) = if a.dry_run {
-        let (snapshot, store) = env.snapshot_store()?;
-        (Some(snapshot), store)
-    } else {
-        (None, env.store()?)
-    };
     let selection = if a.id.is_none() {
         Some(crate::query::resolve(
             env,
@@ -631,7 +625,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     if limit == 1 {
         return run_one(
             env,
-            &store,
+            store,
             &a,
             issues.into_iter().next().expect("selected issue"),
             None,
@@ -654,7 +648,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         let id = issue.id.clone();
         match run_one(
             env,
-            &store,
+            store,
             &a,
             issue,
             None,

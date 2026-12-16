@@ -23,13 +23,14 @@ fn project(out: Out) -> Projection {
 // Explicit overrides must be compatible before even a terminal ticket is
 // reserved. Use the same probe-free planner as preview. Batch attempts have
 // independent outcomes; one invalid override must not veto the other issues.
-pub(super) fn preflight(env: &Env, action: &Action) -> Result<()> {
+pub(super) fn preflight(env: &Env, store: &Store, action: &Action) -> Result<()> {
     if let Action::Launch(spec) = action
         && spec.limit.unwrap_or(1) == 1
         && (spec.agent.is_some() || spec.harness.is_some() || spec.model.is_some())
     {
         launch(
             env,
+            store,
             Launch {
                 full: false,
                 ..spec.clone()
@@ -40,12 +41,13 @@ pub(super) fn preflight(env: &Env, action: &Action) -> Result<()> {
     Ok(())
 }
 
-fn launch(env: &Env, spec: Launch, dry_run: bool) -> Result<Out> {
+fn launch(env: &Env, store: &Store, spec: Launch, dry_run: bool) -> Result<Out> {
     if spec.note.is_some() && spec.id.is_none() {
         return Err(bad_args("a launch note requires an issue ID"));
     }
     run::run(
         env,
+        store,
         run::RunArgs {
             id: spec.id,
             note: spec.note,
@@ -88,7 +90,11 @@ fn automation(env: &Env) -> Result<Out> {
 pub(super) fn query(env: &Env, q: Query) -> Result<Projection> {
     let out = match q {
         Query::Sessions {} => run::sessions(env),
-        Query::Preview(spec) => launch(env, spec, true),
+        Query::Preview(spec) => {
+            // A standalone preview must not even create source sidecars.
+            let (_snapshot, store) = env.snapshot_store()?;
+            launch(env, &store, spec, true)
+        }
         Query::QueueList {} => check::list(env),
         Query::QueueSchedule {} => {
             let color = env
@@ -165,7 +171,7 @@ pub(super) fn action(
     r: &Renderer,
 ) -> Result<Projection> {
     let out = match a {
-        Action::Launch(spec) => launch(env, spec, false),
+        Action::Launch(spec) => launch(env, &env.store()?, spec, false),
         Action::Attach { id, run } => run::attach_run(env, &id, run.as_deref()),
         Action::Send { id, text } => run::send(env, &id, &text),
         Action::Reap {} => run::reap(env),
