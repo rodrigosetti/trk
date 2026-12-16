@@ -999,6 +999,21 @@ fn worker_crash_before_launcher_recovers_only_the_dead_reservation() {
         preview["attempts"][0]["actor"]
     );
     assert!(launches(&e).is_empty());
+    // A new server must respect another live preparer, even though no
+    // terminal exists yet. Its own execution child observes a full slot.
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["bugs"],
+    };
+    e.ok(&["worker", "start", "bugs"]);
+    let previous = live["attempts"][0]["id"].clone();
+    let dispatch = worker_status(&e, "bugs")["last_dispatch"]["at"].clone();
+    check_wait_until("server observes live preparation", || {
+        let status = worker_status(&e, "bugs");
+        status["last_dispatch"]["at"] != dispatch && status["last_dispatch"]["decision"] == "full"
+    });
+    e.ok(&["server", "stop"]);
+    assert_eq!(worker_status(&e, "bugs")["attempts"][0]["id"], previous);
     runner.signal("-KILL");
     runner.wait();
     drop(runner);
@@ -1010,9 +1025,12 @@ fn worker_crash_before_launcher_recovers_only_the_dead_reservation() {
         preview["attempts"][0]["id"]
     );
     launcher_argv(&e, "exists", &["sh", "-c", "exit 0"]);
-    let recovered = e.ok(&["worker", "tick", "bugs"]);
-    assert_tick(&recovered, "bugs", 1, 0, false);
-    assert_results(&recovered, &[(&id, "started")]);
+    e.ok(&["server", "start"]);
+    check_wait_until("server recovers dead pre-launch reservation", || {
+        let status = worker_status(&e, "bugs");
+        status["attempts"][0]["phase"] == "started" && status["attempts"][0]["issue"] == id
+    });
+    assert_ne!(worker_status(&e, "bugs")["attempts"][0]["id"], previous);
     assert_eq!(launches(&e), [format!("trk-{id}")]);
     let issue = e.ok(&["show", &id, "--with", "claims"]);
     assert_eq!(issue["claims"].as_array().unwrap().len(), 2);
@@ -1298,6 +1316,7 @@ impl Drop for SupervisedWorkers<'_> {
         args.extend_from_slice(self.names);
         let _ = self.env.run(&args);
         let _ = self.env.run(&["queue", "stop"]);
+        let _ = self.env.run(&["server", "stop"]);
         if let Some((pid, started_at)) = identity
             && trk_core::system::process_started_before(pid, started_at)
         {
@@ -1520,16 +1539,16 @@ fn worker_supervision_lifecycle_is_human_only_idempotent_and_independent() {
     assert_eq!(worker_status(&e, "a")["set_at"], original["set_at"]);
     let queue = e.ok(&["queue", "status"]);
     assert_eq!(queue["enabled"], false);
-    assert_eq!(queue["supervisor"]["pid"], pid);
+    assert!(queue["supervisor"].is_null());
+    assert_eq!(original["supervisor"]["pid"], pid);
     e.ok(&["worker", "stop", "a"]);
     e.ok(&["worker", "stop", "a"]);
     assert_eq!(worker_status(&e, "a")["enabled"], false);
     assert_eq!(worker_status(&e, "b")["enabled"], true);
-    assert_eq!(e.ok(&["queue", "status"])["supervisor"]["pid"], pid);
+    assert_eq!(worker_status(&e, "b")["supervisor"]["pid"], pid);
     e.ok(&["worker", "stop", "b"]);
-    check_wait_until("last worker supervisor stopping", || {
-        e.ok(&["queue", "status"])["supervisor"].is_null()
-    });
+    assert_eq!(e.ok(&["server", "status"])["running"], true);
+    assert!(e.ok(&["queue", "status"])["supervisor"].is_null());
 }
 
 #[test]
@@ -1573,7 +1592,12 @@ fn mixed_supervision_dispatches_during_slow_checks_and_checks_when_slots_are_ful
         release.display()
     );
     let waiting = e.waiting("Slow condition", &condition);
-    e.ok(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    // The server deliberately drops the invoking CLI's fixed TRK_NOW. Use
+    // its clock for wake leases too, or a fresh repair looks expired.
+    e.at(
+        &jiff::Timestamp::now().to_string(),
+        &["queue", "start", "--pause", "1s", "--no-gc"],
+    );
     check_wait_until("slow queue condition entering", || entered.exists());
     let first = e.create(&["Dispatch during check", "--type", "bug"]);
     let gate = e.gate(&first, "exit 1");
@@ -1805,13 +1829,13 @@ fn concurrent_worker_lifecycle_and_supervisor_restart_reconcile_without_duplicat
     let original_a = worker_status(&e, "a");
     let original_b = worker_status(&e, "b");
     let pid = kill_worker_supervisor(&e);
-    check_wait_until("killed supervisor observed down", || {
-        e.ok(&["queue", "status"])["supervisor"].is_null()
+    check_wait_until("killed coordinator observed down", || {
+        worker_status(&e, "a")["status"] == "down"
     });
     assert_eq!(worker_status(&e, "a")["enabled"], true);
     assert_eq!(worker_status(&e, "b")["enabled"], true);
-    let restarted = e.ok(&["worker", "start", "a"]);
-    assert_ne!(restarted["supervisor_pid"], pid);
+    e.ok(&["server", "start"]);
+    assert_ne!(worker_status(&e, "a")["supervisor"]["pid"], pid);
     assert_eq!(worker_status(&e, "a")["set_at"], original_a["set_at"]);
     assert_eq!(worker_status(&e, "b")["set_at"], original_b["set_at"]);
     assert_eq!(worker_status(&e, "a")["attempts"], original_a["attempts"]);
@@ -1827,8 +1851,8 @@ fn concurrent_worker_lifecycle_and_supervisor_restart_reconcile_without_duplicat
 }
 
 fn kill_worker_supervisor(e: &Env) -> i64 {
-    let status = e.ok(&["queue", "status"]);
-    let supervisor = &status["supervisor"];
+    let status = e.ok(&["worker", "list"]);
+    let supervisor = &status["workers"][0]["supervisor"];
     let pid = supervisor["pid"].as_i64().unwrap();
     let started_at = supervisor["started_at"].as_str().unwrap();
     assert!(trk_core::system::process_started_before(pid, started_at));
@@ -1920,9 +1944,9 @@ fn external_launch_failure_retains_uncertain_slot_and_retry_across_supervisor_re
     assert_eq!(before["attempts"][0]["phase"], "launching");
     kill_worker_supervisor(&e);
     check_wait_until("failed-launch supervisor down", || {
-        e.ok(&["queue", "status"])["supervisor"].is_null()
+        worker_status(&e, "broken")["status"] == "down"
     });
-    e.ok(&["worker", "start", "healthy"]);
+    e.ok(&["server", "start"]);
     let after = worker_status(&e, "broken");
     assert_eq!(after["enabled"], true);
     assert_eq!(after["last_failure"], before["last_failure"]);
@@ -1947,7 +1971,7 @@ fn external_launch_failure_retains_uncertain_slot_and_retry_across_supervisor_re
 }
 
 #[test]
-fn worker_first_queue_start_preserves_queue_options_and_shared_supervisor() {
+fn worker_first_queue_start_preserves_options_across_independent_server_restart() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let _cleanup = SupervisedWorkers {
@@ -1956,7 +1980,15 @@ fn worker_first_queue_start_preserves_queue_options_and_shared_supervisor() {
     };
     let worker = e.ok(&["worker", "start", "bugs"]);
     let queue = e.ok(&["queue", "start", "--pause", "2s", "--no-gc"]);
-    assert_eq!(queue["supervisor_pid"], worker["supervisor_pid"]);
+    assert_ne!(queue["supervisor_pid"], worker["supervisor_pid"]);
+    e.ok(&["server", "stop"]);
+    assert_eq!(worker_status(&e, "bugs")["status"], "down");
+    let live = e.ok(&["queue", "status"]);
+    assert_eq!(live["supervisor"]["pid"], queue["supervisor_pid"]);
+    assert_eq!(live["runner"]["pid"], queue["pid"]);
+    e.ok(&["server", "start"]);
+    assert_eq!(worker_status(&e, "bugs")["status"], "running");
+    assert_eq!(e.ok(&["queue", "status"])["runner"]["pid"], queue["pid"]);
     let store = trk_core::Store::open_read_only(
         &e.trk_dir().join("trk.db"),
         trk_core::StoreOpts::default(),
@@ -1981,7 +2013,7 @@ fn worker_first_queue_start_preserves_queue_options_and_shared_supervisor() {
 }
 
 #[test]
-fn concurrent_start_stop_of_same_worker_and_queue_share_one_supervisor() {
+fn concurrent_worker_and_queue_controls_keep_independent_owners() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let _cleanup = SupervisedWorkers {
@@ -2024,7 +2056,11 @@ fn concurrent_start_stop_of_same_worker_and_queue_share_one_supervisor() {
             envelope["data"].clone()
         })
         .collect();
-    assert_eq!(results[0]["supervisor_pid"], results[2]["supervisor_pid"]);
+    assert_ne!(results[0]["supervisor_pid"], results[2]["supervisor_pid"]);
+    assert_eq!(
+        worker_status(&e, "bugs")["supervisor"]["pid"],
+        results[0]["supervisor_pid"]
+    );
     assert_eq!(e.ok(&["queue", "status"])["enabled"], true);
     e.ok(&["worker", "stop", "bugs"]);
     let bug = e.create(&["Stopped after race", "--type", "bug"]);
@@ -2815,15 +2851,15 @@ fn worker_forget_stays_absent_across_supervisor_restart() {
     };
     retired_worker(&e, "legacy");
     e.ok(&["worker", "start", "replacement"]);
-    let supervisor = e.ok(&["queue", "status"])["supervisor"].clone();
+    let supervisor = worker_status(&e, "replacement")["supervisor"].clone();
     e.ok(&["worker", "forget", "legacy"]);
-    let after = e.ok(&["queue", "status"])["supervisor"].clone();
+    let after = worker_status(&e, "replacement")["supervisor"].clone();
     assert_eq!(after["pid"], supervisor["pid"]);
     assert_eq!(after["started_at"], supervisor["started_at"]);
     assert_eq!(worker_status(&e, "replacement")["enabled"], true);
     kill_worker_supervisor(&e);
     check_wait_until("supervisor observed down", || {
-        e.ok(&["queue", "status"])["supervisor"].is_null()
+        worker_status(&e, "replacement")["supervisor"].is_null()
     });
     e.ok(&["worker", "start", "replacement"]);
     let list = e.ok(&["worker", "list"]);
@@ -2841,4 +2877,179 @@ fn worker_forget_stays_absent_across_supervisor_restart() {
         e.run(&["worker", "status", "legacy"]).1["error"]["code"],
         "not_found"
     );
+}
+
+#[test]
+fn server_restart_during_external_launch_never_replays_the_attempt() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["bugs"],
+    };
+    let first = e.create(&["External side effect", "--type", "bug", "-p", "P0"]);
+    let next = e.create(&["Must not start", "--type", "bug", "-p", "P1"]);
+    let release = e.repo().join("interrupt");
+    launcher_argv(
+        &e,
+        "start",
+        &[
+            "sh",
+            "-c",
+            "printf '%s\\n' \"$1\" >> \"$2\"; n=0; while [ ! -f \"$3\" ]; do n=$((n+1)); [ $n -lt 500 ] || exit 1; sleep .02; done; kill -KILL \"$PPID\"",
+            "launch",
+            "{name}",
+            e.repo().join("launches").to_str().unwrap(),
+            release.to_str().unwrap(),
+        ],
+    );
+    e.ok(&["worker", "start", "bugs"]);
+    await_launches(&e, 1);
+    let before = worker_status(&e, "bugs");
+    assert_eq!(before["attempts"][0]["phase"], "launching");
+    kill_worker_supervisor(&e);
+    check_wait_until("server killed during launch", || {
+        worker_status(&e, "bugs")["status"] == "down"
+    });
+    e.ok(&["server", "start"]);
+    assert_eq!(e.ok(&["worker", "admit", "bugs"])["busy"], true);
+    std::fs::write(release, "").unwrap();
+    check_wait_until("new server observes interrupted launch", || {
+        worker_status(&e, "bugs")["last_dispatch"]["decision"] == "full"
+    });
+    let after = worker_status(&e, "bugs");
+    assert_eq!(
+        after["attempts"][0]["run_id"],
+        before["attempts"][0]["run_id"]
+    );
+    assert_eq!(after["attempts"][0]["phase"], "launching");
+    assert!(
+        after["attempts"][0]["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains("uncertain")
+    );
+    assert_eq!(e.ok(&["show", &next])["state"], "open");
+    assert_eq!(launches(&e), [format!("trk-{first}")]);
+}
+
+#[test]
+fn server_epic_slot_survives_wait_and_same_session_repair_until_release_or_close() {
+    let e = Env::new();
+    configure(&e, "[workers.review]\nquery = 'epic=review'\nslots = 1\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["review"],
+    };
+    e.ok(&["epic", "create", "review"]);
+    let first = e.create(&["Needs repair", "--epic", "review", "-p", "P1"]);
+    let gate = e.gate(&first, "exit 1");
+    e.ok(&["worker", "start", "review"]);
+    await_launches(&e, 1);
+    let original = e.ok(&["show", &first])["claim"].clone();
+    let second = e.create(&["Higher priority", "--epic", "review", "-p", "P0"]);
+    e.wait_named(&first, &gate, &[]);
+    e.ok(&["server", "stop"]);
+    e.ok(&["server", "start"]);
+    check_wait_until("server holds waiting slot", || {
+        worker_status(&e, "review")["last_dispatch"]["decision"] == "full"
+    });
+    let waiting = worker_status(&e, "review");
+    assert_eq!(waiting["attempts"][0]["state"], "waiting");
+    assert_eq!(waiting["attempts"][0]["run_id"], original["run_id"]);
+    assert_eq!(waiting["queue"]["enabled"], false);
+    let wake = e.at(
+        &jiff::Timestamp::now().to_string(),
+        &["queue", "run", &first, "--no-gc"],
+    );
+    assert_eq!(wake["results"][0]["result"], "woken", "{wake}");
+    let repaired = e.ok(&["show", &first])["claim"].clone();
+    assert_eq!(repaired["run_id"], original["run_id"]);
+    assert_eq!(repaired["authority_generation"], 2);
+    check_wait_until("server holds repair slot", || {
+        let row = worker_status(&e, "review");
+        row["last_dispatch"]["at"] != waiting["last_dispatch"]["at"]
+            && row["last_dispatch"]["decision"] == "full"
+    });
+    assert_eq!(launches(&e), [format!("trk-{first}")]);
+    as_actor(
+        &e,
+        &actor(&e, &first),
+        &["release", &first, "-m", "Back to backlog"],
+    );
+    await_launches(&e, 2);
+    assert_eq!(worker_status(&e, "review")["attempts"][0]["issue"], second);
+    as_actor(&e, &actor(&e, &second), &["close", &second]);
+    await_launches(&e, 3);
+    assert_eq!(
+        launches(&e),
+        [
+            format!("trk-{first}"),
+            format!("trk-{second}"),
+            format!("trk-{first}")
+        ]
+    );
+}
+
+#[test]
+fn legacy_exclusion_precedes_dispatch_and_removed_workers_keep_global_capacity() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[capacity]\nslots=1\n[workers.a]\nquery='type=bug'\nslots=1\n[workers.b]\nquery='type=change'\nslots=1\n",
+    );
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["a", "b"],
+    };
+    let bug = e.create(&["Bug", "--type", "bug"]);
+    let other = e.create(&["Change"]);
+    let path = e.trk_dir().join("queue-supervisor.lock");
+    let legacy = std::fs::File::create(&path).unwrap();
+    legacy.try_lock().unwrap();
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:operator@example.org", false, |c| {
+            c.set_worker_enabled("a", true)
+        })
+        .unwrap();
+    e.ok(&["server", "start"]);
+    let status = worker_status(&e, "a");
+    assert_eq!(status["status"], "conflict");
+    assert!(
+        status["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("old binary")
+    );
+    assert_eq!(e.run(&["worker", "start", "b"]).1["error"]["code"], "busy");
+    assert_eq!(worker_status(&e, "b")["enabled"], false);
+    assert_eq!(e.run(&["worker", "admit", "a"]).1["error"]["code"], "busy");
+    assert!(launches(&e).is_empty());
+    drop(legacy);
+    await_launches(&e, 1);
+    assert_eq!(
+        e.ok(&["show", &bug])["claim"]["on_behalf_of"],
+        "human:operator@example.org"
+    );
+    assert!(matches!(
+        std::fs::File::open(path).unwrap().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    e.ok(&["server", "stop"]);
+    e.configure(|cfg| {
+        cfg["workers"].as_table_mut().unwrap().remove("a");
+    });
+    e.ok(&["worker", "start", "b"]);
+    check_wait_until("removed configuration isolated", || {
+        worker_status(&e, "a")["last_failure"]["next_retry_at"].is_string()
+            && worker_status(&e, "b")["last_dispatch"]["decision"] == "full"
+    });
+    let removed = worker_status(&e, "a");
+    assert_eq!(removed["status"], "unconfigured");
+    assert_eq!(removed["occupied"], 1);
+    assert_eq!(launches(&e), [format!("trk-{bug}")]);
+    as_actor(&e, &actor(&e, &bug), &["close", &bug]);
+    await_launches(&e, 2);
+    assert_eq!(launches(&e)[1], format!("trk-{other}"));
 }

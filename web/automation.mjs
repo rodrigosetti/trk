@@ -21,10 +21,16 @@ try {
   await panel.getByText('full', { exact: true }).waitFor();
   await panel.getByText('1/1 slots').waitFor();
   await panel.getByRole('link', { name: '#00001 · waiting' }).waitFor();
+  await panel.getByRole('link', { name: '#00003 · claimed' }).waitFor();
+  await panel.getByText(/Launch unconfirmed.*Do not retry blindly/).waitFor();
   if (state === 'working') {
+    await panel.getByText('enabled · backoff').waitFor();
+    assert.equal(await panel.getByText(/Legacy supervisor/).count(), 0);
     await panel.getByText(/Retrying at/).waitFor();
     await panel.getByText('running', { exact: true }).waitFor();
   } else {
+    await panel.getByText('enabled · conflict').waitFor();
+    await panel.getByText(/Legacy supervisor owns admissions.*old binary/).waitFor();
     await panel.getByText(/Enabled but down/).waitFor();
     await panel.getByText('stalled', { exact: true }).waitFor();
   }

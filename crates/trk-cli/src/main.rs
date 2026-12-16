@@ -670,7 +670,7 @@ enum ServerCmd {
     Request,
     /// Run in the foreground. Pair a browser via POST /api/v1/bootstrap on the private socket.
     Run,
-    /// Start or reuse this home's local server without enabling automation
+    /// Start or reuse this home's server; resume already enabled workers
     Start,
     /// Drain and stop only the compatible local server for this home
     Stop,
@@ -871,7 +871,7 @@ impl DepArgs {
 enum WorkerCmd {
     /// Inspect all configured workers and retained ownership alongside waiting checks
     List,
-    /// Enable named workers and start or adopt the installation supervisor (human only)
+    /// Enable named workers and start or reuse the local server (human only)
     Start {
         #[arg(required = true, num_args = 1..)]
         names: Vec<String>,
@@ -891,7 +891,7 @@ enum WorkerCmd {
         #[arg(long)]
         all: bool,
     },
-    /// Inspect worker intent, capacity, supervisor and retry diagnostics
+    /// Inspect worker intent, capacity, server coordinator and retry diagnostics
     Status { name: String },
     /// Inspect a worker's durable Rex destination without contacting Rex
     Destination {

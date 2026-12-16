@@ -32,7 +32,7 @@ fn incompatible(reason: &str) -> Error {
     .with_hint(RECOVERY)
 }
 
-fn identity(path: &Path) -> Result<(u64, u64)> {
+pub(super) fn identity(path: &Path) -> Result<(u64, u64)> {
     let meta = fs::metadata(path)?;
     Ok((meta.dev(), meta.ino()))
 }
@@ -45,7 +45,7 @@ pub(super) struct Hello {
     storage: u32,
     console: u8,
     home: (u64, u64),
-    database: (u64, u64),
+    pub(super) database: (u64, u64),
     user: Option<String>,
     pub instance: String,
     pub origin: String,

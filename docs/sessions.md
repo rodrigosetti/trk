@@ -613,8 +613,8 @@ With Rex selected, the first human start captures a durable destination before
 enabling the worker: the invoking live pane's full session ID, configured
 endpoint, host ID, server instance ID and scoped profile. Each worker owns its own row in the
 tracker's SQLite database (`TRK_HOME/trk.db`), table `worker_rex_destination`.
-The binding is independent of the shared supervisor and its inherited
-`REX_BLOCK`. Later starts validate and reuse it, without following a different
+The binding is independent of the server and its environment.
+Later starts validate and reuse it, without following a different
 invoking pane. Closing or moving the original pane and renaming the destination
 session do not change the binding.
 
@@ -629,7 +629,7 @@ To establish one before a one-shot tick or replace one explicitly, a human runs
 on the configured Rex server. Rebind changes only future launches. It does not
 start or stop workers, enable waiting checks, cancel sessions or reroute existing
 runs. Missing destinations or server/endpoint mismatches require this explicit
-human action; dispatch never guesses by session name or captures the supervisor's
+human action; dispatch never guesses by session name or captures the server's
 pane as a replacement. Agent inspection and ticks remain available, while start,
 stop and destination rebind remain human-only.
 
@@ -655,21 +655,22 @@ remain human-only.
 Cleanup removes only that worker's persisted enablement attribution, last failure
 (including retry timing) and last dispatch summary. It records the cleanup actor
 in the global event journal. Historical attempts, issue/run journals, sessions,
-worktrees, resources, other workers, the shared supervisor and waiting queue are
+worktrees, resources, other workers, the server and waiting queue are
 unchanged. Lifecycle synchronization rechecks configuration, intent and ownership
 and excludes in-flight admissions before deletion.
 
 Pretty output reports `forgotten` or `absent`; JSON includes `worker`, `status`,
 `removed`, `actor`, the removed metadata categories and history/resource retention.
 Missing/repeated cleanup succeeds without adding another cleanup event. Ordinary
-reads and supervisor restarts do not recreate a forgotten name. Intentionally
+reads and server restarts do not recreate a forgotten name. Intentionally
 configuring that name again creates a fresh, disabled worker with no old runtime
 diagnostics; its historical runs remain available. Configuration alone never
 enables it.
 
 ### Supervision and ownership
-One installation supervisor serves enabled workers and the independently enabled
-waiting queue. Workers are visited round-robin, admitting at most one issue each
+One local server per installation schedules enabled workers. Human `worker start`
+starts or reuses that server. The Tailscale console uses the same local coordinator,
+not another scheduler. Workers are visited round-robin, admitting at most one issue each
 before any gets another admission. Overlapping selectors still claim each issue
 only once. Dispatch runs separately from serialized waiting conditions: slow
 verification does not block admission, and full worker slots do not block checks
@@ -678,12 +679,21 @@ or eligible same-session wakes.
 Starting the queue never enables workers. Starting workers never enables waiting
 checks. Stopping a worker disables new admissions, not existing sessions, waiting
 checks or other workers. Stopping the queue leaves workers enabled and dispatching,
-but stops automatic conditions. The supervisor exits when neither service is enabled.
+but stops automatic conditions. Stopping the local server stops scheduling, not
+an in-flight launch, a running session or the independent waiting runner. It does
+not clear enabled intent. Starting the local server again (including by opening
+the local web dashboard) resumes enabled workers without another `worker start`.
+
+During upgrade, `conflict` means an older combined supervisor still owns
+admissions. The server stays available but does not compete. A human should note
+enabled workers and queue options, stop workers and queue with the old binary,
+then use the new binary to start only the desired services. Do not delete locks.
+Once the old owner exits, the server picks up any still-enabled workers.
 
 `worker list` and `worker status NAME` distinguish configured-but-never-enabled
 (`intent: configured`), explicitly paused (`paused`), opted in (`enabled`), and
 removed definitions (`unconfigured`). Observed `status` is `disabled`, `down`,
-`running`, `backoff`, or `unconfigured`; enabled does not imply a live supervisor.
+`running`, `backoff`, `conflict`, or `unconfigured`; enabled does not imply a live coordinator.
 They show the query, slots, occupied/available capacity, selected issue IDs,
 outstanding attempts and diagnostics, last dispatch, last failure, retry timing,
 and a suggested next action. Removed definitions remain visible while persisted
@@ -694,11 +704,11 @@ reservations or migrate the database.
 
 Launch/preparation failures back off independently per worker: 10 seconds,
 doubling to a five-minute cap; a five-minute gap between failures resets the streak.
-Failure diagnostics and `next_retry_at` survive supervisor restart; stop clears
+Failure diagnostics and `next_retry_at` survive server restart; stop clears
 pending retry timing without erasing the last failure. Other workers continue
 during backoff.
-After supervisor loss or reboot, a human must start an enabled worker or queue
-again; retained attempts prevent duplicate launches during reconciliation.
+After server loss or reboot, check `trk server status` and `trk worker list`
+before `trk server start`. Retained attempts prevent duplicate launches.
 
 Unlike `trk run --limit`, capacity persists across commands. Only this worker's
 outstanding attempts count against its own slots; all workers' attempts count
@@ -787,9 +797,9 @@ trk queue status --json
 Backend now shows paused/disabled, but its active or waiting issue is untouched.
 Frontend remains enabled and can admit work, and the waiting queue keeps checking
 and landing independently. `trk queue stop` stops automatic checks, not frontend.
-If the supervisor disappears, enabled workers show `down`, not paused: inspect
-the diagnostics/log path and have a human run `trk worker start frontend --json`
-again. Never blindly retry an uncertain launch; inspect its attempt diagnostic
+If the server disappears, enabled workers show `down`, not paused: inspect
+the diagnostics/log path before restoring admissions with `trk server start`.
+Never blindly retry an uncertain launch; inspect its attempt diagnostic
 and launcher first.
 
 ### Interrupted launches

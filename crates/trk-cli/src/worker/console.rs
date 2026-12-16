@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use trk_core::Ctx;
-use trk_core::dashboard::QueueState;
 use trk_core::model::State;
 use trk_core::queue::QueueFailure;
 use trk_core::rex::WorkerDestination;
@@ -78,7 +77,7 @@ pub(crate) fn change(c: &Ctx, worker: Option<&str>) -> Result<i64> {
 
 fn inspect(
     c: &Ctx,
-    queue: &QueueState,
+    coordinator: &Health,
     scope: &Scope,
     env: Option<&Env>,
     local: &str,
@@ -112,11 +111,10 @@ fn inspect(
             error: None,
         },
     };
-    let (intent, status) = states(definition.is_some(), &setting, queue);
+    let (intent, status) = states(definition.is_some(), &setting, coordinator);
     let destination = c.worker_rex_destination(&name)?;
-    let supervisor = queue
-        .supervisor
-        .as_ref()
+    let supervisor = coordinator
+        .identity()
         .map(|s| (s.pid, &s.host, &s.started_at));
     let revision = revision(
         env,
@@ -172,7 +170,8 @@ fn inspect(
 
 /// Include never-started definitions from known repositories as well as retained
 /// owners from unavailable checkouts. A broken overlay must not prevent pause.
-pub(crate) fn inventory(env: &Env, c: &Ctx, queue: &QueueState) -> Result<Vec<Worker>> {
+pub(crate) fn inventory(env: &Env, c: &Ctx) -> Result<Vec<Worker>> {
+    let coordinator = workers::health(&env.loc.home.dir)?;
     let retained = c.worker_names()?;
     let mut rows = Vec::new();
     let mut append = |scope: Scope, selected: Option<&Env>| -> Result<()> {
@@ -187,7 +186,7 @@ pub(crate) fn inventory(env: &Env, c: &Ctx, queue: &QueueState) -> Result<Vec<Wo
             names.extend(selected.user.workers.keys().map(String::as_str));
         }
         for name in names {
-            rows.push(inspect(c, queue, &scope, selected, name)?);
+            rows.push(inspect(c, &coordinator, &scope, selected, name)?);
         }
         Ok(())
     };
@@ -210,7 +209,13 @@ pub(crate) fn reviewed(env: &Env, c: &Ctx, name: &str, revision: &str) -> Result
         .transpose()?
         .unwrap_or_default();
     let selected = scope.load(env).ok();
-    let row = inspect(c, &c.queue()?, &scope, selected.as_ref(), local)?;
+    let row = inspect(
+        c,
+        &workers::health(&env.loc.home.dir)?,
+        &scope,
+        selected.as_ref(),
+        local,
+    )?;
     if row.revision != revision || row.worker != name {
         return Err(Error::new(Code::StaleIssue, "review worker again"));
     }

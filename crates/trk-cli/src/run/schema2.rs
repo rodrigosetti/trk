@@ -678,6 +678,11 @@ fn execute(
     snapshot["identity"] = identity.clone();
     snapshot["run_id"] = json!(uuid);
     let mut store = launch_store(env, browser.is_some())?;
+    if worker.is_some() {
+        // Both reservation and the irreversible launching boundary must
+        // survive power loss before an external launcher can observe the run.
+        store.conn().pragma_update(None, "synchronous", "FULL")?;
+    }
     let claim_opts = ClaimOpts {
         lease: None,
         worktree: plan

@@ -139,9 +139,23 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
     let e = setup();
     configure(
         &e,
-        "\n[workers.review]\nquery='type=change'\nslots=1\n[workers.retry]\nquery='type=bug'\nslots=1\n",
+        "\n[workers.review]\nquery='type=change'\nslots=1\n[workers.retry]\nquery='type=bug'\nslots=2\n",
+    );
+    e.create(
+        &e.root.join("one"),
+        ".",
+        "Unconfirmed launch",
+        &["--id", "00003"],
     );
     let mut store = Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    store
+        .write("agent:omp:interrupted", false, |c| {
+            let attempt = c
+                .reserve_worker("retry", 2, "00003", ClaimOpts::default())?
+                .unwrap();
+            c.worker_phase(&attempt.id, "launching")
+        })
+        .unwrap();
     store
         .write(AGENT, false, |c| {
             let attempt = c
@@ -223,10 +237,21 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
             c.set_queue_enabled(true)
         })
         .unwrap();
+    // The pre-migration supervisor held this lock exclusively. The API
+    // remains available but must not dispatch or report queue PID as owner.
+    let legacy = fs::File::create(e.root.join("tracker/queue-supervisor.lock")).unwrap();
+    legacy.try_lock().unwrap();
     let (_server, origin) = serve(&e);
     let owner = human(&e, &origin);
     let down = read(&e, &owner);
     assert_eq!(down["queue"]["status"], "down");
+    assert!(
+        down["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["status"] == "conflict")
+    );
     browser(&e, &origin, "down");
     let host = "fixture.remote.invalid";
     let now = jiff::Timestamp::now();
@@ -254,7 +279,21 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
             c.check_lock_current(502, Some(host), Some("00002"), 60)
         })
         .unwrap();
-    let state = read(&e, &owner);
+    drop(legacy);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let state = loop {
+        let state = read(&e, &owner);
+        if state["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["status"] == "backoff")
+        {
+            break state;
+        }
+        assert!(std::time::Instant::now() < deadline, "{state}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     assert_eq!(state["queue"]["status"], "working");
     assert_eq!(state["schedule"].as_array().unwrap().len(), 1);
     assert_eq!(state["schedule"][0]["phase"], "running");

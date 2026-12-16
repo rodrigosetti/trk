@@ -208,7 +208,7 @@ async fn index(
                     no_gc: no_gc || !env.user.check.gc,
                     schedule: schedule(c)?,
                     attempts: attempts(c)?,
-                    workers: workers::inventory(&env, c, &queue)?,
+                    workers: workers::inventory(&env, c)?,
                     queue,
                 })?))
             })
@@ -319,6 +319,7 @@ async fn action(
     service.call(move |reader| {
         let actor = human(&session)?;
         if !op.confirmed { return Err(Error::new(Code::BadArgs, "confirmation required")); }
+        let local = reader.local;
         let (store, base) = reader.writer()?;
         let _lock = lifecycle::try_control(base)?.ok_or_else(|| Error::new(Code::Busy, "another control is pending"))?;
         let mut env = base.reload()?;
@@ -333,7 +334,14 @@ async fn action(
         let prepared = (|| {
             store.read(None, |c| op.validate(&env, &Ctx { opts: &opts, actor: None, ..*c }))?;
             match &op.control {
-                Control::StartWorker { worker } => workers::prepare(&env, store, worker, None),
+                Control::StartWorker { worker } => {
+                    if local {
+                        crate::server::workers::require(&env.loc.home.dir)?;
+                    } else if lifecycle::legacy_active(&env.loc.home.dir)? {
+                        return Err(Error::new(Code::Busy, crate::server::workers::CONFLICT));
+                    }
+                    workers::prepare(&env, store, worker, None)
+                }
                 Control::BindWorker { worker, profile, session_id } => workers::prepare(&env, store, worker, Some((profile, session_id))),
                 _ => Ok(None),
             }
@@ -346,7 +354,12 @@ async fn action(
             match &op.control {
                 Control::StartQueue {} => { c.set_queue_enabled(true)?; }
                 Control::StopQueue {} => { c.set_queue_enabled(false)?; }
-                Control::StartWorker { worker } => { c.set_worker_enabled(worker, true)?; }
+                Control::StartWorker { worker } => {
+                    c.set_worker_enabled(worker, true)?;
+                    if local {
+                        return Ok(Outcome::Recorded(json!({"outcome":"enabled"})));
+                    }
+                }
                 Control::PauseWorker { worker } => {
                     c.set_worker_enabled(worker, false)?;
                     return Ok(Outcome::Recorded(json!({"outcome":"paused"})));
@@ -365,11 +378,28 @@ async fn action(
             Outcome::Conflict => Err(Failure(StatusCode::CONFLICT, "request_id_conflict")),
             Outcome::Uncertain => Err(unknown()),
             Outcome::Dispatch(()) => {
-                let stop = matches!(op.control, Control::StopQueue {});
-                let dispatched = if stop { lifecycle::stop_disabled(store, actor) }
-                    else { lifecycle::start_runner(&env, store, actor, matches!(op.control, Control::StartQueue {})) };
-                let Ok(Out::Text(_, data)) = dispatched else { return Ok(Err(unknown())); };
-                let receipt = if stop { json!({"outcome":data["outcome"]}) } else { json!({"outcome":"enabled"}) };
+                let receipt = match op.control {
+                    Control::StartWorker { .. } => {
+                        // Tailnet listeners never schedule. Socket discovery uses
+                        // chdir on Darwin, so run it outside this threaded server.
+                        let started = std::process::Command::new(std::env::current_exe()?)
+                            .args(["server", "start"]).env("TRK_HOME", &env.loc.home.dir)
+                            .current_dir(&env.loc.home.dir).output()?;
+                        if !started.status.success() || crate::server::workers::require(&env.loc.home.dir).is_err() {
+                            return Ok(Err(unknown()));
+                        }
+                        json!({"outcome":"enabled"})
+                    }
+                    Control::StopQueue {} => {
+                        let Ok(Out::Text(_, data)) = lifecycle::stop_disabled(&env, store, actor) else { return Ok(Err(unknown())); };
+                        json!({"outcome":data["outcome"]})
+                    }
+                    Control::StartQueue {} => {
+                        if lifecycle::start_runner(&env, store, actor).is_err() { return Ok(Err(unknown())); }
+                        json!({"outcome":"enabled"})
+                    }
+                    _ => unreachable!("only start and queue stop require dispatch"),
+                };
                 store.record_dispatch(id, &binding, &receipt)?;
                 Ok(Json(receipt))
             }

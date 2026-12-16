@@ -172,19 +172,22 @@ query, occupied/total slots, owned issue states (including waiting), current sel
 last real dispatch, failures and next action. Waiting-queue intent and health are
 reported separately; dry-run identifies selected IDs or full/no-match/zero-view-limit
 without overwriting dispatch history. Removed definitions retain visible ownership.
-One tracker supervisor visits enabled workers round-robin, admitting one each before second admissions.
+The local server visits enabled workers round-robin, admitting one each before second admissions.
 Queue start never enables workers; worker start never enables waiting checks.
 Worker stop preserves active sessions, checks and other workers. Queue stop
 preserves enabled workers but stops automatic conditions. Slow conditions do not
 block dispatch, and full worker slots do not block checks or eligible wakes.
 Worker failures back off from 10s to a 5m cap, independently; diagnostics and retry
-timing survive restart. After supervisor loss, ask a human to start again.
+timing survive restart. Restarting the local server resumes already enabled workers,
+not waiting checks. If `status` is `conflict`, ask a human to stop the old
+supervisor's workers and queue with the old binary before restarting them with
+the new one. Never remove locks.
 
 `trk worker forget NAME --json` removes only a disabled, unconfigured worker's
 intent attribution, last failure/retry and last dispatch diagnostics. Agents may
 use it; start/stop remain human-only. Retained active/waiting ownership or uncertain
 launches refuse cleanup. The cleanup actor is journaled; attempts, runs, issues,
-sessions, worktrees, other workers, supervisor and waiting queue are retained.
+sessions, worktrees, other workers, server and waiting queue are retained.
 Missing/repeated cleanup succeeds (`status: absent`); successful removal reports
 `status: forgotten`. Reads/restarts do not recreate it. Reconfiguring the name
 creates a fresh disabled definition, without restoring removed diagnostics.
