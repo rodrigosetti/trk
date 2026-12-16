@@ -3,7 +3,7 @@
 Use `trk wait ID --gate NAME --param NAME=JSON --reason TEXT` for an eligible
 named gate, or `trk wait ID --reason TEXT` for a manual decision. `trk queue`
 defaults to `list`; `queue run` executes due checks, and human-only `queue start`
-launches a detached runner.
+starts automatic checks on the local server.
 
 One queue serves the entire installation (`~/.trk` unless `TRK_HOME` selects
 another). Configure `[queue]` and `[wait]` only in `TRK_HOME/config.toml`.
@@ -488,7 +488,7 @@ gh auth status --hostname github.enterprise.example
 
 Use a GitHub CLI version supporting the target platform. Ensure Python 3, `gh`,
 host-specific credentials, trusted server TLS certificates and network access
-are available to the detached runner. Its home/config directory and credential
+are available to the local server. Its home/config directory and credential
 store must be usable without an interactive unlock prompt. Provision only the
 read access needed for the bound repository, commits, checks and review threads;
 never put tokens in gate context, wait inputs, issue notes or commands recorded
@@ -559,8 +559,8 @@ trk queue run 04kq7           # select this gate; isolated retry schedules still
 trk queue run --dry-run       # preview due gates and eligible cleanup
 trk queue run --no-gc         # execute without automatic cleanup
 trk queue status              # inspect queue intent and liveness
-trk queue start               # human-only: enable detached execution
-trk queue stop                # human-only: disable detached execution
+trk queue start               # human-only: enable automatic execution
+trk queue stop                # human-only: disable automatic execution
 trk queue unlock              # human-only: verified stale-lock recovery
 ```
 
@@ -662,18 +662,21 @@ and do not change condition outcomes or exit status. JSON includes optional `dat
 are no eligible issues or errors. Pretty output shows one line per issue with removals;
 skips and their reasons are shown once per issue per run, rather than on every watch pass.
 
-### Detached queue lifecycle
+### Server queue lifecycle
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` to enable the
-installation queue and launch a detached supervisor with a `queue run --watch` child.
+installation queue on the local server, starting that server if necessary.
+Gates still run in separate process groups. A slow gate delays later gates,
+not HTTP requests or worker dispatch. A Tailscale dashboard uses the same
+local scheduler, never a second one.
 Pause defaults to `30s`; `--no-gc` disables that runner's automatic cleanup. Start
 normally returns after watcher registration, but can succeed with only a live
 supervisor during startup or retry; success does not guarantee a ready runner
-or completed conditions. It adopts an existing live local supervisor or watcher
+or completed conditions. It adopts an existing live coordinator or watcher
 instead of launching a duplicate. Concurrent start/stop operations serialize
 through `$TRK_HOME/queue-control.lock`, held until the operation returns, including
-supervisor-only startup. The runner starts a new session with null stdin and
-appends stdout/stderr to `$TRK_HOME/queue.log`; no spare terminal is required.
+coordinator startup. Scheduled progress goes to `$TRK_HOME/queue.log`;
+no spare terminal is required.
 Adoption keeps that watcher's existing pause, cleanup options and output destination;
 it cannot redirect an already running foreground watcher into the queue log or
 add supervision to it.
@@ -683,27 +686,29 @@ cancelling queue retries. Enabled workers continue under the local server,
 but disabled waiting checks never run implicitly.
 It reports remote runners rather than signaling remote PIDs; a remote watcher that
 has observed enablement exits when it next observes disabled intent at a safe boundary.
-Stop does not bypass the queue lock or stale-lock recovery. Start never authorizes
-worker launches. Both lifecycle controls are human-only.
+Stop does not bypass the queue lock or stale-lock recovery. Starting the server
+resumes already enabled workers but never enables a worker. Both queue controls are human-only.
 
 Manual one-shot runs remain available regardless of intent. Only humans can start
 a foreground watcher. A watcher started with the flag off is **unmanaged**. Once it
 observes enabled intent (including adoption by start), it becomes managed and
 exits at a disabled boundary; idle polling can observe this without another pass.
-The detached supervisor restarts unexpected child exits after 10 seconds, doubling
+The server restarts a failed queue loop after 10 seconds, doubling
 the delay for consecutive failures up to five minutes. Five minutes of stable
 running resets the failure streak. Disabling queue intent stops queue restarts;
-the queue supervisor exits independently of workers. An active condition can
+worker scheduling continues independently. An active condition can
 finish at the watcher's safe boundary.
 Stop interrupts local work instead. Neither stop nor disable counts as a failure.
-An enabled queue without a live runner or supervisor is **down**. By default,
-recovery after a reboot or supervisor loss requires a human to run start again.
+An enabled queue without a live runner or supervisor is **down**.
+`trk server stop` interrupts the server's watch without changing queue intent.
+After a reboot, crash or server restart a human must explicitly start or revive
+the queue. Starting a server or opening a dashboard alone never revives it.
 
 For opt-in recovery when opening a dashboard, use `trk dashboard --revive-queue`
 (also supported with `--json` and `--wait-change`). Before reading the dashboard,
 it revives an enabled queue only if no live runner or supervisor exists, local or
 remote. It is human-only, never enables a disabled queue, and serializes with
-start/stop and other revivals to avoid duplicate supervisors. A newly revived
+start/stop and other revivals to avoid duplicate runners. A newly revived
 runner uses the persisted pause and cleanup options from the last queue start.
 Existing runners and pending supervisor retries
 are left alone. Recovery runs once at dashboard startup, not on every refresh;
@@ -725,8 +730,9 @@ The durable `last_failure` contains `at`, `message`, nullable `exit` and `signal
 stop and disable; cancelling or completing a retry clears only its retry timestamp.
 Runner identity and timing use the same nested runner snapshot as the dashboards;
 intent alone does not prove liveness.
-Start JSON also reports nullable `pid` (the child runner), nullable `supervisor_pid`,
-`host`, `log_path`, `adopted` and `enabled`; adoption of a manual watcher has no
+Start JSON also reports nullable `pid` (the runner), nullable `supervisor_pid`,
+`host`, `log_path`, `adopted` and `enabled`. For automatic checks both PIDs
+refer to the local server; adoption of a manual watcher has no
 supervisor. `pid: null` with a non-null `supervisor_pid` means a live supervisor
 without a ready runner, during startup or retry, not a failed start. A non-null
 `pid` reports an observed live runner, not completed conditions. Re-read
@@ -738,8 +744,9 @@ Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 `trk queue log [-n N|--lines N] [-f|--follow]` shows the last 20 lines by default,
 optionally following new output. The log is truncated in place when over 1 MiB
 at start, watch-pass boundaries, idle polls and heartbeats. Output can temporarily
-exceed that threshold between checks. Re-exec preserves runner identity and the open log's inode and
-redirection. Queue logs and control files live in the installation, not a checkout.
+exceed that threshold between checks. Foreground watches can re-exec at safe
+boundaries; upgrade a server with an explicit server restart and queue revival.
+Queue logs and control files live in the installation, not a checkout.
 
 ### Inspecting the schedule
 
@@ -811,7 +818,7 @@ can push the queue back; the timeout is not the predicted duration.
 One-shot `trk queue run` never registers as a watcher, but a locally verified
 one-shot runner exposes its current condition and queued estimates while it runs.
 Without a live watcher, no automatic next pass is promised after it finishes.
-Humans can use `trk queue start` for detached execution, or keep a foreground
+Humans can use `trk queue start` for automatic execution, or keep a foreground
 `trk queue run --watch` attached to a terminal.
 
 A registration expires after 30 seconds without a heartbeat. On a known local

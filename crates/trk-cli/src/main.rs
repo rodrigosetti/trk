@@ -736,7 +736,7 @@ enum QueueCmd {
     List,
     /// Show the whole check schedule without acquiring the queue or running anything
     Schedule,
-    /// Enable the queue and start or adopt a detached local runner (human only)
+    /// Enable queue scheduling on the local server or adopt a watcher (human only)
     Start {
         /// Maximum idle interval and cleanup cadence
         #[arg(long, default_value = "30s")]
@@ -745,9 +745,6 @@ enum QueueCmd {
         #[arg(long)]
         no_gc: bool,
     },
-    /// Internal installation supervisor
-    #[command(hide = true)]
-    Supervise,
     /// Disable the queue and gracefully stop local watchers (human only)
     Stop,
     /// Inspect desired enablement, runner identity, timing, log and last failure

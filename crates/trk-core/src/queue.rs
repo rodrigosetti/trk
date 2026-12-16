@@ -44,7 +44,7 @@ pub struct QueueFailure {
 }
 
 impl Ctx<'_> {
-    /// Queue watcher launch options, shared with an already-running project supervisor.
+    /// Persisted cadence and cleanup policy for explicit queue activation.
     pub fn queue_watch_options(&self) -> Result<(String, bool)> {
         Ok(self.conn.query_row(
             "SELECT watch_pause, watch_no_gc FROM queue_supervisor WHERE id = 1",
@@ -69,17 +69,20 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Read only a live supervisor, using physical time rather than the issue clock.
-    pub fn queue_supervisor(&self) -> Result<Option<QueueSupervisor>> {
+    /// Compare an activation with the local server instance without probing
+    /// process liveness on every control poll. Not a public health observation.
+    pub fn queue_registration(&self) -> Result<Option<QueueSupervisor>> {
         let value: Option<String> = self.conn.query_row(
             "SELECT supervisor FROM queue_supervisor WHERE id = 1",
             [],
             |row| row.get(0),
         )?;
-        let supervisor = value
-            .as_deref()
-            .map(serde_json::from_str::<QueueSupervisor>)
-            .transpose()?;
+        Ok(value.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    /// Read only a live supervisor, using physical time rather than the issue clock.
+    pub fn queue_supervisor(&self) -> Result<Option<QueueSupervisor>> {
+        let supervisor = self.queue_registration()?;
         Ok(supervisor.filter(|supervisor| {
             let fresh = supervisor
                 .heartbeat_at

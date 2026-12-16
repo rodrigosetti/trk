@@ -1,10 +1,8 @@
-//! CLI-owned lifecycle; the condition queue lock still serializes actual work.
+//! Human queue controls. Only explicit start/revive activates this server instance.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -17,17 +15,16 @@ use crate::env::Env;
 use crate::render::Out;
 
 pub(super) const MANAGED_PID: &str = "_TRK_QUEUE_MANAGED_PID";
-pub(super) const SUPERVISOR_PID: &str = "_TRK_QUEUE_SUPERVISOR_PID";
 const LOG_CAP: u64 = 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const STOP_TIMEOUT: Duration = Duration::from_secs(8);
+const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) fn human(env: &Env) -> Result<&str> {
     let actor = env.actor()?;
     if !matches!(ActorId::parse(actor)?, ActorId::Human { .. }) {
         return Err(Error::new(
             Code::NotPermitted,
-            "only a human may control the installation supervisor lifecycle",
+            "only a human may control queue or worker scheduling",
         )
         .with_hint("ask the human to run `trk queue start/stop` or `trk worker start/stop`"));
     }
@@ -141,8 +138,7 @@ pub(crate) fn worker_records(env: &Env, shared: bool) -> Result<File> {
     }
 }
 
-/// Truncate in place: detached stdout/stderr and log followers retain the inode
-/// across passes and exec. Append mode prevents holes after truncation.
+/// Truncate in place so active writers and followers keep the same inode.
 pub(crate) fn bound_log(dir: &Path) -> std::io::Result<()> {
     let path = dir.join("queue.log");
     match std::fs::symlink_metadata(&path) {
@@ -231,7 +227,7 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
         c.set_queue_watch_options(pause, no_gc)?;
         c.set_queue_enabled(true)
     })?;
-    start_runner(env, &mut store, actor)
+    start_runner(env, &mut store, actor, false)
 }
 
 /// Explicit dashboard opt-in: never enable intent or replace a live remote runner.
@@ -241,98 +237,101 @@ pub(crate) fn revive(env: &Env) -> Result<()> {
     let mut store = env.store()?;
     let state = store.read(None, |c| c.queue())?;
     if state.setting.enabled && state.runner.is_none() && state.supervisor.is_none() {
-        start_runner(env, &mut store, actor)?;
+        start_runner(env, &mut store, actor, false)?;
     }
     Ok(())
 }
 
-pub(crate) fn start_runner(env: &Env, store: &mut trk_core::Store, actor: &str) -> Result<Out> {
+pub(crate) fn start_runner(
+    env: &Env,
+    store: &mut trk_core::Store,
+    actor: &str,
+    in_server: bool,
+) -> Result<Out> {
+    use crate::server::workers;
     let state = store.read(None, |c| c.queue())?;
-    if let Some(supervisor) = state.supervisor
-        && hostname() == Some(supervisor.host.as_str())
-    {
+    if let Some(supervisor) = state.supervisor {
         return started(
             env,
-            state.runner.map(|r| r.pid),
+            store.read(None, |c| {
+                Ok(c.queue_watchers()?
+                    .into_iter()
+                    .find(|w| w.pid == supervisor.pid && w.host == supervisor.host)
+                    .map(|w| w.pid))
+            })?,
             &supervisor.host,
             true,
             Some(supervisor.pid),
         );
     }
-    if let Some(watch) = store
-        .read(None, |c| c.queue_watchers())?
-        .into_iter()
-        .find(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()))
-    {
+    if let Some(watch) = store.read(None, |c| c.queue_watchers())?.into_iter().next() {
         return started(env, Some(watch.pid), &watch.host, true, None);
     }
     bound_log(&env.loc.home.dir)?;
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(env.loc.home.dir.join("queue.log"))?;
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .current_dir(&env.loc.home.dir)
-        .args(["--as", actor, "--format", "pretty", "queue", "supervise"])
-        .env("TRK_HOME", &env.loc.home.dir)
-        .env_remove("TRK_RUN_ID")
-        .env_remove("TRK_AUTHORITY_GENERATION")
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
-    // SAFETY: setsid is async-signal-safe; no allocation or locks in the child.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
+    if !in_server {
+        workers::ensure(env)?;
     }
-    let mut child = command.spawn()?;
-    let pid = i64::from(child.id());
+    let home = &env.loc.home.dir;
+    let mut owner = match workers::health(home)? {
+        workers::Health::Running(owner) => owner,
+        workers::Health::Conflict => return Err(Error::new(Code::Busy, workers::CONFLICT)),
+        workers::Health::Down => {
+            return Err(Error::new(
+                Code::InvalidState,
+                "local scheduler unavailable",
+            ));
+        }
+    };
+    // A pre-cutover queue-only supervisor used this second fence. Never
+    // overwrite its registration, even with a stale heartbeat.
+    let fence = runner_lock(home)?;
+    owner.heartbeat_at = jiff::Timestamp::now().to_string();
+    store.write(actor, false, |c| c.set_queue_supervisor(Some(&owner)))?;
+    drop(fence);
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        if let Some(exit) = child.try_wait()? {
-            let message = format!(
-                "queue supervisor exited during startup: {exit}; see {}",
-                env.loc.home.dir.join("queue.log").display()
-            );
-            failure(env, &message)?;
-            return Err(Error::new(Code::InvalidState, message));
+        // The public runner snapshot can show a concurrent one-shot instead
+        // of the watcher. Only acknowledge this coordinator's registration.
+        let (supervisor, pid, failure) = store.read(None, |c| {
+            let watcher = c
+                .queue_watchers()?
+                .into_iter()
+                .find(|w| w.pid == owner.pid && w.host == owner.host);
+            Ok((
+                c.queue_supervisor()?,
+                watcher.map(|w| w.pid),
+                c.queue_failure()?,
+            ))
+        })?;
+        if !supervisor.is_some_and(|s| s.pid == owner.pid && s.started_at == owner.started_at) {
+            return Err(Error::new(
+                Code::InvalidState,
+                "queue coordinator exited during startup",
+            ));
         }
-        let state = store.read(None, |c| c.queue())?;
-        if let Some(supervisor) = state.supervisor
-            && supervisor.pid == pid
-            && (state.runner.is_some()
-                || state
-                    .last_failure
-                    .as_ref()
-                    .is_some_and(|f| f.next_retry_at.is_some()))
+        if pid.is_some()
+            || failure.is_some_and(|f| f.next_retry_at.is_some())
+            || Instant::now() >= deadline
         {
-            return started(
-                env,
-                state.runner.map(|r| r.pid),
-                &supervisor.host,
-                false,
-                Some(pid),
-            );
-        }
-        if Instant::now() >= deadline {
-            // Publish the live supervisor, not a fictitious watcher. A later
-            // start adopts it even if worker initialization is still pending.
-            store.write(actor, false, |c| {
-                c.set_queue_supervisor(Some(&trk_core::queue::QueueSupervisor {
-                    pid,
-                    host: hostname().unwrap_or("").to_owned(),
-                    started_at: jiff::Timestamp::now().to_string(),
-                    heartbeat_at: jiff::Timestamp::now().to_string(),
-                }))
-            })?;
-            return started(env, None, hostname().unwrap_or(""), false, Some(pid));
+            return started(env, pid, &owner.host, false, Some(owner.pid));
         }
         std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+pub(super) fn runner_lock(home: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("queue-runner.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::new(
+            Code::Busy,
+            "queue coordinator already active; inspect queue status before starting",
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
 
@@ -370,20 +369,24 @@ pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str)
     let (local, remote): (Vec<_>, Vec<_>) = watches
         .into_iter()
         .partition(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()));
+    // Never signal the shared server. Revocation interrupts only its watch;
+    // foreground watchers have their own process and signal handlers.
+    let server = crate::server::workers::health(&env.loc.home.dir)?;
+    let server_pid = server.identity().map(|s| s.pid);
     let supervisor = store
-        .read(None, |c| c.queue_supervisor())?
-        .filter(|s| !s.host.is_empty() && hostname() == Some(s.host.as_str()));
-    // A pre-cutover supervisor may still be responsible for enabled workers.
-    let preserve_legacy = legacy_active(&env.loc.home.dir)?
-        && store.read(None, |c| {
-            Ok(c.worker_settings()?.iter().any(|worker| worker.enabled))
-        })?;
-    if let Some(supervisor) = &supervisor
-        && !preserve_legacy
+        .read(None, |c| c.queue_registration())?
+        .filter(|s| hostname() == Some(s.host.as_str()));
+    if let Some(owner) = &supervisor
+        && !owner.host.is_empty()
+        && (server_pid == Some(owner.pid) || local.iter().any(|w| w.pid == owner.pid))
     {
-        signal(supervisor.pid, &supervisor.started_at)?;
+        store.write(actor, false, |c| c.set_queue_supervisor(None))?;
     }
     for watch in &local {
+        if Some(watch.pid) == server_pid || supervisor.as_ref().is_some_and(|s| s.pid == watch.pid)
+        {
+            continue;
+        }
         signal(watch.pid, &watch.started_at)?;
     }
     let deadline = Instant::now() + STOP_TIMEOUT;
@@ -396,7 +399,12 @@ pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str)
                     .as_ref()
                     .is_some_and(|old| old.pid == s.pid && old.started_at == s.started_at)
             });
-        if (!supervisor_alive || preserve_legacy)
+        let releasing = supervisor
+            .as_ref()
+            .is_some_and(|s| Some(s.pid) == server_pid)
+            && runner_lock(&env.loc.home.dir).is_err();
+        if !supervisor_alive
+            && !releasing
             && !remaining.iter().any(|watch| {
                 local.iter().any(|old| {
                     old.pid == watch.pid

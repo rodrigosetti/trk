@@ -7,7 +7,7 @@ mod gate;
 pub(crate) mod lifecycle;
 mod restart;
 mod schedule;
-pub(crate) mod supervisor;
+pub(crate) mod scheduler;
 mod view;
 mod watch;
 
@@ -225,14 +225,15 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Lock<'a>, V
     }
 }
 
+// The durable lock can recover an abandoned row from its own PID. A server
+// resume and a scheduled pass share that PID, so exclude them through release.
+static LOCAL_QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Human resume serializes claim restoration and delivery with gate subprocesses.
 pub(crate) fn with_queue_lock<T>(env: &Env, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    // The durable queue lock treats our own PID as recoverable. Two HTTP
-    // requests in the same process must not recover one another's lock.
-    static RESUMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = RESUMING.try_lock().map_err(|_| {
-        Error::new(Code::Busy, "another resume is in progress")
-            .with_hint("wait for the in-flight resume to finish before retrying")
+    let _guard = LOCAL_QUEUE.try_lock().map_err(|_| {
+        Error::new(Code::Busy, "waiting queue is busy; resume refused")
+            .with_hint("wait for the in-flight gate or resume to finish before retrying")
     })?;
     let actor = env.actor()?.to_string();
     let mut lock = lock(env, &actor)?.map_err(|holder| {
@@ -455,12 +456,25 @@ fn pass(
     env: &Env,
     a: &CheckArgs,
     interrupt: &Interrupt,
-    executable: &Executable,
+    executable: Option<&Executable>,
     completed: &[CheckView],
     collect_gc: bool,
 ) -> Result<std::result::Result<Pass, Value>> {
     // Snapshot the queue only after ownership: a resume may have completed
     // between an earlier snapshot and lock acquisition.
+    let _guard = if !a.dry_run {
+        match LOCAL_QUEUE.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Ok(Err(
+                    json!({"pid": std::process::id(), "host": hostname(), "resuming": true}),
+                ));
+            }
+            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
+        }
+    } else {
+        None
+    };
     let mut queue_lock = if a.dry_run {
         None
     } else {
@@ -490,7 +504,7 @@ fn pass_locked(
     env: &Env,
     a: &CheckArgs,
     interrupt: &Interrupt,
-    executable: &Executable,
+    executable: Option<&Executable>,
     completed: &[CheckView],
     collect_gc: bool,
     mut queue_lock: Option<&mut Lock<'_>>,
@@ -572,7 +586,11 @@ fn pass_locked(
     let mut out = vec![];
     for i in &queue {
         interrupt.check()?;
-        if executable.changed()? {
+        if executable
+            .map(Executable::changed)
+            .transpose()?
+            .unwrap_or(false)
+        {
             break;
         }
         let (current, accepted, revision) = store.read(None, |c| {
@@ -1043,6 +1061,9 @@ fn line(v: &CheckView, r: &Renderer) -> String {
 }
 
 fn busy_text(h: &Value) -> String {
+    if h["resuming"] == true {
+        return "waiting queue is busy restoring a session; nothing done".into();
+    }
     if h["pid"].as_i64() == Some(i64::from(std::process::id()))
         && hostname().is_some_and(|host| h["host"].as_str() == Some(host))
     {
@@ -1176,131 +1197,25 @@ pub fn check(
 ) -> Result<Out> {
     let executable = Executable::new()?;
     let interrupt = Interrupt::new()?;
-    let mut seen_skips = HashSet::new();
-    if let Some(pause) = &a.watch {
-        let pause = parse_duration(pause.as_deref().unwrap_or(WATCH_PAUSE))?;
-        let pause = Duration::from_secs(pause.as_secs().max(1) as u64);
-        let watch = watch::Watch::register(env, pause)?;
-        // Keep one read connection for cheap deadline/ownership polls.
-        let store = env.store()?;
-        let mut next_gc = Instant::now();
-        // Runs until interrupted; each result is printed as it happens.
-        loop {
-            if !watch.enabled(&store)? {
-                return Ok(Out::Silent(json!({"disabled": true})));
-            }
-            lifecycle::bound_log(&env.loc.home.dir)?;
-            interrupt.check()?;
-            if executable.changed()? {
-                executable.restart(env, &completed, watch.managed())?;
-            }
-            let collect_gc = Instant::now() >= next_gc;
-            let mut busy = false;
-            let mut failed = false;
-            watch.pass(false)?;
-            match pass(env, &a, &interrupt, &executable, &completed, collect_gc) {
-                Ok(Ok(pass)) => {
-                    if collect_gc {
-                        next_gc = Instant::now() + pause;
-                    }
-                    for r in &pass.results {
-                        println!("{}", line(r, renderer));
-                    }
-                    for line in gc_lines(pass.gc.as_ref(), &mut seen_skips, renderer) {
-                        println!("{line}");
-                    }
-                    completed.extend(pass.results);
-                }
-                Ok(Err(holder)) => {
-                    busy = true;
-                    if holder["pid"].as_i64() == Some(i64::from(std::process::id()))
-                        && hostname().is_some_and(|host| holder["host"].as_str() == Some(host))
-                    {
-                        return Err(Error::new(Code::InvalidState, busy_text(&holder)));
-                    }
-                    eprintln!("{}", renderer.warning(&busy_text(&holder)));
-                }
-                Err(e) => {
-                    // Fatal ownership cleanup must reach the outer runner recorder
-                    // unchanged. A contended recording here would mask it and add
-                    // another busy timeout before shutdown.
-                    if matches!(&e, Error::Coded(error) if error.detail.get("queue_lock_release_failed") == Some(&Value::Bool(true)))
-                    {
-                        return Err(e);
-                    }
-                    if interrupt.check().is_ok() {
-                        lifecycle::failure(env, &e.message())?;
-                    }
-                    failed = true;
-                    eprintln!("{} {}", renderer.failure("error:"), e.message());
-                }
-            }
-            watch.pass(true)?;
-            lifecycle::bound_log(&env.loc.home.dir)?;
-            if !watch.enabled(&store)? {
-                return Ok(Out::Silent(json!({"disabled": true})));
-            }
-            // Forced/preview passes must not replay unchanged work at every poll.
-            // Busy holders are polled without repeatedly taking/probing the lock;
-            // the maximum idle interval still retries stale-holder recovery.
-            let due_driven = a.id.is_none() && !a.all && !a.dry_run && !failed;
-            let mut until = Instant::now() + pause;
-            if !busy && !failed {
-                until = until.min(next_gc);
-            }
-            let mut control_poll = Instant::now();
-            let mut due_at = until;
-            if due_driven {
-                watch.next_pass(until)?;
-            }
-            loop {
-                let now = Instant::now();
-                if now >= until {
-                    break;
-                }
-                interrupt.check()?;
-                if now >= control_poll {
-                    if !watch.enabled(&store)? {
-                        return Ok(Out::Silent(json!({"disabled": true})));
-                    }
-                    lifecycle::bound_log(&env.loc.home.dir)?;
-                    if executable.changed()? {
-                        executable.restart(env, &completed, watch.managed())?;
-                    }
-                    if due_driven {
-                        let delay = store.read(None, |c| {
-                            if busy && c.check_lock()?.is_some() {
-                                return Ok(None);
-                            }
-                            c.check_delay()
-                        })?;
-                        let next = delay.map_or(until, |delay| now + delay).min(until);
-                        if next.duration_since(due_at).max(due_at.duration_since(next))
-                            > Duration::from_millis(50)
-                        {
-                            watch.next_pass(next)?;
-                        }
-                        due_at = next;
-                    }
-                    control_poll = now + Duration::from_millis(250);
-                }
-                if now >= due_at {
-                    break;
-                }
-                std::thread::sleep(
-                    due_at
-                        .min(until)
-                        .min(control_poll)
-                        .saturating_duration_since(Instant::now()),
-                );
-            }
-            completed.clear();
-        }
+    if a.watch.is_some() {
+        return watch_loop(
+            env,
+            a,
+            completed,
+            renderer,
+            WatchRuntime {
+                interrupt: &interrupt,
+                executable: Some(&executable),
+                output: &mut std::io::stdout(),
+                diagnostics: &mut std::io::stderr(),
+            },
+        );
     }
+    let mut seen_skips = HashSet::new();
     if executable.changed()? {
         executable.restart(env, &completed, false)?;
     }
-    match pass(env, &a, &interrupt, &executable, &completed, true)? {
+    match pass(env, &a, &interrupt, Some(&executable), &completed, true)? {
         Err(holder) => {
             let mut text = completed
                 .iter()
@@ -1342,5 +1257,161 @@ pub fn check(
             }
             Ok(Out::Text(text, data))
         }
+    }
+}
+
+struct WatchRuntime<'a> {
+    interrupt: &'a Interrupt,
+    executable: Option<&'a Executable>,
+    output: &'a mut dyn Write,
+    diagnostics: &'a mut dyn Write,
+}
+
+fn watch_loop(
+    env: &Env,
+    a: CheckArgs,
+    mut completed: Vec<CheckView>,
+    renderer: &Renderer,
+    runtime: WatchRuntime<'_>,
+) -> Result<Out> {
+    let WatchRuntime {
+        interrupt,
+        executable,
+        output,
+        diagnostics,
+    } = runtime;
+    let mut seen_skips = HashSet::new();
+    let pause = parse_duration(
+        a.watch
+            .as_ref()
+            .and_then(Option::as_deref)
+            .unwrap_or(WATCH_PAUSE),
+    )?;
+    let pause = Duration::from_secs(pause.as_secs().max(1) as u64);
+    let watch = watch::Watch::register(env, pause, executable.is_none())?;
+    // Keep one read connection for cheap deadline/ownership polls.
+    let store = env.store()?;
+    let mut next_gc = Instant::now();
+    // Runs until interrupted; each result is printed as it happens.
+    loop {
+        if !watch.enabled(&store)? {
+            return Ok(Out::Silent(json!({"disabled": true})));
+        }
+        lifecycle::bound_log(&env.loc.home.dir)?;
+        interrupt.check()?;
+        if let Some(executable) = executable
+            && executable.changed()?
+        {
+            executable.restart(env, &completed, watch.managed())?;
+        }
+        let collect_gc = Instant::now() >= next_gc;
+        let mut busy = false;
+        let mut failed = false;
+        watch.pass(false)?;
+        match pass(env, &a, interrupt, executable, &completed, collect_gc) {
+            Ok(Ok(pass)) => {
+                if collect_gc {
+                    next_gc = Instant::now() + pause;
+                }
+                for r in &pass.results {
+                    writeln!(output, "{}", line(r, renderer))?;
+                }
+                for line in gc_lines(pass.gc.as_ref(), &mut seen_skips, renderer) {
+                    writeln!(output, "{line}")?;
+                }
+                completed.extend(pass.results);
+            }
+            Ok(Err(holder)) => {
+                busy = true;
+                if holder["resuming"] != true
+                    && holder["pid"].as_i64() == Some(i64::from(std::process::id()))
+                    && hostname().is_some_and(|host| holder["host"].as_str() == Some(host))
+                {
+                    return Err(Error::new(Code::InvalidState, busy_text(&holder)));
+                }
+                writeln!(diagnostics, "{}", renderer.warning(&busy_text(&holder)))?;
+            }
+            Err(e) => {
+                // Fatal ownership cleanup must reach the outer runner recorder
+                // unchanged. A contended recording here would mask it and add
+                // another busy timeout before shutdown.
+                if matches!(&e, Error::Coded(error) if error.detail.get("queue_lock_release_failed") == Some(&Value::Bool(true)))
+                {
+                    return Err(e);
+                }
+                if interrupt.check().is_ok() {
+                    lifecycle::failure(env, &e.message())?;
+                }
+                failed = true;
+                writeln!(
+                    diagnostics,
+                    "{} {}",
+                    renderer.failure("error:"),
+                    e.message()
+                )?;
+            }
+        }
+        watch.pass(true)?;
+        lifecycle::bound_log(&env.loc.home.dir)?;
+        if !watch.enabled(&store)? {
+            return Ok(Out::Silent(json!({"disabled": true})));
+        }
+        // Forced/preview passes must not replay unchanged work at every poll.
+        // Busy holders are polled without repeatedly taking/probing the lock;
+        // the maximum idle interval still retries stale-holder recovery.
+        let due_driven = a.id.is_none() && !a.all && !a.dry_run && !failed;
+        let mut until = Instant::now() + pause;
+        if !busy && !failed {
+            until = until.min(next_gc);
+        }
+        let mut control_poll = Instant::now();
+        let mut due_at = until;
+        if due_driven {
+            watch.next_pass(until)?;
+        }
+        loop {
+            let now = Instant::now();
+            if now >= until {
+                break;
+            }
+            interrupt.check()?;
+            if now >= control_poll {
+                if !watch.enabled(&store)? {
+                    return Ok(Out::Silent(json!({"disabled": true})));
+                }
+                lifecycle::bound_log(&env.loc.home.dir)?;
+                if let Some(executable) = executable
+                    && executable.changed()?
+                {
+                    executable.restart(env, &completed, watch.managed())?;
+                }
+                if due_driven {
+                    let delay = store.read(None, |c| {
+                        if busy && c.check_lock()?.is_some() {
+                            return Ok(None);
+                        }
+                        c.check_delay()
+                    })?;
+                    let next = delay.map_or(until, |delay| now + delay).min(until);
+                    if next.duration_since(due_at).max(due_at.duration_since(next))
+                        > Duration::from_millis(50)
+                    {
+                        watch.next_pass(next)?;
+                    }
+                    due_at = next;
+                }
+                control_poll = now + Duration::from_millis(250);
+            }
+            if now >= due_at {
+                break;
+            }
+            std::thread::sleep(
+                due_at
+                    .min(until)
+                    .min(control_poll)
+                    .saturating_duration_since(Instant::now()),
+            );
+        }
+        completed.clear();
     }
 }

@@ -374,8 +374,9 @@ boot service: after reboot start again or open the dashboard.
 `trk server logs --json` shows lifecycle events from the last 32 KiB of
 `server/server.log`, not request bodies, headers or process stderr. Neither
 starts a service. Starting the local server resumes already enabled workers.
-Stopping it halts new scheduling. Neither changes intent, stops existing
-sessions or the waiting runner, upgrades storage or installs anything. Stop closes live streams and drains
+Stopping it halts new scheduling and interrupts the server's queue watch. Neither
+changes intent, stops launched sessions, upgrades storage or installs anything.
+A human must explicitly start or revive an enabled-down queue. Stop closes live streams and drains
 requests. If interrupted during a write, check its outcome before retrying.
 
 Before pairing, the CLI checks the private server's binary version, protocol,
@@ -953,7 +954,8 @@ probe. `queue list.lock` likewise reports the raw lock independently of `queue`.
 `supervisor` is null unless live; otherwise it contains `pid`, `host`, `started_at`
 and `heartbeat_at`. Durable nullable `last_failure` records `at`, `message`,
 nullable `exit` and `signal`, `consecutive_failures` and nullable `next_retry_at`.
-See [detached queue lifecycle](waiting-and-queue.md#detached-queue-lifecycle)
+For server-managed checks the runner and supervisor share the local server PID.
+See [server queue lifecycle](waiting-and-queue.md#server-queue-lifecycle)
 for startup, retry and failure-history semantics.
 
 | `queue.status` | Meaning |
@@ -966,8 +968,8 @@ for startup, retry and failure-history semantics.
 | `stopped` | Disabled, without a live runner. |
 
 A stale lock alone does not imply `working`. Human-only `queue start` enables
-intent and launches or adopts a runner/supervisor; `queue stop` disables intent
-and stops verified local watchers and the waiting supervisor without stopping
+intent and starts or adopts a watch; `queue stop` disables intent
+and stops automatic checks and verified local watchers without stopping
 worker scheduling. Manual one-shot
 `queue run` remains available regardless of enablement. A manual watcher started
 while disabled remains unmanaged until it observes enabled intent; after that,

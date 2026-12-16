@@ -152,7 +152,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk resume <ID> --message MESSAGE [--start-if-gone] [--allow-pass-wake]` | Human-only: resume the original live waiting session, opt in to replacement on confirmed local absence or grant the original a further pass wake |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
 | `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
-| `trk queue start [--pause DURATION] [--no-gc]` | Human-only: enable and launch a detached watcher, or adopt an existing local watcher; pause defaults to `30s` |
+| `trk queue start [--pause DURATION] [--no-gc]` | Human-only: enable automatic checks on the local server or adopt a watcher; pause defaults to `30s` |
 | `trk queue stop` | Human-only: disable shared intent and stop verified local watchers; report remote runners |
 | `trk queue status [--json]` | Read-only intent, observed status, runner and diagnostics; available to all actors |
 | `trk queue log [-f or --follow] [-n N or --lines N]` | Show the last 20 log lines by default, optionally following output |
@@ -348,15 +348,14 @@ Observations, wait/result identity, completion receipts and claim-bound delivery
 are distinct. Read-only views never rerun providers to reconstruct evidence.
 
 One queue runs gates serially across the installation; each wait retains its own
-accepted execution context. Human-only `trk queue start` launches a detached supervisor with a
-`queue run --watch` child, not merely setting a flag. It normally returns after
+accepted execution context. Human-only `trk queue start` activates the local
+server's queue, starting the server if needed. It normally returns after
 watcher registration, but can succeed with only a live supervisor during startup
 or retry; success does not guarantee a ready runner or completed conditions.
 It adopts an existing live local supervisor or watcher, and serializes concurrent
 start/stop operations with the tracker home's `queue-control.lock` held until the operation
-returns, including supervisor-only startup. The child starts a new session with
-null stdin and append-mode stdout/stderr in `queue.log` there; no terminal must
-remain open. Start and stop reject agent actors.
+returns, including supervisor-only startup. Scheduled progress appends to
+`queue.log`; no terminal must remain open. Start and stop reject agent actors.
 Adoption retains the watcher's existing pause, cleanup options and output destination;
 foreground output is not retroactively redirected and manual adoption adds no supervisor.
 
@@ -372,7 +371,7 @@ contains `pid`, `host`, `started_at`, `heartbeat_at`. `last_failure` contains
 `at`, `message`, nullable `exit`/`signal`, `consecutive_failures`, and nullable
 `next_retry_at`; it survives replacement, stop and disable, with the retry
 timestamp cleared when cancelled or launched.
-Start JSON also reports nullable top-level child `pid`, nullable `supervisor_pid`,
+Start JSON also reports nullable top-level runner `pid`, nullable `supervisor_pid`,
 `host`, `log_path`, `adopted` and `enabled`. `pid: null` with a non-null
 `supervisor_pid` means supervisor-only startup or retry, not a failed start.
 A non-null `pid` reports an observed live runner, not completed conditions.
@@ -381,21 +380,21 @@ readiness from supervisor-only `restarting`; `last_failure.next_retry_at`
 identifies a pending retry. Due conditions remain stalled with no ETA until a
 runner is live. Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 
-Stop signals only verified local watchers and their supervisor, never remote PIDs.
+Stop interrupts the server's queue watch and signals only verified local foreground watchers, never remote PIDs.
 It cancels pending retries without stopping worker scheduling in the local server.
 Managed remote watchers observe disabled intent at a
 safe boundary. A manual watcher started while disabled remains unmanaged until
 it observes enabled intent, then exits at a disabled boundary (including idle polling).
-One-shot runs are independent of enablement. Unexpected supervised child exits
+One-shot runs are independent of enablement. Unexpected queue loop failures
 retry after 10s, doubling to a 5m cap; 5m stable running resets the streak.
 Disabling queue intent lets active work reach a safe boundary without restarting
 the watcher; stop interrupts local work. Neither counts as a failure. Reboot or loss
-of the supervisor leaves an enabled queue down until a human starts it again.
-Re-exec preserves runner identity and log redirection.
+of the server leaves an enabled queue down until a human starts it again.
+For server-managed checks both PIDs identify the same local server.
 
 `queue log` reads the tracker home's `queue.log`; `--follow` is long-running. Logs exceeding
 1 MiB are truncated in place at start, watch-pass boundaries, idle polls and
-heartbeats, preserving the inode across re-exec; bursts may briefly exceed that threshold. Logs and
+heartbeats, preserving the inode; bursts may briefly exceed that threshold. Logs and
 control files are local runtime state.
 
 `trk queue schedule` inspects the shared dashboard schedule without executing

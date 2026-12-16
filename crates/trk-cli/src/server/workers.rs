@@ -1,6 +1,5 @@
-//! The local listener lock elects one scheduler. The legacy supervisor took
-//! queue-supervisor.lock exclusively; both new services hold it shared. Never
-//! transfer ownership based on a heartbeat or a PID.
+//! The local listener lock elects one scheduler. Keep the legacy supervisor
+//! excluded for the lifetime of the local coordinator.
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
@@ -93,7 +92,7 @@ pub(super) struct Coordinator {
     database: (u64, u64),
     fence: Option<File>,
     observation: Option<File>,
-    started_at: String,
+    pub(super) started_at: String,
     heartbeat: Instant,
     next: Instant,
     last: String,

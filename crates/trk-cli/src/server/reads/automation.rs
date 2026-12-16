@@ -379,13 +379,18 @@ async fn action(
             Outcome::Uncertain => Err(unknown()),
             Outcome::Dispatch(()) => {
                 let receipt = match op.control {
-                    Control::StartWorker { .. } => {
-                        // Tailnet listeners never schedule. Socket discovery uses
-                        // chdir on Darwin, so run it outside this threaded server.
-                        let started = std::process::Command::new(std::env::current_exe()?)
-                            .args(["server", "start"]).env("TRK_HOME", &env.loc.home.dir)
-                            .current_dir(&env.loc.home.dir).output()?;
-                        if !started.status.success() || crate::server::workers::require(&env.loc.home.dir).is_err() {
+                    Control::StartWorker { .. } | Control::StartQueue {} => {
+                        if !local {
+                            // Tailnet listeners never schedule. Socket discovery uses
+                            // chdir on Darwin, so run it outside this threaded server.
+                            let started = std::process::Command::new(std::env::current_exe()?)
+                                .args(["server", "start"]).env("TRK_HOME", &env.loc.home.dir)
+                                .current_dir(&env.loc.home.dir).output()?;
+                            if !started.status.success() || crate::server::workers::require(&env.loc.home.dir).is_err() {
+                                return Ok(Err(unknown()));
+                            }
+                        }
+                        if matches!(op.control, Control::StartQueue {}) && lifecycle::start_runner(&env, store, actor, true).is_err() {
                             return Ok(Err(unknown()));
                         }
                         json!({"outcome":"enabled"})
@@ -393,10 +398,6 @@ async fn action(
                     Control::StopQueue {} => {
                         let Ok(Out::Text(_, data)) = lifecycle::stop_disabled(&env, store, actor) else { return Ok(Err(unknown())); };
                         json!({"outcome":data["outcome"]})
-                    }
-                    Control::StartQueue {} => {
-                        if lifecycle::start_runner(&env, store, actor).is_err() { return Ok(Err(unknown())); }
-                        json!({"outcome":"enabled"})
                     }
                     _ => unreachable!("only start and queue stop require dispatch"),
                 };

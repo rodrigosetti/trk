@@ -679,10 +679,11 @@ or eligible same-session wakes.
 Starting the queue never enables workers. Starting workers never enables waiting
 checks. Stopping a worker disables new admissions, not existing sessions, waiting
 checks or other workers. Stopping the queue leaves workers enabled and dispatching,
-but stops automatic conditions. Stopping the local server stops scheduling, not
-an in-flight launch, a running session or the independent waiting runner. It does
-not clear enabled intent. Starting the local server again (including by opening
-the local web dashboard) resumes enabled workers without another `worker start`.
+but stops automatic conditions. Stopping the local server interrupts its waiting
+checks, not an in-flight launch or running session. It does not clear enabled
+intent. Starting the local server again (including by opening the local web
+dashboard) resumes enabled workers. The queue requires human `queue start`
+or `dashboard --revive-queue`.
 
 During upgrade, `conflict` means an older combined supervisor still owns
 admissions. The server stays available but does not compete. A human should note

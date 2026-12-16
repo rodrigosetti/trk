@@ -256,9 +256,6 @@ pub(super) fn dispatch(
             cmd: Some(QueueCmd::Start { pause, no_gc }),
         } => check::lifecycle::start(&env, &pause, no_gc),
         Cmd::Queue {
-            cmd: Some(QueueCmd::Supervise),
-        } => check::supervisor::run(&env),
-        Cmd::Queue {
             cmd: Some(QueueCmd::Stop),
         } => check::lifecycle::stop(&env),
         Cmd::Queue {

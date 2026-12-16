@@ -287,8 +287,9 @@ trk queue stop --json
 ```
 
 Start success can mean supervisor-only startup; look for a live runner, not just
-enabled intent. Starting workers does not start the queue, and starting the queue
-does not start workers. An explicit-ID pass does not collect resources. When
+enabled intent. Starting workers does not start the queue. Starting the queue
+never enables workers, but starting the server resumes already enabled workers.
+An explicit-ID pass does not collect resources. When
 finished, preview `trk gc 04kq7 --dry-run --json` before requesting cleanup;
 normal non-ID queue passes also perform eligible cleanup after the grace period.
 

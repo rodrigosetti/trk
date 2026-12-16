@@ -24,22 +24,26 @@ pub(super) struct Watch<'a> {
 }
 
 impl<'a> Watch<'a> {
-    pub(super) fn register(env: &'a Env, pause: Duration) -> Result<Self> {
+    pub(super) fn register(env: &'a Env, pause: Duration, scheduled: bool) -> Result<Self> {
         let actor = env.actor()?.to_owned();
         let pid = i64::from(std::process::id());
         let host = hostname();
         let mut store = env.store()?;
-        let managed = store.read(None, |c| c.queue_setting())?.enabled
+        let managed = scheduled
+            || store.read(None, |c| c.queue_setting())?.enabled
             || std::env::var(super::lifecycle::MANAGED_PID)
                 .ok()
                 .and_then(|pid| pid.parse::<u32>().ok())
-                == Some(std::process::id())
-            || std::env::var(super::lifecycle::SUPERVISOR_PID)
-                .ok()
-                .and_then(|pid| pid.parse::<libc::pid_t>().ok())
-                // SAFETY: getppid only reads this process's parent identity.
-                == Some(unsafe { libc::getppid() });
+                == Some(std::process::id());
         store.write(&actor, false, |c| {
+            if scheduled {
+                if !c.queue_setting()?.enabled
+                    || c.queue_registration()?.is_none_or(|s| s.pid != pid)
+                {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
+                c.clear_queue_retry()?;
+            }
             c.check_watch_register(pid, host)?;
             c.check_watch_pause(pid, host, pause.as_secs() as i64)
         })?;

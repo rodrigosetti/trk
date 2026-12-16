@@ -209,6 +209,14 @@ fn serve(
     let coordinator = (mode == Mode::Local)
         .then(|| workers::Coordinator::new(&env.loc.home.dir, hello.database))
         .transpose()?;
+    let queue = coordinator.as_ref().map(|owner| {
+        (
+            env.loc.clone(),
+            hello.database,
+            owner.started_at.clone(),
+            shutdown_rx.clone(),
+        )
+    });
     let (reads, service, serve_requests) =
         reads::router(env, store, shutdown_rx.clone(), coordinator);
     // Retain the owner lock until both the HTTP runtime and any executing
@@ -216,6 +224,11 @@ fn serve(
     let result = std::thread::scope(|scope| {
         let path = &socket.path;
         let log = log.as_ref();
+        // A gate can take minutes. Never run it on the HTTP runtime or the
+        // store/worker dispatch loop. Retain the listener lock through cleanup.
+        if let Some((loc, database, started, shutdown)) = queue {
+            scope.spawn(move || crate::check::scheduler::serve(loc, database, started, shutdown));
+        }
         let network = scope.spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()

@@ -274,116 +274,33 @@ fn legacy_config_table_is_an_actionable_error() {
     );
 }
 
-/// Detached runners have no Child handle. Discover registrations even when
-/// start panics before returning its JSON, and stop descendants before the
-/// temporary repository disappears.
+/// The local server outlives queue stop, even during test unwinding.
 struct DetachedQueue<'a> {
     env: &'a Env,
-    pids: std::sync::Mutex<Vec<i64>>,
 }
 
 impl<'a> DetachedQueue<'a> {
     fn new(env: &'a Env) -> Self {
-        Self {
-            env,
-            pids: std::sync::Mutex::new(Vec::new()),
-        }
+        Self { env }
     }
 
     fn start(&self, args: &[&str]) -> Value {
-        let result = queue_ok(self.env, args);
-        let mut pids = self.pids.lock().unwrap();
-        if let Some(pid) = result["supervisor_pid"].as_i64() {
-            pids.push(pid);
-        }
-        pids.push(result["pid"].as_i64().unwrap());
-        result
+        queue_ok(self.env, args)
     }
 }
 
 impl Drop for DetachedQueue<'_> {
     fn drop(&mut self) {
-        // Stop intent before emergency signals so a supervisor cannot replace
-        // a runner while the temporary project is being removed.
-        if let Ok(output) = queue_output(
-            self.env.std_cmd().args(["--json", "queue", "status"]),
-            QUEUE_CLEANUP_TIMEOUT,
-        ) && let Ok(envelope) = serde_json::from_slice::<Value>(&output.stdout)
-            && let Some(pid) = envelope["data"]["supervisor"]["pid"].as_i64()
-        {
-            self.pids
-                .get_mut()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(pid);
-        }
+        // Use the instance-checked shutdown command, never signal PIDs
+        // obtained from possibly stale or remote queue observations.
         let _ = queue_output(
             self.env.std_cmd().args(["--json", "queue", "stop"]),
             QUEUE_CLEANUP_TIMEOUT,
         );
-        let mut pids = std::mem::take(
-            self.pids
-                .get_mut()
-                .unwrap_or_else(|error| error.into_inner()),
-        );
-        if let Ok(store) = trk_core::Store::open_read_only(
-            &self.env.trk_dir().join("trk.db"),
-            trk_core::StoreOpts::default(),
-        ) {
-            // Raw registrations also cover a start killed before publishing JSON,
-            // stale heartbeats, or a failed status command. Never probe via ps here.
-            let _ = store.conn().busy_timeout(Duration::from_millis(100));
-            if let Ok(mut statement) = store.conn().prepare(
-                "SELECT pid FROM check_watch WHERE host = ?1
-                 UNION SELECT json_extract(supervisor, '$.pid') FROM queue_supervisor
-                 WHERE json_extract(supervisor, '$.host') = ?1",
-            ) && let Ok(rows) = statement.query_map([local_host()], |row| row.get::<_, i64>(0))
-            {
-                pids.extend(rows.flatten());
-            }
-        }
-        pids.sort_unstable();
-        pids.dedup();
-        // Freeze every known parent before enumerating descendants; a supervisor
-        // must not replace a runner while cleanup discovers its process group.
-        for &pid in &pids {
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) };
-        }
-        if let Ok(output) = queue_output(
-            StdCommand::new("ps").args(["-ax", "-o", "pid=,ppid=,pgid="]),
+        let _ = queue_output(
+            self.env.std_cmd().args(["--json", "server", "stop"]),
             QUEUE_CLEANUP_TIMEOUT,
-        ) {
-            let processes: Vec<_> = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter_map(|line| {
-                    let mut columns = line.split_whitespace();
-                    Some((
-                        columns.next()?.parse::<i64>().ok()?,
-                        columns.next()?.parse::<i64>().ok()?,
-                        columns.next()?.parse::<i64>().ok()?,
-                    ))
-                })
-                .collect();
-            let mut index = 0;
-            while index < pids.len() {
-                let parent = pids[index];
-                for &(pid, ppid, group) in &processes {
-                    if ppid == parent && !pids.contains(&pid) {
-                        unsafe {
-                            libc::kill(pid as libc::pid_t, libc::SIGSTOP);
-                            libc::kill(-(group as libc::pid_t), libc::SIGKILL);
-                        }
-                        pids.push(pid);
-                    }
-                }
-                index += 1;
-            }
-        }
-        for pid in pids {
-            unsafe {
-                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
-        }
+        );
     }
 }
 
@@ -633,7 +550,7 @@ fn dashboard_revival_leaves_local_and_remote_live_processes_alone() {
 }
 
 #[test]
-fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
+fn lifecycle_start_uses_local_server_and_keeps_its_log_separate() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
     let log = e.trk_dir().join("queue.log");
@@ -644,12 +561,13 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
     let started = cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
     let pid = started["pid"].as_i64().unwrap();
     let supervisor = started["supervisor_pid"].as_i64().unwrap();
-    assert_ne!(supervisor, pid);
+    assert_eq!(supervisor, pid);
+    assert_eq!(e.ok(&["server", "status"])["running"], true);
     assert_eq!(started["host"], local_host());
     assert_eq!(started["enabled"], true);
     assert_eq!(started["adopted"], false);
     assert_eq!(started["log_path"], log.to_str().unwrap());
-    // setsid makes the runner both a session leader and process-group leader.
+    // A demand-started server has no terminal dependency.
     assert_eq!(
         unsafe { libc::getsid(pid as libc::pid_t) },
         pid as libc::pid_t
@@ -681,13 +599,7 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
     assert!(descriptors.status.success());
     let descriptors = String::from_utf8(descriptors.stdout).unwrap();
     assert!(descriptors.contains("f0\nn/dev/null"), "{descriptors}");
-    assert_eq!(
-        descriptors
-            .matches(&format!("n{}\n", log.display()))
-            .count(),
-        2,
-        "{descriptors}"
-    );
+    assert!(!descriptors.contains(&format!("n{}\n", log.display())));
     assert!(
         std::fs::read_to_string(&log)
             .unwrap()
@@ -699,9 +611,7 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
     assert_eq!(stopped["runner"], Value::Null);
     assert_eq!(stopped["supervisor"], Value::Null);
     assert_eq!(stopped["last_failure"], Value::Null);
-    check_wait_until("the stopped supervisor to exit", || {
-        !check_group_alive(supervisor)
-    });
+    assert_eq!(e.ok(&["server", "status"])["running"], true);
 }
 
 #[test]
@@ -757,7 +667,7 @@ fn lifecycle_idle_heartbeats_write_twice_per_five_seconds_excluding_startup() {
             "{source} must not write each second"
         );
     }
-    check_wait_until("one periodic heartbeat from each process", || {
+    check_wait_until("one periodic heartbeat for each identity", || {
         writes("supervisor").len() >= 2 && writes("runner").len() >= 2
     });
     let mut per_minute = 0.0;
@@ -919,7 +829,7 @@ fn lifecycle_command_capture_does_not_wait_for_descendant_eof() {
 }
 
 #[test]
-fn lifecycle_supervisor_retains_lock_until_exit() {
+fn lifecycle_server_retains_legacy_fence_until_exit() {
     use rustix::fs::{FlockOperation, flock};
 
     let e = Env::new();
@@ -930,10 +840,20 @@ fn lifecycle_supervisor_retains_lock_until_exit() {
         flock(&lock, FlockOperation::NonBlockingLockExclusive),
         Err(rustix::io::Errno::WOULDBLOCK)
     );
-    let (code, envelope) = e.run(&["queue", "supervise"]);
-    assert_ne!(code, 0, "{envelope:#}");
-    assert_eq!(envelope["ok"], false);
+    assert!(
+        !e.std_cmd()
+            .args(["queue", "supervise"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     queue_ok(&e, &["queue", "stop"]);
+    assert_eq!(
+        flock(&lock, FlockOperation::NonBlockingLockExclusive),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    queue_ok(&e, &["server", "stop"]);
     check_wait_until("supervisor lock release", || {
         flock(&lock, FlockOperation::NonBlockingLockExclusive).is_ok()
     });
@@ -945,8 +865,7 @@ fn lifecycle_blocked_concurrent_starts_and_cleanup_are_bounded() {
 
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
-    // Intentionally discard the start response: cleanup must discover both
-    // registrations even if a start never returned JSON to its caller.
+    // Discard the response: cleanup does not depend on a PID.
     queue_ok(&e, &["queue", "start", "--pause", "1s", "--no-gc"]);
     let state = queue_ok(&e, &["queue", "status"]);
     let pid = state["runner"]["pid"].as_i64().unwrap();
@@ -973,8 +892,7 @@ fn lifecycle_blocked_concurrent_starts_and_cleanup_are_bounded() {
     });
     assert!(started.elapsed() < Duration::from_secs(2));
     let started = Instant::now();
-    // The stop command also blocks behind this lock. Unwinding must reach the
-    // emergency kill path, not wait forever or panic a second time in Drop.
+    // Queue stop blocks here, but server shutdown is independent of control.
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _cleanup = cleanup;
         panic!("exercise queue cleanup during unwinding");
@@ -1007,6 +925,12 @@ fn lifecycle_stop_interrupts_condition_without_publishing_partial_outcome() {
     });
     let working = queue_state(&e, "working");
     assert_eq!(working["runner"]["current_issue_id"], id);
+    assert_check_busy(
+        &e,
+        working["runner"]["pid"].as_u64().unwrap() as u32,
+        pgid.unwrap(),
+    );
+    assert_eq!(e.ok(&["server", "status"])["running"], true);
     let stopped = e.ok(&["queue", "stop"]);
     assert_eq!(stopped["enabled"], false);
     assert_eq!(stopped["stopped"], true);
@@ -1143,12 +1067,7 @@ fn lifecycle_remote_stop_clears_intent_without_signalling_remote_pid() {
 fn lifecycle_start_and_stop_require_human_without_mutating_intent() {
     let e = Env::new();
     let _cleanup = DetachedQueue::new(&e);
-    for args in [
-        &["start"][..],
-        &["stop"],
-        &["supervise"],
-        &["run", "--watch", "1s"],
-    ] {
+    for args in [&["start"][..], &["stop"], &["run", "--watch", "1s"]] {
         let output = e
             .cmd()
             .env("TRK_ACTOR", "agent:omp:queue-controller")
@@ -1228,97 +1147,85 @@ fn lifecycle_log_is_bounded_at_start_and_pass_boundaries_without_replacing_inode
 }
 
 #[test]
-fn lifecycle_detached_restart_preserves_pid_registration_and_open_log() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
+fn server_watch_registers_behind_a_one_shot_without_replaying_its_gate() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
-    let binary = e.dir.path().join("detached-trk");
-    let next = e.dir.path().join("next-trk");
-    let replacement = e.dir.path().join("replacement");
-    let cargo = assert_cmd::cargo::cargo_bin("trk");
-    std::fs::copy(&cargo, &binary).unwrap();
-    std::fs::copy(&cargo, &next).unwrap();
-    let output = StdCommand::new(&binary)
-        .current_dir(e.repo())
-        .env("HOME", e.dir.path().join("home"))
-        .env("TRK_USER_DIR", e.user_dir())
-        .env("TRK_HOME", e.trk_dir())
-        .env("TRK_ACTOR", "human:alice@example.com")
-        .env("TRK_NOW", "2026-11-20T10:00:00Z")
-        .env_remove("TRK_FORMAT")
-        .env_remove("TRK_DIR")
-        .args(["--json", "queue", "start", "--pause", "1h", "--no-gc"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(envelope["ok"], true);
-    let pid = envelope["data"]["pid"].as_i64().unwrap();
-    cleanup.pids.lock().unwrap().push(pid);
-    cleanup
-        .pids
-        .lock()
-        .unwrap()
-        .push(envelope["data"]["supervisor_pid"].as_i64().unwrap());
-    let before = queue_state(&e, "running");
-    let log = e.trk_dir().join("queue.log");
-    let inode = std::fs::metadata(&log).unwrap().ino();
-    std::fs::write(
-        &replacement,
-        format!(
-            "#!/bin/sh\n\
-             set -eu\n\
-             echo detached-restart-stdout\n\
-             echo detached-restart-stderr >&2\n\
-             if read -r input; then exit 99; fi\n\
-             echo $$ > detached-restart-pid\n\
-             mv '{next}' '{binary}'\n\
-             exec '{binary}' \"$@\"\n",
-            next = next.display(),
-            binary = binary.display(),
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::rename(&replacement, &binary).unwrap();
-    check_wait_until("the detached idle watcher to exec its replacement", || {
-        std::fs::read_to_string(e.trk_dir().join("detached-restart-pid"))
-            .is_ok_and(|text| text.trim() == pid.to_string())
+    let first = e.waiting("one shot", "echo once >> \"$TRK_REPO/first\"; while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done");
+    let second = e.waiting("scheduled", "echo scheduled >> \"$TRK_REPO/second\"");
+    let mut cmd = e.std_cmd();
+    cmd.args(["--json", "queue", "run", &first, "--no-gc"]);
+    std::thread::scope(|scope| {
+        let pass = scope.spawn(move || queue_output(&mut cmd, QUEUE_COMMAND_TIMEOUT).unwrap());
+        check_wait_until("one-shot gate to own the pass", || {
+            e.repo().join("first").exists()
+        });
+        let start = cleanup.start(&["queue", "start", "--no-gc"]);
+        assert!(start["pid"].is_number(), "{start}");
+        assert_eq!(start["pid"], start["supervisor_pid"]);
+        assert!(!e.repo().join("second").exists());
+        std::fs::write(e.repo().join("release"), "").unwrap();
+        let result = pass.join().unwrap();
+        assert!(result.status.success(), "{result:?}");
     });
-    let mut after = Value::Null;
-    check_wait_until(
-        "the restarted watcher to register its preserved identity",
-        || {
-            after = e.ok(&["queue", "status"]);
-            after["runner"]["pid"] == pid
-                && after["runner"]["heartbeat_at"] != before["runner"]["heartbeat_at"]
-        },
+    check_wait_until("scheduler to pick up the remaining wait", || {
+        e.ok(&["show", &second])["state"] == "open"
+    });
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("first")).unwrap(),
+        "once\n"
     );
     assert_eq!(
-        after["runner"]["started_at"],
-        before["runner"]["started_at"]
+        std::fs::read_to_string(e.repo().join("second")).unwrap(),
+        "scheduled\n"
     );
-    assert_eq!(after["runner"]["pause_seconds"], 3600);
-    assert_eq!(after["enabled"], true);
-    assert_eq!(std::fs::metadata(&log).unwrap().ino(), inode);
-    let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.contains("detached-restart-stdout"), "{text}");
-    assert!(text.contains("detached-restart-stderr"), "{text}");
-    assert_eq!(e.ok(&["queue", "stop"])["stopped"], true);
-    queue_state(&e, "stopped");
 }
 
 #[test]
-fn lifecycle_status_retains_fatal_runner_failure() {
+fn server_loss_does_not_delegate_queue_revival_to_the_next_client() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
+    let started = cleanup.start(&["queue", "start", "--pause", "1h", "--no-gc"]);
+    let pid = started["pid"].as_i64().unwrap();
+    assert!(check_signal(pid, "-KILL"));
+    queue_state(&e, "down");
+    let id = e.waiting("down until revived", "echo ran >> \"$TRK_REPO/calls\"");
+    let manual = e.create(&["human decision"]);
+    e.claim_gate(&manual);
+    e.ok(&["wait", &manual, "--reason", "manual"]);
+    assert_eq!(
+        e.ok(&["server", "start"])["automation"]["queue"]["status"],
+        "down"
+    );
+    let mut agent = e.std_cmd();
+    let denied = agent
+        .env("TRK_ACTOR", "agent:omp:reader")
+        .args(["dashboard", "--revive-queue", "--json"])
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert_eq!(e.ok(&["queue", "status"])["status"], "down");
+    assert!(!e.repo().join("calls").exists());
+    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_ne!(revived["runner"]["pid"], pid);
+    assert_eq!(revived["runner"]["pause_seconds"], 3600);
+    check_wait_until("only the due gate to finish", || {
+        e.ok(&["show", &id])["state"] == "open"
+    });
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("calls")).unwrap(),
+        "ran\n"
+    );
+    assert_eq!(e.ok(&["show", &manual])["waiting"]["kind"], "manual");
+    assert_eq!(e.ok(&["queue", "run", "--all"])["results"], json!([]));
+}
+
+fn fail_watch(e: &Env, cleanup: &DetachedQueue<'_>) -> Value {
     e.waiting(
         "fatal pass bookkeeping",
         "while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done; exit 75",
     );
     cleanup.start(&["queue", "start", "--no-gc"]);
-    queue_state(&e, "working");
+    queue_state(e, "working");
     let store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     // Simulate an invalid persisted cadence while a condition owns the pass.
@@ -1335,11 +1242,7 @@ fn lifecycle_status_retains_fatal_runner_failure() {
             && state["last_failure"]["consecutive_failures"] == 1
             && state["last_failure"]["message"].is_string()
     });
-    assert!(
-        state["last_failure"]["exit"]
-            .as_i64()
-            .is_some_and(|exit| exit != 0)
-    );
+    assert_eq!(state["last_failure"]["exit"], Value::Null);
     assert_eq!(state["last_failure"]["signal"], Value::Null);
     assert!(
         state["last_failure"]["message"]
@@ -1352,74 +1255,40 @@ fn lifecycle_status_retains_fatal_runner_failure() {
         .unwrap()
         .parse::<jiff::Timestamp>()
         .unwrap();
-    e.ok(&["queue", "stop"]);
+    state
 }
 
 #[test]
-fn lifecycle_disable_racing_child_exit_does_not_restart_or_record_failure() {
+fn lifecycle_server_stop_cleans_up_the_verified_group_and_leaves_intent_down() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
-    let started = cleanup.start(&["queue", "start", "--no-gc"]);
-    let pid = started["pid"].as_i64().unwrap();
-    let mut store =
-        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
-    store
-        .write("human:alice@example.com", false, |c| {
-            // Acquire the SQLite writer before suspending the runner. Otherwise
-            // SIGSTOP can freeze a heartbeat holding the lock we need to disable it.
-            assert!(check_signal(pid, "-STOP"));
-            c.set_queue_enabled(false)
-        })
-        .unwrap();
-    assert!(check_signal(pid, "-KILL"));
-    check_wait_until("the disabled supervisor to exit after its child", || {
-        !check_group_alive(started["supervisor_pid"].as_i64().unwrap())
+    let id = e.waiting("interrupt during shutdown", STUBBORN_CHECK);
+    cleanup.start(&["queue", "start", "--no-gc"]);
+    check_wait_until("the signal-resistant descendant", || {
+        e.repo().join("check-child").exists()
     });
-    let stopped = queue_state(&e, "stopped");
-    assert_eq!(stopped["runner"], Value::Null);
-    assert_eq!(stopped["supervisor"], Value::Null);
-    assert_eq!(stopped["last_failure"], Value::Null);
-}
-
-#[test]
-fn lifecycle_supervisor_bounds_unresponsive_child_shutdown() {
-    let e = Env::new();
-    let cleanup = DetachedQueue::new(&e);
-    let started = cleanup.start(&["queue", "start", "--no-gc"]);
-    let pid = started["pid"].as_i64().unwrap();
-    let supervisor = started["supervisor_pid"].as_i64().unwrap();
-    assert!(check_signal(pid, "-STOP"));
-    let stopped_at = std::time::Instant::now();
-    assert!(check_signal(supervisor, "-TERM"));
-    check_wait_until(
-        "the supervisor to kill and reap its unresponsive child",
-        || !check_group_alive(supervisor),
-    );
-    assert!(!check_group_alive(pid));
-    assert!(stopped_at.elapsed() < std::time::Duration::from_secs(9));
+    let pgid = std::fs::read_to_string(e.repo().join("check-shell"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    e.ok(&["server", "stop"]);
+    assert!(!check_group_alive(pgid));
     let down = queue_state(&e, "down");
-    assert_eq!(down["runner"], Value::Null);
-    assert_eq!(down["supervisor"], Value::Null);
     assert_eq!(down["last_failure"], Value::Null);
+    assert_eq!(e.ok(&["show", &id])["state"], "waiting");
+    assert!(e.ok(&["queue", "list"])["lock"].is_null());
 }
 
 #[test]
-fn lifecycle_crashed_child_restarts_and_retains_durable_failure() {
+fn lifecycle_failed_watch_restarts_and_retains_durable_failure() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
-    let started = cleanup.start(&["queue", "start", "--no-gc"]);
-    let pid = started["pid"].as_i64().unwrap();
-    let killed_at = std::time::Instant::now();
-    assert!(check_signal(pid, "-KILL"));
-    let restarting = queue_state(&e, "restarting");
-    assert!(
-        killed_at.elapsed() < std::time::Duration::from_secs(2),
-        "the supervisor must notice child exit within one poll plus scheduling headroom"
-    );
+    let restarting = fail_watch(&e, &cleanup);
+    let pid = &restarting["supervisor"]["pid"];
     assert_eq!(restarting["runner"], Value::Null);
-    assert_eq!(restarting["supervisor"]["pid"], started["supervisor_pid"]);
     let failure = &restarting["last_failure"];
-    assert_eq!(failure["signal"], libc::SIGKILL);
+    assert_eq!(failure["signal"], Value::Null);
     assert_eq!(failure["exit"], Value::Null);
     assert_eq!(failure["consecutive_failures"], 1);
     assert!(!failure["message"].as_str().unwrap().is_empty());
@@ -1437,14 +1306,11 @@ fn lifecycle_crashed_child_restarts_and_retains_durable_failure() {
     let dashboard = e.ok(&["dashboard"]);
     assert_eq!(dashboard["queue"]["status"], "restarting");
     assert_eq!(dashboard["queue"]["last_failure"], *failure);
-    assert_eq!(
-        dashboard["queue"]["supervisor"]["pid"],
-        started["supervisor_pid"]
-    );
+    assert_eq!(dashboard["queue"]["supervisor"]["pid"], *pid);
     let adopted = e.ok(&["queue", "start", "--no-gc"]);
     assert_eq!(adopted["adopted"], true);
     assert_eq!(adopted["pid"], Value::Null);
-    assert_eq!(adopted["supervisor_pid"], started["supervisor_pid"]);
+    assert_eq!(adopted["supervisor_pid"], *pid);
     assert_eq!(e.ok(&["queue", "status"])["last_failure"], *failure);
     let pretty = e
         .cmd()
@@ -1460,14 +1326,19 @@ fn lifecycle_crashed_child_restarts_and_retains_durable_failure() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let replacement = loop {
         let state = e.ok(&["queue", "status"]);
-        if state["status"] == "running" && state["runner"]["pid"] != pid {
+        if state["status"] == "running" && state["runner"]["pid"] == *pid {
             break state;
         }
         assert!(std::time::Instant::now() < deadline, "{state}");
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    assert!(killed_at.elapsed() >= std::time::Duration::from_secs(10));
-    assert_eq!(replacement["supervisor"]["pid"], started["supervisor_pid"]);
+    let registered = replacement["runner"]["started_at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    assert!(registered >= retry);
+    assert_eq!(replacement["supervisor"]["pid"], *pid);
     assert_eq!(replacement["last_failure"]["at"], failure["at"]);
     assert_eq!(replacement["last_failure"]["consecutive_failures"], 1);
     assert_eq!(replacement["last_failure"]["next_retry_at"], Value::Null);
@@ -1481,18 +1352,16 @@ fn lifecycle_stop_or_disable_during_backoff_cancels_retry_without_failure() {
     for stop in [true, false] {
         let e = Env::new();
         let cleanup = DetachedQueue::new(&e);
-        let started = cleanup.start(&["queue", "start", "--no-gc"]);
-        assert!(check_signal(started["pid"].as_i64().unwrap(), "-KILL"));
-        let restarting = queue_state(&e, "restarting");
+        let restarting = fail_watch(&e, &cleanup);
         if stop {
             e.ok(&["queue", "stop"]);
         } else {
             queue_enabled(&e, false);
         }
-        let supervisor = started["supervisor_pid"].as_i64().unwrap();
-        check_wait_until("the disabled supervisor to exit", || {
-            !check_group_alive(supervisor)
+        check_wait_until("the disabled coordinator to cancel retry", || {
+            e.ok(&["queue", "status"])["supervisor"].is_null()
         });
+        assert_eq!(e.ok(&["server", "status"])["running"], true);
         let stopped = queue_state(&e, "stopped");
         assert_eq!(stopped["supervisor"], Value::Null);
         assert_eq!(stopped["runner"], Value::Null);
@@ -1505,11 +1374,13 @@ fn lifecycle_stop_or_disable_during_backoff_cancels_retry_without_failure() {
 }
 
 #[test]
-fn lifecycle_missing_installation_ends_supervisor() {
+fn lifecycle_missing_installation_releases_queue_without_recreating_files() {
     for missing in ["root", "dir", "db"] {
         let e = Env::new();
         let cleanup = DetachedQueue::new(&e);
-        let started = cleanup.start(&["queue", "start", "--no-gc"]);
+        cleanup.start(&["queue", "start", "--no-gc"]);
+        let fence = std::fs::File::open(e.trk_dir().join("queue-runner.lock")).unwrap();
+        assert!(fence.try_lock().is_err());
         let path = match missing {
             "root" => e.repo(),
             "dir" => e.trk_dir(),
@@ -1518,11 +1389,8 @@ fn lifecycle_missing_installation_ends_supervisor() {
         };
         let saved = e.dir.path().join("removed-project-state");
         std::fs::rename(&path, &saved).unwrap();
-        check_wait_until("the supervisor with missing project to exit", || {
-            !check_group_alive(started["supervisor_pid"].as_i64().unwrap())
-        });
-        check_wait_until("the runner with missing project to exit", || {
-            !check_group_alive(started["pid"].as_i64().unwrap())
+        check_wait_until("scheduler to release its fence", || {
+            fence.try_lock().is_ok()
         });
         assert!(!path.exists(), "{missing} must not be recreated");
         std::fs::rename(saved, path).unwrap();

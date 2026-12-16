@@ -61,8 +61,8 @@ One-shot passes do not enable the watcher. Only a human may revive a down
 queue, including with `trk dashboard --revive-queue`.
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
-to enable the queue and launch a supervised detached watcher, or adopt an existing
-local supervisor or watcher (manual adoption adds no supervision). It executes
+to activate the queue on the local server (starting it if needed), or adopt an
+existing watcher (manual adoption adds no supervision). It executes
 conditions in the background and normally returns after watcher registration,
 but can succeed with only a live supervisor during startup or retry; it needs no
 spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
@@ -78,25 +78,27 @@ observed liveness, with `log_path` and durable nullable `last_failure` for diagn
 States are `running` (enabled/idle), `working` (live runner owns the condition pass),
 `restarting` (enabled/live supervisor/no runner), `stopped` (disabled/no runner),
 `down` (enabled/no runner or supervisor) and `unmanaged` (disabled/idle runner).
-Detached child failures restart after 10s, doubling to a 5m cap; 5m stable running
+Failed queue loops restart after 10s, doubling to a 5m cap; 5m stable running
 resets the streak. Stop or disable cancels retries without recording a failure.
 Failure fields are `at`, `message`, nullable `exit`/`signal`, `consecutive_failures`
 and nullable `next_retry_at`; history survives replacement and stop, while the
 retry timestamp clears. Supervisor identity is `pid`, `host`, `started_at`,
-`heartbeat_at`; start's nullable `pid` is the child, with a separate nullable
+`heartbeat_at`; start's nullable runner `pid` and `supervisor_pid` both refer
+to the local server for automatic checks. A manual watcher has no
 `supervisor_pid`. `pid: null` with a non-null `supervisor_pid` means supervisor-only
 startup or retry, not a ready runner or failed start. Re-read `queue status --json`
 for a non-null `runner`; `restarting` means no runner, and
 `last_failure.next_retry_at` identifies a pending retry. Due conditions remain
 stalled with no ETA until a runner is live; a live runner does not mean conditions
 have finished.
-There is no automatic recovery after reboot or supervisor loss; ask a human to start
-an enabled-down queue again.
+Server shutdown interrupts its watch without clearing intent. Restarting the
+server resumes enabled workers but does not revive a down queue; ask a human
+to start or revive it.
 
 A manual watcher started while disabled stays unmanaged until it observes enabled
 intent; after that it exits at a disabled boundary, including idle polling.
-Remote managed watchers likewise stop at a disabled boundary. Re-exec retains
-runner identity and log redirection. `trk queue log [-n N|--lines N] [-f|--follow]`
+Remote managed watchers likewise stop at a disabled boundary. Foreground re-exec
+retains runner identity. `trk queue log [-n N|--lines N] [-f|--follow]`
 shows the last 20 lines by default; following is long-running. The tracker home's `queue.log`
 is truncated in place above 1 MiB at start, watch-pass boundaries, idle polls and
 heartbeats, not a hard per-write cap. Log and control files belong to the

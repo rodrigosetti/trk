@@ -313,6 +313,100 @@ fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt(
 }
 
 #[test]
+fn server_restart_recovers_publication_without_repeating_verification_or_merge() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let f = Fixture::new("local", "echo verify >> \"$HOME/verified\"");
+    struct Shutdown<'a>(&'a Fixture);
+    impl Drop for Shutdown<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.command().args(["server", "stop"]).output();
+        }
+    }
+    let _shutdown = Shutdown(&f);
+    let head = f.git(&f.worktree, &["rev-parse", "HEAD"]);
+    f.accept();
+    let wait = f
+        .store()
+        .read(None, |c| Ok(c.accepted_wait(&f.id)?.unwrap().wait_id))
+        .unwrap();
+    // Pause *after* the real fast-forward but before its acknowledgement.
+    // The gate's own publication journal, not the shim, must prove recovery.
+    let bin = f.dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(f.dir.path().join(".git/info/exclude"))
+            .unwrap(),
+        "\n/bin/"
+    )
+    .unwrap();
+    let git = bin.join("git");
+    std::fs::write(
+        &git,
+        r#"#!/bin/sh
+set -e
+PATH=${PATH#*:} git "$@"
+case " $* " in
+  *" merge --ff-only "*)
+    echo published >> "$HOME/published"
+    sleep 20 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let until = |ready: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !ready() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{}",
+                f.ok(&["show", &f.id])
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+    f.ok(&["queue", "start", "--no-gc"]);
+    let published = f.home.path().join("published");
+    until(&|| published.exists());
+    assert_eq!(f.ok(&["queue", "run", "--no-gc"])["busy"], true);
+    f.ok(&["server", "stop"]);
+    assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(f.ok(&["show", &f.id])["state"], "waiting");
+    assert!(
+        f.store()
+            .read(None, |c| c.latest_gate_result(&wait))
+            .unwrap()
+            .is_none()
+    );
+    f.git(
+        &f.worktree,
+        &["commit", "--allow-empty", "-m", "not accepted"],
+    );
+    f.ok(&["queue", "start", "--no-gc"]);
+    until(&|| f.ok(&["show", &f.id])["state"] == "closed");
+    let record = f
+        .store()
+        .read(None, |c| c.latest_gate_result(&wait))
+        .unwrap()
+        .unwrap();
+    let record = serde_json::to_value(record).unwrap();
+    let receipt = &record["evidence"]["observation"]["receipt"];
+    assert_eq!(receipt["bindings"]["wait_id"], wait);
+    assert_eq!(receipt["evidence"]["published_oid"]["value"], head);
+    assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read_to_string(published).unwrap(), "published\n");
+    assert_eq!(
+        std::fs::read_to_string(f.home.path().join("verified")).unwrap(),
+        "verify\n"
+    );
+}
+
+#[test]
 fn another_checkout_with_the_expected_branch_is_not_an_eligible_worktree() {
     let f = Fixture::new("local", "");
     let other = Fixture::new("local", "");

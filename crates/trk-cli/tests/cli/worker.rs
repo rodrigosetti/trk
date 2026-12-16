@@ -1307,23 +1307,11 @@ struct SupervisedWorkers<'a> {
 
 impl Drop for SupervisedWorkers<'_> {
     fn drop(&mut self) {
-        let status = self.env.run(&["queue", "status"]).1;
-        let supervisor = &status["data"]["supervisor"];
-        let identity = supervisor["pid"]
-            .as_i64()
-            .zip(supervisor["started_at"].as_str());
         let mut args = vec!["worker", "stop"];
         args.extend_from_slice(self.names);
         let _ = self.env.run(&args);
         let _ = self.env.run(&["queue", "stop"]);
         let _ = self.env.run(&["server", "stop"]);
-        if let Some((pid, started_at)) = identity
-            && trk_core::system::process_started_before(pid, started_at)
-        {
-            // Identity comes from this project's local registration; never
-            // signal a PID that has since been reused.
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-        }
     }
 }
 
@@ -1971,7 +1959,7 @@ fn external_launch_failure_retains_uncertain_slot_and_retry_across_supervisor_re
 }
 
 #[test]
-fn worker_first_queue_start_preserves_options_across_independent_server_restart() {
+fn worker_first_queue_start_preserves_options_across_explicit_revival() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let _cleanup = SupervisedWorkers {
@@ -1980,15 +1968,19 @@ fn worker_first_queue_start_preserves_options_across_independent_server_restart(
     };
     let worker = e.ok(&["worker", "start", "bugs"]);
     let queue = e.ok(&["queue", "start", "--pause", "2s", "--no-gc"]);
-    assert_ne!(queue["supervisor_pid"], worker["supervisor_pid"]);
+    assert_eq!(queue["supervisor_pid"], worker["supervisor_pid"]);
     e.ok(&["server", "stop"]);
     assert_eq!(worker_status(&e, "bugs")["status"], "down");
-    let live = e.ok(&["queue", "status"]);
-    assert_eq!(live["supervisor"]["pid"], queue["supervisor_pid"]);
-    assert_eq!(live["runner"]["pid"], queue["pid"]);
+    assert_eq!(e.ok(&["queue", "status"])["status"], "down");
     e.ok(&["server", "start"]);
     assert_eq!(worker_status(&e, "bugs")["status"], "running");
-    assert_eq!(e.ok(&["queue", "status"])["runner"]["pid"], queue["pid"]);
+    assert_eq!(e.ok(&["queue", "status"])["status"], "down");
+    let live = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(
+        live["runner"]["pid"],
+        worker_status(&e, "bugs")["supervisor"]["pid"]
+    );
+    assert_eq!(live["runner"]["pause_seconds"], 2);
     let store = trk_core::Store::open_read_only(
         &e.trk_dir().join("trk.db"),
         trk_core::StoreOpts::default(),
@@ -2013,7 +2005,7 @@ fn worker_first_queue_start_preserves_options_across_independent_server_restart(
 }
 
 #[test]
-fn concurrent_worker_and_queue_controls_keep_independent_owners() {
+fn concurrent_worker_and_queue_controls_share_server_but_not_intent() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let _cleanup = SupervisedWorkers {
@@ -2056,7 +2048,7 @@ fn concurrent_worker_and_queue_controls_keep_independent_owners() {
             envelope["data"].clone()
         })
         .collect();
-    assert_ne!(results[0]["supervisor_pid"], results[2]["supervisor_pid"]);
+    assert_eq!(results[0]["supervisor_pid"], results[2]["supervisor_pid"]);
     assert_eq!(
         worker_status(&e, "bugs")["supervisor"]["pid"],
         results[0]["supervisor_pid"]
@@ -2931,6 +2923,82 @@ fn server_restart_during_external_launch_never_replays_the_attempt() {
     );
     assert_eq!(e.ok(&["show", &next])["state"], "open");
     assert_eq!(launches(&e), [format!("trk-{first}")]);
+}
+
+#[test]
+fn server_slot_follows_failed_landing_exact_repair_and_next_dispatch() {
+    let e = Env::new();
+    configure_branch_worker(&e);
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["bugs"],
+    };
+    git(&e.repo(), &["config", "user.name", "Worker landing test"]);
+    git(&e.repo(), &["config", "user.email", "worker@example.test"]);
+    writeln!(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(e.repo().join(".git/info/exclude"))
+            .unwrap(),
+        "\n/launches"
+    )
+    .unwrap();
+    e.configure(|config| {
+        config["run"]
+            .as_table_mut()
+            .unwrap()
+            .insert("verify".into(), "test -f repaired || exit 75".into());
+    });
+    let base = git(&e.repo(), &["rev-parse", "HEAD"]);
+    let first = e.create(&["Needs repair", "--type", "bug", "-p", "P0"]);
+    let second = e.create(&["Next", "--type", "bug", "-p", "P1"]);
+    e.ok(&["worker", "start", "bugs"]);
+    await_launches(&e, 1);
+    let original = e.ok(&["show", &first])["claim"].clone();
+    let worktree = Path::new(original["worktree"].as_str().unwrap());
+    let commit = |name: &str| {
+        std::fs::write(worktree.join(name), name).unwrap();
+        git(worktree, &["add", "--", name]);
+        git(worktree, &["commit", "-q", "-m", name]);
+    };
+    commit("initial");
+    e.wait_named(&first, "local-merged", &[]);
+    assert_eq!(worker_status(&e, "bugs")["attempts"][0]["state"], "waiting");
+    e.ok(&["queue", "start", "--no-gc"]);
+    check_wait_until("repair after verification failure", || {
+        e.ok(&["show", &first])["claim"]["authority_generation"] == 2
+    });
+    let repair = e.ok(&["show", &first]);
+    for field in ["actor", "run_id", "worktree", "terminal"] {
+        assert_eq!(repair["claim"][field], original[field]);
+    }
+    assert_eq!(repair["wake_count"], 1);
+    assert_eq!(
+        repair["gate_result"]["evidence"]["observation"]["outcome"],
+        "needs_attention"
+    );
+    assert_eq!(git(&e.repo(), &["rev-parse", "HEAD"]), base);
+    assert_eq!(launches(&e), [format!("trk-{first}")]);
+    assert_eq!(worker_status(&e, "bugs")["occupied"], 1);
+    commit("repaired");
+    let verified = git(worktree, &["rev-parse", "HEAD"]);
+    e.wait_named(&first, "local-merged", &[]);
+    await_launches(&e, 2);
+    assert_eq!(
+        launches(&e),
+        [format!("trk-{first}"), format!("trk-{second}")]
+    );
+    assert_eq!(e.ok(&["show", &first])["close_reason"], "done");
+    assert_eq!(git(&e.repo(), &["rev-parse", "HEAD"]), verified);
+    let next = e.ok(&["show", &second]);
+    assert_eq!(
+        git(
+            Path::new(next["claim"]["worktree"].as_str().unwrap()),
+            &["rev-parse", "HEAD"]
+        ),
+        verified
+    );
 }
 
 #[test]

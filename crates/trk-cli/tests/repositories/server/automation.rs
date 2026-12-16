@@ -92,6 +92,26 @@ fn automation_rejects_agents_stale_reviews_and_path_or_command_inputs() {
 }
 
 #[test]
+fn confirmed_queue_control_uses_the_local_listener_and_does_not_stop_it() {
+    let e = setup();
+    let (server, origin) = serve(&e);
+    let owner = human(&e, &origin);
+    let control = |command: &str| {
+        let body = json!({"confirmed":true,"revision":read(&e,&owner)["revision"],"control":{(command):{}}});
+        let id = key();
+        let result = action(&e, &owner, &id, &body, 200);
+        assert_eq!(action(&e, &owner, &id, &body, 200), result);
+        result
+    };
+    assert_eq!(control("start_queue")["outcome"], "enabled");
+    let queue = &read(&e, &owner)["queue"];
+    assert_eq!(queue["runner"]["pid"], server.0.id());
+    assert_eq!(queue["supervisor"]["pid"], server.0.id());
+    assert_eq!(control("stop_queue")["outcome"], "stopped");
+    assert_eq!(read(&e, &owner)["queue"]["status"], "stopped");
+}
+
+#[test]
 fn automation_requires_a_separate_explicit_rex_binding() {
     let e = sessions::fixture();
     configure(&e, "\n[workers.review]\nquery='type=bug'\nslots=1\n");
