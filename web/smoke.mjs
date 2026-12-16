@@ -393,8 +393,9 @@ async function exerciseAutomation(page, config) {
   const file = tracker + '/config.toml';
   writeFileSync(file, config + "\n[workers.preview]\nquery='epic=automation-preview'\nslots=1\n");
   const health = page.locator('.health');
-  await health.locator('> summary').click();
-  const panel = health.locator('.automation');
+  const nav = page.getByRole('navigation', { name: 'Dashboard' });
+  const show = name => nav.getByRole('link', { name, exact: true }).click();
+  const panel = page.locator('.automation');
   const button = name => page.getByRole('button', { name, exact: true });
   const apply = async (name, expected = 200) => {
     const [response] = await Promise.all([
@@ -404,26 +405,31 @@ async function exerciseAutomation(page, config) {
     assert.equal(response.status(), expected, name);
     assert(!(await response.text()).includes('queue.log'));
   };
+  await show('Queue');
   await panel.getByText('disabled · stopped').waitFor();
+  await show('Workers');
   await panel.getByText('no_match').waitFor();
   await button('Start worker').click();
   await button('Cancel').click();
   assert.equal(cli('dashboard').workers[0].enabled, false);
+  await show('Queue');
   await button('Start queue').click();
   assert.equal(cli('dashboard').queue.enabled, false);
   writeFileSync(file, readFileSync(file, 'utf8') + '\n# changed after review\n');
   await apply('Start queue', 409);
-  await health.getByText(/Automation changed/).waitFor();
+  await panel.getByText(/Automation changed/).waitFor();
   assert.equal(cli('dashboard').queue.enabled, false);
   await Promise.all([page.waitForResponse('**/api/v1/automation'), button('Refresh automation').click()]);
   await button('Start queue').click();
   await apply('Start queue');
   await panel.getByText('enabled · running').first().waitFor();
   assert.equal(cli('dashboard').workers[0].enabled, false);
+  await show('Workers');
   await button('Start worker').click();
   await apply('Start worker');
   await button('Pause worker').waitFor();
   assert(cli('dashboard').queue.enabled);
+  await show('Queue');
   await button('Stop queue').click();
   await apply('Stop queue');
   await panel.getByText('disabled · stopped').waitFor();
@@ -431,13 +437,14 @@ async function exerciseAutomation(page, config) {
   assert(!state.queue.enabled && state.workers[0].enabled);
   assert.equal(state.workers[0].status, 'running');
   assert.equal(state.queue.supervisor, null);
+  await show('Workers');
   await button('Pause worker').click();
   await apply('Pause worker');
   await panel.getByText('paused · disabled').waitFor();
-  await health.locator('> summary').getByText('preview · disabled · 0/1').waitFor();
+  await health.getByText('preview · disabled · 0/1').waitFor();
   assert(!cli('dashboard').workers[0].enabled);
   await button('Supervisor log').click();
-  await health.getByText(/latest 32 KiB/).waitFor();
+  await panel.getByText(/latest 32 KiB/).waitFor();
   await page.screenshot({ path: target + '/console-automation.png' });
 }
 

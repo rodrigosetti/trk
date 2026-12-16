@@ -17,6 +17,8 @@
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
   const sessionKey = 'trk.dashboard.bearer';
+  const tabs = [['issues', 'Issues'], ['queue', 'Queue'], ['workers', 'Workers']] as const;
+  type Tab = typeof tabs[number][0];
   let token = $state(rememberedBearer());
   let identityVerified = false;
   let actor = $state('');
@@ -30,7 +32,6 @@
   let pairing = $state(false);
   let error = $state('');
   let snapshot = $state.raw<Snapshot>();
-  let automationOpen = $state(false);
   let status = $state('Connecting');
   let online = $state(navigator.onLine);
   let search = $state('');
@@ -52,7 +53,11 @@
   let notifyPending = $state(false);
   let notifyMessage = $state('');
   let browserFilters = $state.raw<SavedFilters[]>([]);
-  const selected = $derived(route.get('issue'));
+  const tab = $derived.by((): Tab => {
+    const value = route.get('tab');
+    return value === 'queue' || value === 'workers' ? value : 'issues';
+  });
+  const selected = $derived(tab === 'issues' ? route.get('issue') : null);
   const repo = $derived(route.get('repo') ?? '');
   const view = $derived(route.get('view') ?? '');
   const tag = $derived(route.get('tag') ?? '');
@@ -68,8 +73,9 @@
     return selected && (direction === 'incoming' || direction === 'outgoing') ? direction : undefined;
   });
   const boardRoute = $derived.by(() => {
-    if (!graph) return route;
+    if (!route.has('tab') && !graph) return route;
     const params = new URLSearchParams(route);
+    params.delete('tab');
     params.delete('graph');
     return params;
   });
@@ -137,7 +143,8 @@
       { label: 'Choose tag', key: 'T', run: () => showBoard('work-tag') },
       { label: 'Browse epics', key: 'E', run: () => mode = 'epics' },
       { label: 'Open saved views', key: 'V', run: () => mode = 'views' },
-      { label: 'Open Automation', key: 'W', run: openAutomation },
+      { label: 'Open Queue', run: () => openTab('queue') },
+      { label: 'Open Workers', key: 'W', run: () => openTab('workers') },
       { label: 'Keyboard shortcuts', key: '?', run: () => mode = 'shortcuts' },
     ];
     if (selected) list.push({ label: 'Open dependency graph', key: 'G', run: openGraph });
@@ -355,6 +362,7 @@
     if (value) params.set(key, value);
     else params.delete(key);
     if (key === 'repo' && !validEpic(epic, epicsIn(value))) params.delete('epic');
+    params.delete('tab');
     params.delete('issue');
     params.delete('run');
     params.delete('graph');
@@ -368,7 +376,7 @@
 
   function pickIssue(id: string) {
     mode = undefined;
-    location.hash = graphLink(route, id);
+    location.hash = graphLink(boardRoute, id);
   }
 
   function preserveFilters(next: SavedFilters[]) {
@@ -399,10 +407,9 @@
 
   async function showBoard(control: string) {
     mode = undefined;
-    if (selected) {
-      location.hash = graphLink(route, null);
-      // navigate() owns focus after the hashchange.
+    if (tab !== 'issues' || selected) {
       returnFocus = control;
+      location.hash = graphLink(boardRoute, null);
     } else {
       await tick();
       document.getElementById(control)?.focus();
@@ -412,11 +419,22 @@
   function focusSearch() { void showBoard('work-search'); }
   function focusRepository() { void showBoard('work-repo'); }
 
-  async function openAutomation() {
+  function tabLink(next: Tab) {
+    const params = new URLSearchParams(route);
+    if (next === 'issues') params.delete('tab');
+    else params.set('tab', next);
+    return '#' + params;
+  }
+
+  async function openTab(next: Tab) {
     mode = undefined;
-    automationOpen = true;
-    await tick();
-    document.getElementById('automation-summary')?.focus();
+    if (next !== tab) {
+      returnFocus = `tab-${next}`;
+      location.hash = tabLink(next);
+    } else {
+      await tick();
+      document.getElementById(`tab-${next}`)?.focus();
+    }
   }
 
   async function focusMentions() {
@@ -472,6 +490,7 @@
 
   function keys(event: KeyboardEvent) {
     if (editing || mode || !snapshot || event.altKey || event.defaultPrevented || event.isComposing) return;
+    if (event.target instanceof Element && event.target.closest('dialog')) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       mode = 'commands';
@@ -495,6 +514,7 @@
       return;
     }
     if (target?.closest('input:not([type=checkbox]), select, textarea, [contenteditable]')) return;
+    if (tab !== 'issues' && event.key === 'Escape') return;
     if (event.key === 'Escape') {
       if (graph) location.hash = graphLink(route, selected);
       else if (selected) location.hash = issueLink(route, route.has('run') ? selected : null);
@@ -507,7 +527,7 @@
       command.run();
       return;
     }
-    if (graph || target?.closest('.health')) return;
+    if (graph || tab !== 'issues') return;
     const direction = ['j', 'ArrowDown'].includes(event.key) ? 1 : ['k', 'ArrowUp'].includes(event.key) ? -1 : 0;
     if (!direction || (selected && event.key.startsWith('Arrow'))) return;
     const list = links();
@@ -549,26 +569,36 @@
   {#if !token}
     {#if !editing}{@render pairForm()}{/if}
   {:else if snapshot}
-    <details class="health" bind:open={automationOpen}>
-      <summary id="automation-summary">Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
-        {#each snapshot.workers as worker}<span>{worker.worker.split(':').pop()} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'}</span>{/each}
-      </summary>
-      {#if automationOpen && actor}
-        <Automation {token} {actor} {snapshot} {route} {expire} />
-      {:else if !actor}
-      <p>Queue {snapshot.queue.enabled ? 'enabled' : 'disabled'} · {snapshot.queue.status}
-        {#if snapshot.queue.runner?.current_issue_id}· checking <a href={issueLink(route, snapshot.queue.runner.current_issue_id)}>#{snapshot.queue.runner.current_issue_id}</a>{/if}
-        {#if snapshot.queue.runner?.next_pass_at}· next pass {timestamp(snapshot.queue.runner.next_pass_at)}{/if}
-      </p>
-      {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
-      {#each snapshot.workers as worker}
-        <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots<br>{worker.next_action}</p>
-      {:else}<p>No workers configured.</p>{/each}
-      {/if}
-    </details>
+    <div class="health">
+      Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
+      {#each snapshot.workers as worker}<span>{worker.worker.split(':').pop()} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'}</span>{/each}
+    </div>
+    <nav class="dashboard-tabs" aria-label="Dashboard">
+      {#each tabs as [id, label]}
+        <a id={`tab-${id}`} href={tabLink(id)} aria-current={tab === id ? 'page' : undefined}>{label}</a>
+      {/each}
+    </nav>
     {#if tailnet}
       <div class="identity">{actor ? `Tailnet · Full dashboard access as ${actor}` : 'Tailnet · Read only · no human identity configured'}</div>
     {/if}
+    {#if tab !== 'issues'}
+      <h1>{tab === 'queue' ? 'Queue' : 'Workers'}</h1>
+      <div class="automation">
+        {#if actor}
+          <Automation {tab} {token} {actor} {snapshot} route={boardRoute} {expire} />
+        {:else if tab === 'queue'}
+          <p>Queue {snapshot.queue.enabled ? 'enabled' : 'disabled'} · {snapshot.queue.status}
+            {#if snapshot.queue.runner?.current_issue_id}· checking <a href={issueLink(boardRoute, snapshot.queue.runner.current_issue_id)}>#{snapshot.queue.runner.current_issue_id}</a>{/if}
+            {#if snapshot.queue.runner?.next_pass_at}· next pass {timestamp(snapshot.queue.runner.next_pass_at)}{/if}
+          </p>
+          {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
+        {:else}
+          {#each snapshot.workers as worker}
+            <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots<br>{worker.next_action}</p>
+          {:else}<p>No workers configured.</p>{/each}
+        {/if}
+      </div>
+    {:else}
     <div class="workspace" class:inspecting={selected}>
       <div class="board">
         <div class="heading">
@@ -721,6 +751,7 @@
         {/if}
       </aside>
     </div>
+    {/if}
   {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : `Waiting for the server. If it restarted, run ${pairCommand} again.`}</p>{/if}
   {#if editor}
     <Editor action={editor} {token} {actor} {expire} {saved} {pairForm}

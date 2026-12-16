@@ -56,11 +56,14 @@ dt { margin: .5em 0 0; color: var(--muted); }
 .pair label { font-weight: 600; }
 .pair input, .pair button { display: block; width: 100%; margin: .4rem 0 1rem; }
 .pair .hint { margin-bottom: 0; }
-.health { padding: 1rem 0; font-size: .93rem; border-bottom: 1px solid var(--line); margin-bottom: 1.4rem; }
-.health summary span { display: inline-block; margin-left: 1em; color: var(--muted); }
+.health { padding: 1rem 0; font-size: .93rem; border-bottom: 1px solid var(--line); }
+.health span { display: inline-block; margin-left: 1em; color: var(--muted); }
 .health strong { color: var(--teal); }
-.automation { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); gap: 1rem; margin-top: .9rem; }
-.automation article { min-width: 0; background: white; border: 1px solid var(--line); border-radius: 10px; padding: 1rem; }
+.dashboard-tabs { display: flex; gap: .4rem; border-bottom: 1px solid var(--line); margin-bottom: 1.4rem; }
+.dashboard-tabs a { color: var(--muted); text-decoration: none; padding: .55rem .85rem; border-bottom: 3px solid transparent; }
+.dashboard-tabs a:hover { color: var(--teal); background: #edf6f3; }
+.dashboard-tabs a[aria-current] { border-color: var(--teal); color: var(--teal); font-weight: 600; }
+.automation article { margin-top: .9rem; background: white; border: 1px solid var(--line); border-radius: 10px; padding: 1rem; }
 .automation h3 { margin-top: 0; }
 .automation .module { padding: .8rem 0; border-top: 1px solid var(--line); }
 .automation .module:last-child { padding-bottom: 0; }

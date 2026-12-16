@@ -2,8 +2,8 @@
   import { automation, control, Rejection, supervisorLog } from './api';
   import { issueLink, timestamp, type Automation, type Failure, type Snapshot, type Worker } from './model';
 
-  let { token, actor, route, snapshot, expire }: {
-    token: string; actor: string; route: URLSearchParams; snapshot: Snapshot; expire: () => void;
+  let { tab, token, actor, route, snapshot, expire }: {
+    tab: 'queue' | 'workers'; token: string; actor: string; route: URLSearchParams; snapshot: Snapshot; expire: () => void;
   } = $props();
   const titles = { start_queue: 'Start queue', stop_queue: 'Stop queue', start_worker: 'Start worker', pause_worker: 'Pause worker', bind_worker: 'Bind destination' };
   type Kind = keyof typeof titles;
@@ -101,8 +101,8 @@
 {#if notice}<p role="status">{notice}</p>{/if}
 {#if failed}<p role="alert">Could not refresh automation. Check the connection and refresh.</p>
 {:else if data}
-  {@const q = data.queue}
-  <div class="automation">
+  {#if tab === 'queue'}
+    {@const q = data.queue}
     <article aria-label="Waiting queue">
       <div class="relation"><h2>Waiting queue</h2><span class="pill">{q.enabled ? 'enabled' : 'disabled'} · {q.status}</span></div>
       {#if q.set_at}<small>{q.set_by} · {timestamp(q.set_at)}</small>{/if}
@@ -148,8 +148,9 @@
         </details>
       {:else}<p class="hint">No attempts recorded.</p>{/each}
     </article>
+  {:else}
     <article aria-label="Workers">
-      <h2>Workers</h2><p class="hint">Waiting sessions retain their slots. Selection previews do not reserve work.</p>
+      <p class="hint">Waiting sessions retain their slots. Selection previews do not reserve work.</p>
       {#each data.workers as worker (worker.worker)}
         <div class="module">
           <div class="relation"><b>{worker.worker.split(':').pop()}</b><span class="pill">{worker.intent} · {worker.status}</span></div>
@@ -180,7 +181,7 @@
         </div>
       {:else}<p>No workers configured.</p>{/each}
     </article>
-  </div>
+  {/if}
 {:else}<p>Reading automation…</p>{/if}
 
 <dialog bind:this={dialog} aria-labelledby="automation-title" oncancel={event => { if (busy) event.preventDefault(); }}>
