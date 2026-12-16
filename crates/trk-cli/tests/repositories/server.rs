@@ -112,6 +112,7 @@ fn singleton_stale_recovery_private_permissions_and_independent_homes() {
     active.0.wait().unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o000)).unwrap();
     assert_eq!(startup(&mut start(&e))["ok"], false);
+    e.fail(&["dashboard"], "internal");
     assert_eq!(fs::metadata(&socket).unwrap().ino(), meta.ino());
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let (mut restarted, _) = serve(&e);
@@ -125,11 +126,20 @@ fn singleton_stale_recovery_private_permissions_and_independent_homes() {
     assert!(!socket.exists());
     symlink(e.root.join("tracker/trk.db"), &socket).unwrap();
     assert_eq!(startup(&mut start(&e))["ok"], false);
+    // A machine dashboard is an API client too. An unsafe endpoint is not
+    // a stopped service: refuse it without following or replacing the link.
+    e.fail(&["dashboard"], "internal");
     assert!(socket.is_symlink());
+    assert_eq!(
+        fs::read_link(&socket).unwrap(),
+        e.root.join("tracker/trk.db")
+    );
+    fs::remove_file(&socket).unwrap();
     assert_eq!(
         e.trk(&e.root, &["dashboard"])["issues"][0]["title"],
         "Only here"
     );
+    assert!(!socket.exists());
 }
 
 #[test]
