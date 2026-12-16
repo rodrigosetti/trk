@@ -140,7 +140,7 @@ pub(crate) fn serve_request() {
             return super::client::tracking::send(&env, &mut { caller }, &request);
         }
         crate::commands::show_snapshot::check_upgrade(&env.loc.home.db)?;
-        execute(caller, request, true)
+        execute(env, caller, request, true)
     })();
     let _ = serde_json::to_writer(std::io::stdout().lock(), &reply(result));
 }
@@ -218,7 +218,8 @@ async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Fa
             crate::env::installed_home()
                 .and_then(|home| isolated(&home, &caller, &request, Some(std::process::id())))
         } else {
-            execute(caller, request, false)
+            crate::env::Env::installation(&Default::default())
+                .and_then(|env| execute(env, caller, request, false))
         };
         Json(reply(result))
     })

@@ -57,8 +57,10 @@ an error, not permission to follow a different tracker.
 
 This is a read-only, blocking CLI operation, not a durable wait or a new gate.
 It samples current state and lifecycle revision together about every 50 ms.
-Open, claimed and waiting targets remain pending; an already-closed `done`
-target succeeds immediately. It does not execute a handler, need a queue runner,
+The first sample always checks the target and observer, even if service startup
+uses the entire timeout. An already-closed `done` target succeeds immediately.
+Open, claimed and waiting targets use only the remaining time. Observation
+does not execute a handler, need a queue runner,
 change either issue's lifecycle, release or renew a claim, or register a
 persistent observation/dependency edge. Use `--blocked-by` for durable readiness
 constraints, a manual `wait` for a human decision, or a named-gate `wait` for a

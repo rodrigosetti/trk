@@ -15,7 +15,12 @@ use crate::env::Env;
 use crate::render::Out;
 use crate::server::tracking::Request;
 
-pub(crate) fn execute(caller: Caller, request: Request, standalone: bool) -> Result<Value> {
+pub(crate) fn execute(
+    mut env: Env,
+    caller: Caller,
+    request: Request,
+    standalone: bool,
+) -> Result<Value> {
     if matches!(
         request,
         Request::Read(Read::Runtime(_))
@@ -29,7 +34,6 @@ pub(crate) fn execute(caller: Caller, request: Request, standalone: bool) -> Res
             "runtime operation requires caller context",
         ));
     }
-    let mut env = Env::installation(&Default::default())?;
     env.actor = caller.actor.clone();
     env.caller = Some(caller);
     match request {

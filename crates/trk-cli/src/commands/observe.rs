@@ -49,9 +49,6 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
             .try_into()
             .map_err(|_| bad_args("timeout is too large"))?,
     );
-    let deadline = Instant::now()
-        .checked_add(duration)
-        .ok_or_else(|| bad_args("timeout is too large"))?;
     observation_ids(target, observer)?;
     let database = std::fs::canonicalize(&env.loc.home.db)?;
     let metadata = std::fs::metadata(&database)?;
@@ -68,6 +65,13 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
         }
         Ok(())
     };
+    // Always resolve the initial state and authority. Starting a cold
+    // service can take longer than a short wait budget; this must not mask
+    // an already-done target or an invalid observer. Charge that time to
+    // pending observations without granting another interval per sample.
+    let deadline = Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| bad_args("timeout is too large"))?;
     // Pin even an implicit generation. Each poll revalidates authority and the
     // dependency graph in the same snapshot as the target revision.
     let mut original = None;
@@ -75,7 +79,7 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
         if cancellation.flag.load(Ordering::Relaxed) {
             return Err(outcome(target, "cancelled"));
         }
-        if Instant::now() >= deadline {
+        if original.is_some() && Instant::now() >= deadline {
             return Err(outcome(target, "timeout"));
         }
         check_tracker()?;
@@ -87,11 +91,12 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
             },
         );
         check_tracker()?;
-        // Cancellation/deadline win over a query that completed too late.
+        // Cancellation wins even during the initial read. Once pending,
+        // never accept a response that arrived after the deadline.
         if cancellation.flag.load(Ordering::Relaxed) {
             return Err(outcome(target, "cancelled"));
         }
-        if Instant::now() >= deadline {
+        if original.is_some() && Instant::now() >= deadline {
             return Err(outcome(target, "timeout"));
         }
         let observed = observed?;
