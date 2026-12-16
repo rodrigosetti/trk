@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "trk dashboard API",
+    "title": "trk local API",
     "version": "1.2.0",
-    "description": "Use a bearer at its exact paired loopback or Tailscale HTTPS origin (Origin required for writes). Pairing can authorize code execution on the host. Private sockets use Host: localhost and no Origin. Only the local server socket also supports API calls, including reads with filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
+    "description": "Use a bearer from this home on its private Unix socket (Host: localhost, no Origin) or exact paired loopback origin (Origin required for writes). Socket reads without credentials use filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
   },
   "security": [{"session": []}],
   "paths": {
@@ -11,7 +11,7 @@
       "post": {
         "operationId": "bootstrap", "summary": "Private socket only: request a one-use code valid for 60 seconds", "security": [],
         "responses": {"200": {"description": "Pairing instructions", "content": {"application/json": {"schema": {
-          "type": "object", "required": ["origin", "code"], "properties": {"origin": {"type": "string", "format": "uri"}, "code": {"type": "string"}, "console": {"type": "integer", "description": "Embedded dashboard generation; absent on snapshot-only servers"}, "tailnet_actor": {"type": "string", "description": "Configured human for full tailnet dashboard access; absent for reader codes and local bootstrap"}}
+          "type": "object", "required": ["origin", "code"], "properties": {"origin": {"type": "string", "format": "uri"}, "code": {"type": "string"}, "console": {"type": "integer", "description": "Embedded dashboard generation; absent on snapshot-only servers"}}
         }}}}}
       }
     },
@@ -25,7 +25,7 @@
         "responses": {"204": {"description": "Session revoked"}, "default": {"$ref": "#/components/responses/Error"}}
       },
       "post": {
-        "operationId": "exchange", "summary": "Exchange one pairing code at the exact browser Origin or on the local server socket", "security": [],
+        "operationId": "exchange", "summary": "Exchange one pairing code on the socket or exact browser Origin", "security": [],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}, "additionalProperties": false}}}},
         "responses": {
           "200": {"description": "One-hour bearer", "content": {"application/json": {"schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string"}}}}}},

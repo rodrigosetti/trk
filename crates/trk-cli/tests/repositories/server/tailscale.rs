@@ -1,6 +1,6 @@
 use super::*;
 use std::io::Write;
-use writes::{OWNER, request};
+use writes::request;
 
 const HOST: &str = "phone.fixture.ts.net:8444";
 const ORIGIN: &str = "https://phone.fixture.ts.net:8444";
@@ -59,33 +59,12 @@ fn pair(cmd: &mut Command, code: &str, status: u16) -> Value {
     serde_json::from_str(body).unwrap()
 }
 
-fn bootstrap(e: &Fixture) -> Value {
-    let pairing = response(
-        curl(e, "http://localhost", "bootstrap").args([
-            "--unix-socket",
-            "tracker/tailscale/api.sock",
-            "-X",
-            "POST",
-        ]),
-        200,
-    );
-    assert_eq!(pairing["origin"], ORIGIN);
-    pairing
-}
-
 fn serve_pid(e: &Fixture) -> i32 {
     fs::read_to_string(e.root.join("pid"))
         .unwrap()
         .trim()
         .parse()
         .unwrap()
-}
-
-fn stop(e: &Fixture, mut owner: Process) {
-    // SAFETY: our live, unreaped owner process.
-    assert_eq!(unsafe { libc::kill(owner.0.id() as i32, libc::SIGTERM) }, 0);
-    assert!(owner.0.wait().unwrap().success());
-    stopped(e);
 }
 
 fn stopped(e: &Fixture) {
@@ -102,11 +81,11 @@ fn stopped(e: &Fixture) {
 }
 
 #[test]
-fn same_operator_separate_origins_and_credentials() {
+fn same_home_different_origins_credentials_and_permissions() {
     let e = writes::setup();
     install(&e);
     let (_local, origin) = serve(&e);
-    let (owner, target) = start_remote(&e);
+    let (mut owner, target) = start_remote(&e);
     let out = cli(&e).output().unwrap();
     assert!(out.status.success());
     assert_eq!(
@@ -116,8 +95,16 @@ fn same_operator_separate_origins_and_credentials() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("--tailscale --no-open"));
     assert!(!stderr.contains("One-use pairing code"));
-    assert!(stderr.contains("code execution") && stderr.contains(OWNER));
-    let bootstrap = bootstrap(&e);
+    let bootstrap = response(
+        curl(&e, "http://localhost", "bootstrap").args([
+            "--unix-socket",
+            "tracker/tailscale/api.sock",
+            "-X",
+            "POST",
+        ]),
+        200,
+    );
+    assert_eq!(bootstrap["origin"], ORIGIN);
     let secret = bootstrap["code"].as_str().unwrap();
     let local_code = code(&e, &origin);
     let from = format!("Origin: {ORIGIN}");
@@ -143,29 +130,20 @@ fn same_operator_separate_origins_and_credentials() {
         200,
     );
     let human = human["token"].as_str().unwrap();
-    let operator = pair(
-        session().args([
-            "-H",
-            &from,
-            "-H",
-            "Tailscale-User-Login: someone@example.org",
-        ]),
-        secret,
-        200,
-    );
-    let operator = operator["token"].as_str().unwrap();
+    let reader = pair(session().args(["-H", &from]), secret, 200);
+    let reader = reader["token"].as_str().unwrap();
     pair(session().args(["-H", &from]), secret, 401);
     assert_eq!(
-        request(&mut session(), operator, 200),
-        json!({"kind":"human","actor":OWNER})
+        request(&mut session(), reader, 200),
+        json!({"kind":"reader"})
     );
     assert_eq!(
         request(&mut curl(&e, &origin, "session"), human, 200)["kind"],
         "human"
     );
     request(&mut session(), human, 401);
-    request(&mut curl(&e, &origin, "session"), operator, 401);
-    request(&mut curl(&e, "http://localhost", "session"), operator, 401);
+    request(&mut curl(&e, &origin, "session"), reader, 401);
+    request(&mut curl(&e, "http://localhost", "session"), reader, 401);
     request(
         curl(&e, &target, "dashboard").args([
             "-H",
@@ -173,49 +151,44 @@ fn same_operator_separate_origins_and_credentials() {
             "-H",
             "X-Forwarded-Proto: https",
         ]),
-        operator,
+        reader,
         403,
     );
     request(
         remote(&e, &target, "dashboard").args(["-H", "Origin: https://other.ts.net"]),
-        operator,
+        reader,
         403,
     );
-    for path in [
-        "dashboard",
-        "issues/00001",
-        "events",
-        "activity",
-        "openapi.json",
-    ] {
+    for path in ["dashboard", "issues/00001", "events"] {
         response(&mut remote(&e, &target, path), 401);
     }
     assert_eq!(
-        request(&mut remote(&e, &target, "issues/00001"), operator, 200)["title"],
+        request(&mut remote(&e, &target, "issues/00001"), reader, 200)["title"],
         "Assigned"
     );
-    for path in ["activity", "openapi.json"] {
-        assert_eq!(
-            request(&mut remote(&e, &target, path), operator, 200),
-            local(&e, path)
+    for path in [
+        "bootstrap",
+        "catalog",
+        "preview",
+        "operations",
+        "agent-sessions/00001",
+    ] {
+        let method = if path.starts_with("agent") {
+            "DELETE"
+        } else {
+            "POST"
+        };
+        request(
+            remote(&e, &target, path).args(["-H", &from, "-X", method]),
+            reader,
+            404,
         );
     }
-    request(
-        remote(&e, &target, "bootstrap").args(["-H", &from, "-X", "POST"]),
-        operator,
-        404,
-    );
-    request(
-        curl(&e, "http://localhost", "dashboard")
-            .args(["--unix-socket", "tracker/tailscale/api.sock"]),
-        operator,
-        404,
-    );
-    let note = json!({"note":{"issue":"00001","body":"Only once"}}).to_string();
+    let note = json!({"note":{"issue":"00001","body":"denied"}}).to_string();
     let key = format!("Idempotency-Key: {}", uuid::Uuid::new_v4());
     request(
         curl(&e, "http://localhost", "operations").args(["-H", &key, "--json", &note]),
-        operator,
+        reader,
         401,
     );
     request(
@@ -223,33 +196,11 @@ fn same_operator_separate_origins_and_credentials() {
         human,
         401,
     );
-    for headers in [
-        vec![],
-        vec!["Origin: null"],
-        vec![&local_from],
-        vec!["Origin: http://phone.fixture.ts.net:8444"],
-        vec![&from, "Sec-Fetch-Site: cross-site"],
-    ] {
-        let mut cmd = remote(&e, &target, "operations");
-        for header in headers {
-            cmd.args(["-H", header]);
-        }
-        request(cmd.args(["-H", &key, "--json", &note]), operator, 403);
-    }
     assert_eq!(local(&e, "issues/00001")["notes"], json!([]));
-    for _ in 0..2 {
-        request(
-            remote(&e, &target, "operations").args(["-H", &from, "-H", &key, "--json", &note]),
-            operator,
-            200,
-        );
-    }
-    let saved = local(&e, "issues/00001");
-    assert_eq!(saved["notes"].as_array().unwrap().len(), 1);
-    assert_eq!(saved["notes"][0]["actor"], OWNER);
-    request(session().args(["-H", &from, "-X", "DELETE"]), operator, 204);
-    request(&mut session(), operator, 401);
-    stop(&e, owner);
+    // SAFETY: our live, unreaped owner process.
+    assert_eq!(unsafe { libc::kill(owner.0.id() as i32, libc::SIGTERM) }, 0);
+    assert!(owner.0.wait().unwrap().success());
+    stopped(&e);
     let calls = fs::read_to_string(e.root.join("calls")).unwrap();
     assert_eq!(
         calls
@@ -259,144 +210,6 @@ fn same_operator_separate_origins_and_credentials() {
         [format!("serve --https=8444 {target}")]
     );
     request(&mut curl(&e, &origin, "session"), human, 200);
-}
-
-#[test]
-fn managed_grants_stay_scoped_to_the_issuing_server() {
-    let e = writes::setup();
-    let (_store, run) = writes::managed(&e);
-    install(&e);
-    let (_local, origin) = serve(&e);
-    let (owner, target) = start_remote(&e);
-    let from = format!("Origin: {ORIGIN}");
-    let pairing = bootstrap(&e);
-    let session = pair(
-        remote(&e, &target, "session").args(["-H", &from]),
-        pairing["code"].as_str().unwrap(),
-        200,
-    );
-    let operator = session["token"].as_str().unwrap();
-    let id = uuid::Uuid::new_v4();
-    let grant = json!({"delegate":{"run_id":run,"generation":1}}).to_string();
-    let delegate = |token: &str, status| {
-        request(
-            remote(&e, &target, "operations").args([
-                "-H",
-                &from,
-                "-H",
-                &format!("Idempotency-Key: {id}"),
-                "--json",
-                &grant,
-            ]),
-            token,
-            status,
-        )
-    };
-    let issued = delegate(operator, 200);
-    let agent = issued["token"].as_str().unwrap();
-    assert_eq!(delegate(operator, 409)["error"]["code"], "outcome_unknown");
-    delegate(agent, 403);
-    request(&mut curl(&e, &origin, "session"), agent, 401);
-    assert_eq!(
-        request(&mut remote(&e, &target, "session"), agent, 200)["issue"],
-        "00001"
-    );
-    let revoke = format!("agent-sessions/{id}");
-    for (token, status) in [(agent, 403), (operator, 204)] {
-        request(
-            remote(&e, &target, &revoke).args(["-H", &from, "-X", "DELETE"]),
-            token,
-            status,
-        );
-    }
-    request(&mut remote(&e, &target, "session"), agent, 401);
-    stop(&e, owner);
-}
-
-#[test]
-fn changed_identity_requires_restart_and_never_upgrades_a_reader() {
-    let e = writes::setup();
-    install(&e);
-    let config = e.root.join("tracker/config.toml");
-    let configured = fs::read(&config).unwrap();
-    fs::write(
-        &config,
-        "schema = 2\nuse = \"std.compositions.local\"\n[imports]\nstd = \"builtin:standard@1\"\n",
-    )
-    .unwrap();
-    let (owner, target) = start_remote(&e);
-    let from = format!("Origin: {ORIGIN}");
-    let session = || remote(&e, &target, "session");
-    let exchange = |code: &Value| {
-        pair(
-            session().args(["-H", &from]),
-            code["code"].as_str().unwrap(),
-            200,
-        )
-    };
-    let first = exchange(&bootstrap(&e));
-    let pending = bootstrap(&e);
-    fs::write(&config, configured).unwrap();
-    let refused = cli(&e).output().unwrap();
-    assert!(!refused.status.success() && refused.stdout.is_empty());
-    assert!(
-        String::from_utf8(refused.stderr)
-            .unwrap()
-            .contains("stop the foreground server")
-    );
-    let second = exchange(&pending);
-    for credential in [&first, &second] {
-        let reader = credential["token"].as_str().unwrap();
-        assert_eq!(
-            request(&mut session(), reader, 200),
-            json!({"kind":"reader"})
-        );
-        let issue = request(&mut remote(&e, &target, "issues/00001"), reader, 200);
-        for (path, body) in [
-            ("catalog", json!({})),
-            (
-                "preview",
-                json!({"claim":{"issue":"00001","revision":issue["revision"]}}),
-            ),
-            (
-                "operations",
-                json!({"note":{"issue":"00001","body":"denied"}}),
-            ),
-            (
-                "operations",
-                json!({"create_epic":{"name":"denied","description":"denied"}}),
-            ),
-        ] {
-            request(
-                remote(&e, &target, path).args([
-                    "-H",
-                    &from,
-                    "-H",
-                    "Tailscale-User-Login: owner@example.org",
-                    "-H",
-                    &format!("Idempotency-Key: {}", uuid::Uuid::new_v4()),
-                    "--json",
-                    &body.to_string(),
-                ]),
-                reader,
-                403,
-            );
-        }
-    }
-    let issue = e.trk(&e.root, &["show", "00001", "--with", "notes"]);
-    assert_eq!(issue["notes"], json!([]));
-    assert_eq!(issue["state"], "open");
-    assert_eq!(e.trk(&e.root, &["epic", "list"]), json!([]));
-    stop(&e, owner);
-    fs::remove_file(e.root.join("target")).unwrap();
-    let (owner, restarted) = start_remote(&e);
-    request(
-        &mut remote(&e, &restarted, "session"),
-        first["token"].as_str().unwrap(),
-        401,
-    );
-    assert_eq!(bootstrap(&e)["tailnet_actor"], OWNER);
-    stop(&e, owner);
 }
 
 #[test]

@@ -177,11 +177,8 @@
 <main>
   {#snippet pairForm()}
     <form class="pair" onsubmit={connect} autocomplete="off">
-      <div class="eyebrow">{tailnet ? 'Tailnet · Private HTTPS' : editor ? 'Local · Draft held in this tab' : 'Local · Private session'}</div>
+      <div class="eyebrow">{tailnet ? 'Tailnet · read only' : editor ? 'Local · Draft held in this tab' : 'Local · Private session'}</div>
       <h1>Pair with trk</h1>
-      {#if tailnet}
-        <p><strong>Pair only on a trusted device.</strong> With a configured user, this grants full dashboard access and can authorize code execution on the tracker host.</p>
-      {/if}
       <p>Paste the one-use code from your terminal within 60 seconds. Check that the address matches the printed URL.</p>
       <label>Pairing code <input type="password" required autocomplete="off" bind:value={code} /></label>
       <button disabled={pairing}>{pairing ? 'Pairing…' : 'Open dashboard'}</button>
@@ -205,9 +202,6 @@
         <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots<br>{worker.next_action}</p>
       {:else}<p>No workers configured.</p>{/each}
     </details>
-    {#if tailnet}
-      <div class="identity">{actor ? `Tailnet · Full dashboard access as ${actor}` : 'Tailnet · Read only · no human identity configured'}</div>
-    {/if}
     <div class="workspace" class:inspecting={selected}>
       <div class="board">
         <div class="heading">
@@ -219,9 +213,9 @@
             </div>
           {/if}
         </div>
-        {#if !tailnet}
-          <div class="identity">{actor ? `Writing as ${actor}` : 'Read only · no human identity configured'}</div>
-        {/if}
+        <div class="identity">
+          {actor ? `Writing as ${actor}` : tailnet ? 'Tailnet · read only' : 'Read only · no human identity configured'}
+        </div>
         {#if notice}<p role="status">{notice}</p>{/if}
         <div class="filters">
           <select aria-label="Repository" value={repo} onchange={e => setFilter('repo', e.currentTarget.value)}>
