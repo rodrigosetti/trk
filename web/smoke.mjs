@@ -281,6 +281,11 @@ timetable = "Verify the published timetable."
   await issueRow(first).waitFor();
   assert(await fits());
   if (!tailnet) await exerciseWrites(page, blocked.repository);
+  if (reader) {
+    assert(!requests.some(path => /\/(runs|gates|run-preview|session-actions)$/.test(path)));
+  } else {
+    await exerciseSession(page, first);
+  }
 
   const unpaired = await context.newPage();
   await unpaired.goto(url);
@@ -308,8 +313,8 @@ timetable = "Verify the published timetable."
   assert.deepEqual(after.workers, before.workers);
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
-  const scope = tailnet ? 'isolated HTTPS, read-only controls'
-    : 'local creation, lost-response replay, stale edit, checkout catalog, triage, human history, revoked session';
+  const scope = reader ? 'isolated HTTPS, read-only controls'
+    : `${tailnet ? 'HTTPS' : 'local'} human, isolated launch, exact session, delivery, focus, replace wait and resume`;
   console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, reload, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, unchanged automation`);
 } finally {
   await browser?.close();
