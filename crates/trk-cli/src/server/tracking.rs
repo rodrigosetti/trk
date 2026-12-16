@@ -63,6 +63,12 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
     for key in super::CALLER_VARS {
         command.env_remove(key);
     }
+    // A launched session supervisor opens its own store to confirm and
+    // renew the claim. It must use the dispatcher's explicit clock, not
+    // wall time or a clock inherited from the long-lived server.
+    if let Some(now) = &caller.now {
+        command.env("TRK_NOW", now);
+    }
     if let Some(ctx) = &caller.context {
         if !ctx.cwd.is_absolute() {
             return Err(trk_core::error::bad_args("caller cwd must be absolute"));

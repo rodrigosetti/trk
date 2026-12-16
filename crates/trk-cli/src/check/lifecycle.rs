@@ -56,34 +56,39 @@ pub(crate) fn run(
 // Never unlink this file: concurrent callers must lock the same inode. Rust's
 // File is close-on-exec, so a spawned runner cannot retain the control lock.
 pub(crate) fn control(env: &Env) -> Result<File> {
-    Ok(control_lock(env, false)?.expect("blocking lifecycle lock"))
+    // A disconnected CLI no longer owns this process. Bound admission so a
+    // competing lock holder cannot pin the server's shutdown drain forever.
+    // Once admitted, the operation keeps its lock through completion.
+    control_lock(env, Some(Instant::now() + START_TIMEOUT))?
+        .ok_or_else(|| Error::new(Code::Busy, "another queue or worker control is pending"))
 }
 
 pub(crate) fn try_control(env: &Env) -> Result<Option<File>> {
-    control_lock(env, true)
+    control_lock(env, None)
 }
 
-fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
+fn control_lock(env: &Env, deadline: Option<Instant>) -> Result<Option<File>> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(env.loc.home.dir.join("queue-control.lock"))?;
     loop {
-        let result = if nonblocking {
-            file.try_lock().map_err(std::io::Error::from)
-        } else {
-            file.lock()
-        };
-        let error = match result {
+        match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
-            Err(error) => error,
-        };
-        if nonblocking && error.kind() == std::io::ErrorKind::WouldBlock {
-            return Ok(None);
-        }
-        if error.kind() != std::io::ErrorKind::Interrupted {
-            return Err(error.into());
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let Some(until) = deadline else {
+                    return Ok(None);
+                };
+                let remaining = until.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(None);
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
     }
 }
