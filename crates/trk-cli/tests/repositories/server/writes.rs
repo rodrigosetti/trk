@@ -14,7 +14,7 @@ mod sessions;
 
 const SOCKET: &str = "http://localhost";
 const AGENT: &str = "agent:omp:managed";
-const OWNER: &str = "human:owner@example.org";
+pub(super) const OWNER: &str = "human:owner@example.org";
 
 pub(super) fn setup() -> Fixture {
     let e = Fixture::new();
@@ -36,7 +36,7 @@ email = "owner@example.org"
     e
 }
 
-fn managed(e: &Fixture) -> (Store, String) {
+pub(super) fn managed(e: &Fixture) -> (Store, String) {
     let mut store = Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
     let run = store
         .write(AGENT, false, |c| {

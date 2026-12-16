@@ -37,7 +37,7 @@ impl Console {
         })
     }
 
-    pub fn reuse(self, home: &Path) -> Result<()> {
+    pub fn reuse(self, home: &Path, tailnet_actor: Option<&str>) -> Result<()> {
         // One small, close-delimited HTTP/1.0 response on the validated home socket.
         // Never follow redirects or include response bytes in diagnostics.
         let mut socket = Socket::connect(home, self.mode)?;
@@ -51,8 +51,8 @@ impl Console {
             .split_once("\r\n\r\n")
             .filter(|(headers, _)| headers.starts_with("HTTP/1.0 200 "))
             .and_then(|(_, body)| serde_json::from_str::<Pairing>(body).ok())
-            .filter(|p| p.console == super::auth::CONSOLE_VERSION)
-            .ok_or_else(|| Error::new(Code::InvalidState, "incompatible dashboard service; stop the foreground server and run trk dashboard again"))?;
+            .filter(|p| p.console == self.mode.console_version() && p.tailnet_actor.as_deref() == tailnet_actor)
+            .ok_or_else(|| Error::new(Code::InvalidState, "incompatible dashboard service or changed user; stop the foreground server and run trk dashboard again"))?;
         self.open(pairing)
     }
 
@@ -80,6 +80,13 @@ impl Console {
             url.push_str(&id);
         }
         writeln!(std::io::stdout(), "{url}")?;
+        if let Some(actor) = pairing.tailnet_actor {
+            eprintln!(
+                "WARNING: Full dashboard access as {actor}. Pairing can authorize code execution on this host. Pair trusted devices only."
+            );
+        } else if self.mode == Mode::Tailscale {
+            eprintln!("Tailnet: read only (no home user email configured).");
+        }
         if std::io::stderr().is_terminal() {
             eprintln!("One-use pairing code (60s): {}", pairing.code);
         } else {

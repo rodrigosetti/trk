@@ -43,11 +43,7 @@ pub(super) struct Service {
     changes: watch::Sender<Option<String>>,
 }
 
-pub(super) fn router(
-    env: Env,
-    store: Store,
-    mode: super::Mode,
-) -> (Router, Service, impl FnOnce()) {
+pub(super) fn router(env: Env, store: Store) -> (Router, Service, impl FnOnce()) {
     // SQLite and launcher probes are blocking. One owner, one data_version
     // cursor and one liveness sweep, independent of the number of streams.
     let (requests, incoming) = mpsc::sync_channel::<Job>(64);
@@ -82,11 +78,7 @@ pub(super) fn router(
     let router = sessions::router()
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/issues/{id}", get(issue))
-        .route("/api/v1/events", get(events));
-    if mode == super::Mode::Tailscale {
-        return (router.with_state(service.clone()), service, serve_reads);
-    }
-    let router = router
+        .route("/api/v1/events", get(events))
         .route("/api/v1/activity", get(history))
         .route(
             "/api/v1/openapi.json",

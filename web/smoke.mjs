@@ -36,6 +36,7 @@ const code = text => {
   return match[1];
 };
 let server, browser, proxy;
+let loseNextOperation = false;
 const browserArgs = [];
 async function privateProxy() {
   // Test only: terminate TLS on an ephemeral loopback port. Pin the throwaway
@@ -52,6 +53,16 @@ async function privateProxy() {
     const upstream = request(backend, { path: req.url, method: req.method, headers: {
       ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host,
     } }, response => {
+      // Only this Chrome process resolves the fixture host; Playwright's
+      // Node-side route.fetch cannot replay the request through that resolver.
+      if (loseNextOperation && req.url === '/api/v1/operations' && response.statusCode === 200) {
+        loseNextOperation = false;
+        response.resume();
+        // Report a gateway failure after commit. A bare socket close can
+        // trigger a transparent browser retry instead of surfacing the loss.
+        res.writeHead(502).end();
+        return;
+      }
       res.writeHead(response.statusCode, response.headers);
       response.pipe(res);
     });
@@ -133,6 +144,7 @@ timetable = "Verify the published timetable."
   const [url, pairing] = await Promise.all([line(server.stdout), line(server.stderr)]);
   if (tailnet) {
     assert.equal(url, 'https://phone.fixture.ts.net:8444/');
+    assert(pairing.includes('code execution') && pairing.includes(email));
     await privateProxy();
   } else assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
   assert(!pairing.includes('One-use pairing code'));
@@ -150,6 +162,7 @@ timetable = "Verify the published timetable."
   });
   assert.equal(tty.status, 0, tty.stderr);
   assert(tty.stdout.includes(url) && tty.stdout.includes('Could not open browser'));
+  if (tailnet) assert(tty.stdout.includes('code execution') && tty.stdout.includes(email));
   const second = code(tty.stdout);
   assert(second !== secret);
   browser = await engine.launch({
@@ -186,6 +199,7 @@ timetable = "Verify the published timetable."
   await page.getByLabel('Pairing code').waitFor();
   assert.equal(await document.headerValue('referrer-policy'), 'no-referrer');
   if (tailnet) {
+    await page.getByText(/authorize code execution on the tracker host/).waitFor();
     await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
   }
   const bearer = await pair(secret);
@@ -208,10 +222,9 @@ timetable = "Verify the published timetable."
   await page.keyboard.press('Enter');
   const aside = page.locator('aside');
   await aside.getByText(unsafe, { exact: true }).waitFor();
-  const reader = tailnet && await page.getByText('Tailnet · read only').isVisible();
-  if (reader) {
-    await page.getByText('Tailnet · read only').waitFor();
-    assert.equal(await page.getByRole('button', { name: /New issue|New epic|Edit issue|Add note|Preview launch|Set wait|Send message/ }).count(), 0);
+  if (tailnet) {
+    await page.getByText(`Tailnet · Full dashboard access as human:${email}`).waitFor();
+    await aside.getByRole('button', { name: 'Edit issue' }).waitFor();
   }
   assert.equal(await aside.locator('img').count(), 0);
   assert.equal(await aside.getByRole('link', { name: /Map/ }).getAttribute('href'), 'https://example.org/map');
@@ -280,30 +293,24 @@ timetable = "Verify the published timetable."
   await page.getByRole('link', { name: /Back to work/ }).click();
   await issueRow(first).waitFor();
   assert(await fits());
-  if (!tailnet) await exerciseWrites(page, blocked.repository);
-  if (reader) {
-    assert(!requests.some(path => /\/(runs|gates|run-preview|session-actions)$/.test(path)));
-  } else {
-    await exerciseSession(page, first);
-  }
+  await exerciseWrites(page, blocked.repository);
+  await exerciseSession(page, first);
 
   const unpaired = await context.newPage();
   await unpaired.goto(url);
   await unpaired.getByLabel('Pairing code').waitFor({ timeout: 6500 });
-  if (!tailnet) {
-    // Revoke while the paired tab is away so startup, not a live
-    // reconnect, is what encounters and discards the stale bearer.
-    await page.goto('about:blank');
-    assert.equal(await unpaired.evaluate(async bearer => (await fetch('/api/v1/session', {
-      method: 'DELETE', credentials: 'omit', referrerPolicy: 'same-origin',
-      headers: { Authorization: `Bearer ${bearer}` },
-    })).status, bearer), 204);
-    await page.goto(deep);
-    await page.getByText(/^Session ended\./).waitFor();
-    await page.reload();
-    await page.getByLabel('Pairing code').waitFor();
-    assert.equal(await page.getByRole('alert').count(), 0, 'rejected bearer must not be retried');
-  }
+  // Revoke while the paired tab is away so startup, not a live
+  // reconnect, is what encounters and discards the stale bearer.
+  await page.goto('about:blank');
+  assert.equal(await unpaired.evaluate(async bearer => (await fetch('/api/v1/session', {
+    method: 'DELETE', credentials: 'omit', referrerPolicy: 'same-origin',
+    headers: { Authorization: `Bearer ${bearer}` },
+  })).status, bearer), 204);
+  await page.goto(deep);
+  await page.getByText(/^Session ended\./).waitFor();
+  await page.reload();
+  await page.getByLabel('Pairing code').waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0, 'rejected bearer must not be retried');
   await unpaired.close();
   assert.equal(exchanges, 1);
   assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
@@ -313,8 +320,7 @@ timetable = "Verify the published timetable."
   assert.deepEqual(after.workers, before.workers);
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
-  const scope = reader ? 'isolated HTTPS, read-only controls'
-    : `${tailnet ? 'HTTPS' : 'local'} human, isolated launch, exact session, delivery, focus, replace wait and resume`;
+  const scope = `${tailnet ? 'isolated HTTPS' : 'local'} creation, lost-response replay, stale edit, checkout catalog, triage, human history, isolated launch, exact session, delivery, focus, replace wait and resume`;
   console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, reload, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, unchanged automation`);
 } finally {
   await browser?.close();
@@ -371,24 +377,27 @@ async function exerciseWrites(page, repository) {
 
   // Let the real server commit, then lose only its response. Retrying must
   // replay the same intent, not create a second issue with the same answers.
-  let lost;
-  await page.route(operations, async route => {
-    const response = await route.fetch({ maxRedirects: 0 });
-    lost = { ok: response.ok(), request: route.request() };
-    await route.abort();
-  }, { times: 1 });
-  await click('Confirm');
+  if (tailnet) {
+    loseNextOperation = true;
+  } else {
+    await page.route(operations, async route => {
+      const response = await route.fetch({ maxRedirects: 0 });
+      assert(response.ok());
+      await route.abort();
+    }, { times: 1 });
+  }
+  const [lost] = await Promise.all([page.waitForRequest(operations), click('Confirm')]);
   await button('Retry same request').waitFor();
-  assert(lost.ok);
+  assert(!loseNextOperation);
   const [created] = byTitle(independent);
   assert.equal(created.repository, null);
   assert.equal(created.created_by, human);
   const [retry] = await Promise.all([page.waitForResponse(operations), click('Retry same request')]);
   assert(retry.ok());
-  const key = lost.request.headers()['idempotency-key'];
+  const key = lost.headers()['idempotency-key'];
   assert(key);
   assert.equal(retry.request().headers()['idempotency-key'], key);
-  assert.equal(retry.request().postData(), lost.request.postData());
+  assert.equal(retry.request().postData(), lost.postData());
   await detail(independent);
   assert.deepEqual(byTitle(independent).map(issue => issue.id), [created.id]);
   await aside.getByText('Which crossing is faster?', { exact: true }).waitFor();

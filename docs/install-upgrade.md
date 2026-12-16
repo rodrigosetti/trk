@@ -108,14 +108,19 @@ does not authorize a live binary replacement.
 
 ### Private HTTPS with Tailscale
 
-For a phone or laptop, use a build with `dashboard --tailscale`. The
-ordinary dashboard and `server run` stay local and don't need Tailscale.
+**Warning: pairing can authorize code execution on the tracker host.**
+`trk dashboard --tailscale` gives a paired phone or laptop the **same
+dashboard access as local**, not a read-only share. With `[user] email`
+in the home's `config.toml`, every device pairs as that human. Without
+it, pairing is read-only. Check `trk dashboard --help` for the warning;
+older builds offered only a reader. The ordinary dashboard and `server run`
+stay local and don't need Tailscale.
 
 1. Sign both devices into Tailscale. Put a current `tailscale` CLI on
    the tracker machine's `PATH`. Enable MagicDNS and HTTPS certificates
    in the tailnet. Certificate issuance puts the machine's DNS name in
    **public certificate transparency logs**, not the dashboard contents.
-2. Restrict tailnet grants or ACLs to trusted viewers and **TCP 8444** on
+2. Restrict tailnet grants or ACLs to trusted devices and **TCP 8444** on
    this machine. Check for broader rules, including a default allow-all
    policy. Don't enable Funnel, forward this port or put another proxy
    in front of trk. Reserve this HTTPS origin for trk; don't reuse an
@@ -127,12 +132,13 @@ ordinary dashboard and `server run` stay local and don't need Tailscale.
    address in a current browser connected to the tailnet. Don't bypass
    certificate warnings. Transfer the separate terminal code privately
    and enter it within 60 seconds. Only the URL goes to stdout.
-4. Reloading the paired tab keeps it connected while the session is valid.
+4. Check **Live** and the displayed permission and identity before acting.
+   Reloading the paired tab keeps it connected while the session is valid.
    For another device, an independent tab or expiry after one hour, repeat
-   the same command in another terminal. It reuses the running tailnet
-   dashboard and gives a new one-use code only on terminal stderr.
-   Local codes won't work. Look for **Live**, choose filters and open
-   issues as on the local dashboard.
+   the command in another private terminal for a fresh code on terminal stderr.
+   Local codes won't work. After changing the configured identity or
+   upgrading from a reader-only build, stop the original owner and restart
+   before pairing again. Existing codes and sessions never gain permissions.
 5. **Stop** with Ctrl-C in the first terminal. This ends remote sessions
    and the foreground [Serve](https://tailscale.com/kb/1242/tailscale-serve)
    proxy, independently of the local dashboard. After a crash or forced
@@ -141,12 +147,20 @@ ordinary dashboard and `server run` stay local and don't need Tailscale.
    unrelated services.
 
 **Trust boundary:** Serve terminates TLS and forwards over loopback.
-Tailnet access isn't authentication to trk; anyone with network access
-and the code or bearer can read this **whole installation**, including
-issue text, notes, history and machine paths. `--repo` and other filters
-only change the view. No remote writes or delegation, even with a configured
-human. Trust the host, your OS account, the Tailscale operator and paired
-devices. Stopping access doesn't erase data already viewed or copied.
+Tailnet membership isn't authentication to trk. Anyone who can reach this
+origin and obtain a code or bearer can use its authority across the **whole
+installation**, including other repositories and independent work. Filters
+like `--repo` only change the view. Trust the host, OS account, Tailscale
+operator and every paired device. Never share a code with a viewer who
+shouldn't have your permissions.
+
+Issue edits can make work eligible for existing automation. Selecting a
+checkout trusts its primary `.trk/config.toml`, including executable
+instructions. Review it before **Trust and load**. The same precautions
+apply to agent launch and steering wherever the local dashboard offers
+them: review the destination, workspace and confirmation before proceeding.
+Stopping the dashboard doesn't undo changes, stop launched work or erase
+copied data.
 
 **Troubleshooting:** check `tailscale status`, DNS resolution on the
 viewing device, HTTPS certificate eligibility and tailnet policy. If
