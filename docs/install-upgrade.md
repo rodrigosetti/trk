@@ -84,8 +84,10 @@ configured [launcher and harness](launchers.md).
    terminal output or paste the code into a URL. A paired page can use
    the [local write API](json.md#local-api) as the configured home user.
    Reloading the paired tab keeps it connected while the session is valid.
-   Run the same command in another terminal for a fresh code after expiry
-   (one hour), server restart or opening an independent tab.
+   Both dashboards require pairing after 24 hours without interaction, a
+   server restart or opening an independent tab. Background refresh and an
+   open event stream or terminal do not keep the session active. For a fresh
+   code, run the same command in another terminal.
 4. Look for **Live**. Expand queue and worker health, or combine repository
    and epic filters. A repository scope lists only epics with issues in that
    scope (including closed issues); changing scope clears an epic that no
@@ -184,8 +186,8 @@ stay local and don't need Tailscale.
    and enter it within 60 seconds. Only the URL goes to stdout.
 4. Check **Live** and the displayed permission and identity before acting.
    Reloading the paired tab keeps it connected while the session is valid.
-   For another device, an independent tab or expiry after one hour, repeat
-   the command in another private terminal for a fresh code on terminal stderr.
+   For another device, an independent tab or expiry after 24 hours of inactivity,
+   repeat the command in another private terminal for a fresh code on terminal stderr.
    Local codes won't work. After changing the configured identity or
    upgrading from a reader-only build, stop the original owner and restart
    before pairing again. Existing codes and sessions never gain permissions.

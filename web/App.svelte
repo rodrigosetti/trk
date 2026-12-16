@@ -1,7 +1,7 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
-  import { tick } from 'svelte';
-  import { follow, identify, navigation, pair, savedView } from './api';
+  import { onMount, tick } from 'svelte';
+  import { follow, identify, navigation, pair, recordActivity, savedView } from './api';
   import { attentionNotifications } from './attention';
   import { graphLink, issueMatches, type Direction } from './graph';
   import { groups, issueLink, repository, timestamp, type Navigation, type Receipt, type SessionAction, type SessionNotice, type Snapshot } from './model';
@@ -265,6 +265,26 @@
     notifyMessage = '';
     error = `Session ended. Run ${pairCommand} to pair again.`;
   }
+
+  onMount(() => {
+    const events = new AbortController();
+    const options = { signal: events.signal, capture: true, passive: true };
+    function activity(event: Event) {
+      const session = token;
+      // No activity on load, focus, reconnect, or programmatic clicks.
+      if (!session || !event.isTrusted || document.hidden) return;
+      // Pointer clicks were already reported on pointerdown. Keep activation
+      // without a pointer (e.g. assistive technology).
+      if (event instanceof MouseEvent && event.type === 'click' && event.detail) return;
+      void recordActivity(session).catch(status => {
+        if (!events.signal.aborted && status === 401 && token === session) expire();
+      });
+    }
+    for (const type of ['pointerdown', 'click', 'keydown', 'wheel']) {
+      window.addEventListener(type, activity, options);
+    }
+    return () => events.abort();
+  });
 
   function start(action: Action) {
     notice = '';

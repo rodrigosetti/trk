@@ -167,6 +167,14 @@ fn same_operator_separate_origins_and_credentials() {
     request(&mut session(), human, 401);
     request(&mut curl(&e, &origin, "session"), operator, 401);
     request(&mut curl(&e, "http://localhost", "session"), operator, 401);
+    let activity = || remote(&e, &target, "session/activity");
+    request(
+        activity().args(["-X", "POST", "-H", &local_from]),
+        operator,
+        403,
+    );
+    request(activity().args(["-X", "POST", "-H", &from]), human, 401);
+    request(activity().args(["-X", "POST", "-H", &from]), operator, 204);
     request(
         curl(&e, &target, "dashboard").args([
             "-H",
@@ -351,6 +359,11 @@ fn changed_identity_requires_restart_and_never_upgrades_a_reader() {
         assert_eq!(
             request(&mut session(), reader, 200),
             json!({"kind":"reader"})
+        );
+        request(
+            remote(&e, &target, "session/activity").args(["-X", "POST", "-H", &from]),
+            reader,
+            204,
         );
         let issue = request(&mut remote(&e, &target, "issues/00001"), reader, 200);
         for path in ["sessions", "issues/00001/runs", "issues/00001/gates"] {

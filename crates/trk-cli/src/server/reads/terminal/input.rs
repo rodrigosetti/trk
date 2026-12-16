@@ -125,6 +125,14 @@ impl Input {
         valid.then_some(input).ok_or(End::Input)
     }
 
+    pub fn is_activity(&self) -> bool {
+        match self {
+            Self::Key(key) => !matches!(key.action, Action::Release),
+            Self::Paste(_) => true,
+            Self::Resize { .. } | Self::Release | Self::Detach => false,
+        }
+    }
+
     pub fn event(self) -> Value {
         match self {
             Self::Key(key) => json!({"type":"key","payload":key.payload()}),
@@ -152,6 +160,25 @@ mod tests {
             json!({"method":"session.attach"}),
         ] {
             assert!(Input::parse(&bad.to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn only_key_presses_repeats_and_paste_renew_terminal_sessions() {
+        let key = |action| json!({"key":{"key":"key_a","text":"","unshifted_codepoint":97,"action":action}});
+        for (frame, activity) in [
+            (key("press"), true),
+            (key("repeat"), true),
+            (key("release"), false),
+            (json!({"paste":"a"}), true),
+            (json!({"resize":{"cols":80,"rows":25}}), false),
+            (json!("release"), false),
+            (json!("detach"), false),
+        ] {
+            assert_eq!(
+                Input::parse(&frame.to_string()).unwrap().is_activity(),
+                activity
+            );
         }
     }
 }

@@ -207,9 +207,16 @@
         "operationId": "exchange", "summary": "Exchange one pairing code at the exact browser Origin or on the local server socket", "security": [],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}, "additionalProperties": false}}}},
         "responses": {
-          "200": {"description": "One-hour bearer", "content": {"application/json": {"schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string"}}}}}},
+          "200": {"description": "Paired bearer with a sliding 24-hour inactivity timeout", "content": {"application/json": {"schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string"}}}}}},
           "401": {"description": "Invalid, used or expired code"}, "403": {"description": "Invalid host or origin"}
         }
+      }
+    },
+    "/api/v1/session/activity": {
+      "post": {
+        "operationId": "recordSessionActivity",
+        "summary": "Report a deliberate dashboard interaction at the paired browser origin. Empty body. Does not accept managed grants.",
+        "responses": {"204": {"description": "Paired session renewed for 24 more hours"}, "default": {"$ref": "#/components/responses/Error"}}
       }
     },
     "/api/v1/agent-sessions/{id}": {

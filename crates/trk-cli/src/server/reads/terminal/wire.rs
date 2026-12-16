@@ -296,6 +296,9 @@ impl Control {
                 .await?;
             }
             Input::Key(_) | Input::Paste(_) => {
+                if input.is_activity() {
+                    attempt.session.record_activity().map_err(|_| End::Auth)?;
+                }
                 // client.key invokes server Lua bindings before reaching the terminal.
                 self.call(
                     "block.event",

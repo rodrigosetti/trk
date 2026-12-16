@@ -456,9 +456,14 @@ server that issued it. Restart incompatible owners before pairing again.
 human in the home's `[user] email` at startup, or as a `reader` if unset.
 Human operations, confirmations and destination requirements are the same
 on both origins. A configuration change never upgrades a live session.
-`--as`, `TRK_ACTOR` and run environment do not identify callers. A session
-ends after one hour, on `DELETE /api/v1/session` or at shutdown. Re-pair
-after restarting. Socket reads still work without a bearer; writes never do.
+`--as`, `TRK_ACTOR` and run environment do not identify callers. Paired
+sessions expire after 24 hours without activity. The console reports deliberate
+interaction with an empty `POST /api/v1/session/activity` at the paired origin;
+terminal key presses and paste also renew the session. Reads, background refresh,
+stream connections, keep-alives and retries do not renew it. At expiry the bearer
+is rejected and live event and terminal connections end. `DELETE /api/v1/session`
+revokes it immediately, and a restart requires pairing again. Socket reads still
+work without a bearer; writes never do.
 
 `POST /api/v1/operations` takes one JSON operation (64 KiB maximum).
 Send `Content-Type: application/json`, a bearer and `Idempotency-Key` with
@@ -505,10 +510,10 @@ refetch, reconcile your draft and preview the revised intent before committing
 with a **new** key. Never substitute a fresh revision blindly.
 
 Humans can also `create_epic` or `delegate` with an exact `run_id` and
-`generation`. Delegation returns a new independent bearer, **not** a
-launcher, wake or human approval. Deliver it privately. The server checks
-the active run, role, issue, repository, claim, lease and generation. All
-managed roles may read and add notes across the graph; `renew` and `wait` are confined
+`generation`. Delegation returns an independent bearer with a fixed one-hour
+limit, **not** a launcher, wake or human approval. Deliver it privately.
+The server checks the active run, role, issue, repository, claim, lease and
+generation. All managed roles may read and add notes across the graph; `renew` and `wait` are confined
 to their assignment. Waiting, expiry or replacement invalidates that access.
 Delegate again after a verified wake; old tokens never follow a generation.
 The human can revoke a grant with `DELETE /api/v1/agent-sessions/{id}`
