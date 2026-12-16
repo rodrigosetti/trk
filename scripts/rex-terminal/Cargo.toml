@@ -1,0 +1,20 @@
+# Copied into a disposable directory by run.sh, alongside the pinned Rex client.
+[workspace]
+
+[package]
+name = "rex-terminal-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "bridge"
+path = "bridge.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+rex-protocol = { path = "../rex-gnome/crates/rex-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
