@@ -71,3 +71,4 @@ jobs:
         run: |
           npm run smoke -- ../target/debug/trk
           npm run smoke -- ../target/debug/trk --navigation
+          npm run smoke -- ../target/debug/trk --rex-launch

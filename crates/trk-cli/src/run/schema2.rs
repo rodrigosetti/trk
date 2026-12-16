@@ -288,7 +288,7 @@ fn approval(
         &plan.execution,
         &plan.gates,
         identity,
-        &launcher.rex_target,
+        &launcher.project_session,
     ))?);
     hash.update(SERVER.as_bytes());
     let mut token = format!("{uuid}:");
@@ -470,7 +470,7 @@ fn execute(
         )
         .with_issue(id));
     }
-    let selected = match browser {
+    let mut selected = match browser {
         Some(request) => request
             .destination
             .map(|destination| launcher::explicit(env, destination))
@@ -480,6 +480,18 @@ fn execute(
         }
         None => None,
     };
+    if let Some(launcher) = selected
+        .as_mut()
+        .filter(|l| browser.is_some() && l.is_rex())
+    {
+        let name = read_store.read(Some(sponsor), |ctx| {
+            crate::rex::project_session_name(ctx, repository.as_ref())
+        })?;
+        launcher.project_session = Some(crate::rex::project_session(
+            launcher.profile.server.as_deref().unwrap_or_default(),
+            name,
+        )?);
+    }
     let defaults = Launcher::default();
     let naming = selected.as_ref().unwrap_or(&defaults);
     let project = checkout
@@ -599,6 +611,10 @@ fn execute(
             if let Some(token) = token {
                 data["destination"] = json!(request.destination);
                 data["approval"] = json!(token);
+                if let Some(session) = selected.as_ref().and_then(|l| l.project_session.as_ref()) {
+                    data["rex_session"] =
+                        json!({"name": session.name, "decision": session.decision()});
+                }
             }
             return Ok(Out::Data(data));
         }
@@ -724,6 +740,11 @@ fn execute(
             )
             .with_issue(id)
             .with_hint("inspect the current association and retry the launch"));
+        }
+        if let Some(session) = selected.as_ref().and_then(|l| l.project_session.as_ref())
+            && crate::rex::project_session_name(c, repository.as_ref())? != session.name
+        {
+            return Err(stale_preview().with_issue(id));
         }
         if let Some((name, slots, supervised)) = worker {
             attempt = Some(

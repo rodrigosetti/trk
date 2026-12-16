@@ -84,7 +84,7 @@ esac
     }
     fs::write(e.root.join("state"), json!({
         "calls":[], "requests":[], "windows":[], "blocks":[], "sessions":[], "closed_blocks":[],
-        "session_targets":[{"kind":"session","session_id":TARGET}],
+        "session_targets":[{"kind":"session","session_id":TARGET,"label":"primary"}],
         "caller_target":{"kind":"block","block_id":CALLER,"session_id":"session:cccccccc-cccc-4ccc-8ccc-cccccccccccc", "window_id":"window:dddddddd-dddd-4ddd-8ddd-dddddddddddd"}
     }).to_string()).unwrap();
     e
@@ -149,6 +149,185 @@ fn runs(e: &Fixture, token: &str) -> Value {
 
 fn state(e: &Fixture) -> Value {
     serde_json::from_slice(&fs::read(e.root.join("state")).unwrap()).unwrap()
+}
+
+struct Children<'a>(&'a Fixture);
+impl Drop for Children<'_> {
+    fn drop(&mut self) {
+        if let Some(pids) = state(self.0)["pids"].as_array() {
+            for pid in pids {
+                // SAFETY: rex_server.py spawns each fixture supervisor in its own group.
+                unsafe {
+                    libc::kill(-(pid.as_i64().unwrap() as i32), libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+fn rex_preview(e: &Fixture, token: &str, issue: &str, name: &str, decision: &str) -> Value {
+    let destination = json!({"profile":"rex"});
+    let data = post(
+        e,
+        token,
+        "run-preview",
+        &json!({"issue":issue,"destination":destination}),
+        200,
+    );
+    assert_eq!(data["destination"], destination);
+    assert_eq!(
+        data["rex_session"],
+        json!({"name":name,"decision":decision})
+    );
+    json!({"launch":{"issue":issue,"destination":destination,"approval":data["approval"]}})
+}
+
+#[test]
+fn dashboard_creates_project_sessions_and_adds_distinct_tabs() {
+    let e = fixture();
+    let _children = Children(&e);
+    let primary = e.root.join("primary");
+    e.create(&primary, ".", "Another primary issue", &["--id", "00002"]);
+    let other = e.init("other", "main");
+    e.create(&other, ".", "Other project", &["--id", "00003"]);
+    for id in ["00004", "00005"] {
+        e.trk(
+            &e.root,
+            &[
+                "create",
+                "Independent research",
+                "--id",
+                id,
+                "--field",
+                "question=What next?",
+                "--field",
+                "scope=Review options.",
+            ],
+        );
+    }
+    let mut initial = state(&e);
+    // Similar names are not exact matches; the first launch must create "primary".
+    initial["session_targets"][0]["label"] = json!("Primary");
+    fs::write(e.root.join("state"), initial.to_string()).unwrap();
+    let (_server, token) = server(&e);
+    let first = rex_preview(&e, &token, ISSUE, "primary", "create");
+    let stale = rex_preview(&e, &token, "00002", "primary", "create");
+    assert_eq!(state(&e)["sessions"], json!([]));
+    assert_eq!(state(&e)["windows"], json!([]));
+    assert_eq!(local(&e, "issues/00001")["state"], "open");
+    let request = key();
+    let first_run = std::thread::scope(|scope| {
+        let concurrent = scope.spawn(|| action(&e, &token, &request, &first, 200));
+        let result = action(&e, &token, &request, &first, 200);
+        assert_eq!(concurrent.join().unwrap(), result);
+        result
+    });
+    assert_eq!(
+        action(&e, &token, &key(), &stale, 409)["error"]["code"],
+        "stale_issue"
+    );
+    let second = rex_preview(&e, &token, "00002", "primary", "reuse");
+    let second_run = action(&e, &token, &key(), &second, 200);
+    assert_ne!(first_run["terminal"], second_run["terminal"]);
+    for (issue, name, decision) in [
+        ("00003", "other", "create"),
+        ("00004", "trk-independent", "create"),
+        ("00005", "trk-independent", "reuse"),
+    ] {
+        let launch = rex_preview(&e, &token, issue, name, decision);
+        action(&e, &token, &key(), &launch, 200);
+    }
+    let final_state = state(&e);
+    let sessions = final_state["sessions"].as_array().unwrap();
+    assert_eq!(
+        sessions
+            .iter()
+            .map(|s| s["payload"]["label"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["primary", "other", "trk-independent"]
+    );
+    let windows = final_state["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 5);
+    assert_eq!(final_state["pids"].as_array().unwrap().len(), 5);
+    for (index, session) in [0, 0, 1, 2, 2].into_iter().enumerate() {
+        assert_eq!(
+            windows[index]["payload"]["session_id"],
+            sessions[session]["id"]
+        );
+        assert!(
+            windows[index]["label"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{:05} · ", index + 1))
+        );
+    }
+    let pinned = &runs(&e, &token)["runs"][0]["rex"];
+    assert_eq!(pinned["session_id"], sessions[0]["id"]);
+    assert_eq!(pinned["window_id"], windows[0]["reply"]["window_id"]);
+    assert_eq!(pinned["block_id"], first_run["terminal"]);
+}
+
+#[test]
+fn dashboard_refuses_duplicate_rex_labels_and_same_named_checkouts() {
+    let e = fixture();
+    let (_server, token) = server(&e);
+    let mut duplicate = state(&e);
+    duplicate["session_targets"].as_array_mut().unwrap().push(json!({
+        "kind":"session", "session_id":"session:cccccccc-cccc-4ccc-8ccc-cccccccccccc", "label":"primary"
+    }));
+    fs::write(e.root.join("state"), duplicate.to_string()).unwrap();
+    let preview = |issue| {
+        post(
+            &e,
+            &token,
+            "run-preview",
+            &json!({"issue":issue,"destination":{"profile":"rex"}}),
+            400,
+        )
+    };
+    assert_eq!(preview(ISSUE)["error"]["code"], "ambiguous_reference");
+    let mut unique = state(&e);
+    unique["session_targets"].as_array_mut().unwrap().pop();
+    fs::write(e.root.join("state"), unique.to_string()).unwrap();
+    let approved = rex_preview(&e, &token, ISSUE, "primary", "reuse");
+    let other = e.init("elsewhere/primary", "main");
+    e.create(&other, ".", "Same name, different repo", &["--id", "00002"]);
+    let reserved = e.init("trk-independent", "main");
+    e.create(&reserved, ".", "Reserved name", &["--id", "00003"]);
+    assert_eq!(
+        action(&e, &token, &key(), &approved, 400)["error"]["code"],
+        "ambiguous_reference"
+    );
+    for issue in [ISSUE, "00002", "00003"] {
+        assert_eq!(preview(issue)["error"]["code"], "ambiguous_reference");
+    }
+    assert_eq!(state(&e)["sessions"], json!([]));
+    assert_eq!(state(&e)["windows"], json!([]));
+    assert_eq!(local(&e, "issues/00001")["state"], "open");
+}
+
+#[test]
+fn lost_empty_session_reply_never_starts_a_harness_and_can_be_reviewed_again() {
+    let e = fixture();
+    let _children = Children(&e);
+    let mut initial = state(&e);
+    initial["session_targets"] = json!([]);
+    fs::write(e.root.join("state"), initial.to_string()).unwrap();
+    let (_server, token) = server(&e);
+    let launch = rex_preview(&e, &token, ISSUE, "primary", "create");
+    fs::write(e.root.join("mode"), "lost-session-reply").unwrap();
+    let request = key();
+    action(&e, &token, &request, &launch, 422);
+    assert_eq!(
+        action(&e, &token, &request, &launch, 409)["error"]["code"],
+        "outcome_unknown"
+    );
+    assert_eq!(local(&e, "issues/00001")["state"], "open");
+    assert_eq!(state(&e)["windows"], json!([]));
+    let reuse = rex_preview(&e, &token, ISSUE, "primary", "reuse");
+    action(&e, &token, &key(), &reuse, 200);
+    assert_eq!(state(&e)["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(state(&e)["windows"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -345,7 +524,7 @@ fn missing_changed_and_stale_destinations_do_not_admit_or_fall_back() {
         422,
     );
     for destination in [
-        json!({"profile":"rex"}),
+        json!({"profile":"rex","label":"primary"}),
         json!({"profile":"rex","session_id":"session:abc"}),
         json!({"profile":"tmux","session_id":TARGET}),
         json!({"profile":"missing"}),
@@ -355,17 +534,21 @@ fn missing_changed_and_stale_destinations_do_not_admit_or_fall_back() {
             &token,
             "run-preview",
             &json!({"issue":ISSUE,"destination":destination}),
-            400,
+            if destination["profile"] == "missing" {
+                400
+            } else {
+                422
+            },
         );
     }
-    let launch = preview(&e, &token, json!({"profile":"rex","session_id":TARGET}));
+    let launch = rex_preview(&e, &token, ISSUE, "primary", "reuse");
     fs::write(e.root.join("mode"), "wrong-instance").unwrap();
     action(&e, &token, &key(), &launch, 409);
     fs::write(e.root.join("mode"), "").unwrap();
     let mut gone = state(&e);
     gone["session_targets"] = json!([]);
     fs::write(e.root.join("state"), gone.to_string()).unwrap();
-    action(&e, &token, &key(), &launch, 422);
+    action(&e, &token, &key(), &launch, 409);
     let legacy = preview(&e, &token, json!({"profile":"tmux"}));
     let config = e.root.join("tracker/config.toml");
     fs::write(
@@ -385,7 +568,7 @@ fn missing_changed_and_stale_destinations_do_not_admit_or_fall_back() {
 fn lost_rex_creation_reply_is_never_replayed() {
     let e = fixture();
     let (first, token) = server(&e);
-    let launch = preview(&e, &token, json!({"profile":"rex","session_id":TARGET}));
+    let launch = rex_preview(&e, &token, ISSUE, "primary", "reuse");
     fs::write(e.root.join("mode"), "lost-before-registration").unwrap();
     let id = key();
     assert_eq!(
@@ -405,24 +588,11 @@ fn lost_rex_creation_reply_is_never_replayed() {
 }
 
 #[test]
-fn explicit_rex_session_and_supervisor_survive_server_exit_and_caller_move() {
+fn project_rex_session_and_supervisor_survive_server_exit_and_caller_move() {
     let e = fixture();
-    struct Children<'a>(&'a Fixture);
-    impl Drop for Children<'_> {
-        fn drop(&mut self) {
-            if let Some(pids) = state(self.0)["pids"].as_array() {
-                for pid in pids {
-                    // SAFETY: rex_server.py spawns each fixture supervisor in its own group.
-                    unsafe {
-                        libc::kill(-(pid.as_i64().unwrap() as i32), libc::SIGKILL);
-                    }
-                }
-            }
-        }
-    }
     let _children = Children(&e);
     let (first, token) = server(&e);
-    let launch = preview(&e, &token, json!({"profile":"rex","session_id":TARGET}));
+    let launch = rex_preview(&e, &token, ISSUE, "primary", "reuse");
     let mut moved = state(&e);
     moved["caller_target"]["session_id"] = "session:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee".into();
     fs::write(e.root.join("state"), moved.to_string()).unwrap();

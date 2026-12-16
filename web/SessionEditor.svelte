@@ -19,7 +19,6 @@
   let discarding = $state(false);
   let plan = $state.raw<RunPreview>();
   let profile = $state('');
-  let session = $state('');
   let trusted = $state(false);
   const choice = $derived(plan?.profiles.find(item => item.name === profile));
   const reviewed = $derived(plan?.destination && plan.approval);
@@ -30,7 +29,7 @@
   let allowPassWake = $state(false);
   const needsLoad = $derived((kind === 'launch' && !plan) || (kind === 'wait' && !catalog));
   const unavailable = $derived(kind === 'launch'
-    ? reviewed ? !trusted : !choice || (choice.rex && !session.trim())
+    ? reviewed ? !trusted : !choice
     : !message.trim());
 
   onMount(() => {
@@ -49,9 +48,10 @@
 
   function explain(code: string) {
     const reasons: Record<string, string> = {
-      bad_args: 'Check the selected profile, full Rex session ID or wait inputs.',
+      bad_args: 'Check the selected profile or wait inputs.',
+      ambiguous_reference: 'Rex needs a unique project folder name and at most one session with that exact name. Rename the conflicting checkout or Rex session, or use a different launcher.',
       not_permitted: 'This action is not allowed for this session.',
-      stale_issue: 'This issue changed. Close this form and review the latest issue.',
+      stale_issue: 'The issue, configuration or destination changed. Review a fresh preview before launching.',
       invalid_state: 'The issue or session is no longer eligible. Inspect the current attempt.',
       invalid_field: 'Check the destination or gate inputs against the current configuration.',
       config_invalid: 'Check the selected repository, harness and launcher configuration.',
@@ -89,7 +89,7 @@
   }
 
   function changeDestination() {
-    if (plan) plan = { ...plan, approval: undefined, destination: undefined };
+    if (plan) plan = { ...plan, approval: undefined, destination: undefined, rex_session: undefined };
     trusted = false;
   }
 
@@ -142,7 +142,7 @@
       if (needsLoad) return void load();
       if (unavailable) return;
       if (kind === 'launch' && !reviewed) {
-        const destination = { profile, session_id: choice?.rex ? session.trim() : undefined };
+        const destination = { profile };
         return void request('Checking destination…', async () => {
           plan = await runPreview(token, issue.id, destination);
         });
@@ -181,19 +181,20 @@
             <div class="review context" tabindex="-1">
               <div class="eyebrow">Destination · {pending ? 'Submitted' : 'Review before launch'}</div>
               <strong>{plan.destination.profile}</strong>
-              {#if plan.destination.session_id} · Rex session <code>{plan.destination.session_id}</code>{/if}
+              {#if plan.rex_session}
+                · {plan.rex_session.decision === 'create' ? 'Create' : 'Reuse'} Rex session <code>{plan.rex_session.name}</code>
+              {/if}
             </div>
           {:else}
             <label>Launcher profile
-              <select required bind:value={profile} onchange={() => session = ''}>
+              <select required bind:value={profile}>
                 <option value="" disabled>Choose a destination…</option>
                 {#each plan.profiles as item}<option value={item.name}>{item.name}{item.rex ? ' · Rex' : ''}</option>{/each}
               </select>
             </label>
             {#if !plan.profiles.length}<div class="reason">No launcher profiles configured for this issue.</div>{/if}
             {#if choice?.rex}
-              <label>Rex session ID<input required spellcheck="false" placeholder="session:…" bind:value={session} /></label>
-              <div class="hint">Use the full <code>session:&lt;uuid&gt;</code> on this profile’s server. No caller pane or worker destination is inherited.</div>
+              <div class="hint">Rex opens a new tab in the session named after this project’s folder. Independent issues use <code>trk-independent</code>.</div>
             {/if}
           {/if}
           <div class="review">

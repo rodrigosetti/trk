@@ -18,8 +18,8 @@ pub struct Launcher {
     /// Selected profile key, distinct from the profile's terminal name template.
     pub name: Option<String>,
     pub profile: settings::LauncherProfile,
-    /// An explicit browser destination. CLI callers and workers have their own placement.
-    pub rex_target: Option<trk_core::rex::RexTarget>,
+    /// Approved browser placement. CLI callers and workers have their own routing.
+    pub(crate) project_session: Option<crate::rex::ProjectSession>,
     /// Custom argv runs in the recorded primary checkout or installation, never caller cwd.
     pub cwd: Option<PathBuf>,
     pub send_delay: Option<u64>,
@@ -44,7 +44,7 @@ pub(crate) fn from_schema2(
     Launcher {
         name: Some(name.to_owned()),
         profile: profile.clone(),
-        rex_target: None,
+        project_session: None,
         cwd: None,
         send_delay: profile.send_delay.or(defaults.send_delay),
         send_retries: profile.send_retries.or(defaults.send_retries),
@@ -101,18 +101,8 @@ pub(crate) fn explicit(env: &Env, destination: &trk_app::launch::Destination) ->
             "select a profile from this issue's launcher.use",
         ));
     }
-    let mut launcher = named(profiles, name, launch_cwd(env))?;
+    let launcher = named(profiles, name, launch_cwd(env))?;
     launcher.check_start(name)?;
-    if launcher.is_rex() {
-        launcher.rex_target = Some(crate::rex::explicit_destination(
-            launcher.profile.server.as_deref().unwrap_or_default(),
-            destination.session_id.as_deref(),
-        )?);
-    } else if destination.session_id.is_some() {
-        return Err(trk_core::error::bad_args(
-            "session_id is only valid for a Rex launcher",
-        ));
-    }
     Ok(launcher)
 }
 

@@ -125,7 +125,7 @@ export interface Catalog {
 export interface Preview { state: string; ready: boolean; title: string }
 export type Receipt = { id: string } | { seq: number } | { name: string };
 
-export interface Destination { profile: string; session_id?: string }
+export interface Destination { profile: string }
 interface Workspace { kind: string; cwd: string; worktree: string | null; configuration?: string }
 export interface RunPreview {
   issue: string; repository: Repository | null; workspace: Workspace; base: string | null;
@@ -135,6 +135,7 @@ export interface RunPreview {
   warnings: string[];
   profiles: { name: string; rex: boolean }[];
   destination?: Destination;
+  rex_session?: { name: string; decision: 'create' | 'reuse' };
   approval?: string;
 }
 interface RunStatus {

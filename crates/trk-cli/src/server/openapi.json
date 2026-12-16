@@ -129,7 +129,8 @@
         "responses": {"200": {"description": "Compact launch plan and trusted configuration sources", "content": {"application/json": {"schema": {
           "allOf": [{"$ref": "#/components/schemas/RunPlan"}], "required": ["profiles", "manifests"], "properties": {
             "profiles": {"type": "array", "items": {"type": "object", "required": ["name", "rex"], "properties": {"name": {"type": "string"}, "rex": {"type": "boolean"}}}},
-            "manifests": {"type": "array", "items": {"type": "object"}}, "destination": {"$ref": "#/components/schemas/Destination"}, "approval": {"type": "string"}
+            "manifests": {"type": "array", "items": {"type": "object"}}, "destination": {"$ref": "#/components/schemas/Destination"}, "approval": {"type": "string"},
+            "rex_session": {"type": "object", "required": ["name", "decision"], "properties": {"name": {"type": "string"}, "decision": {"enum": ["create", "reuse"]}}}
           }
         }}}}, "default": {"$ref": "#/components/responses/Error"}}
       }
@@ -505,8 +506,7 @@
       }},
       "WorkerKey": {"type": "object", "additionalProperties": false, "required": ["worker"], "properties": {"worker": {"type": "string"}}},
       "Destination": {"type": "object", "additionalProperties": false, "required": ["profile"], "properties": {
-        "profile": {"type": "string", "description": "Profile in the issue's effective launcher.use"},
-        "session_id": {"type": "string", "description": "Full session:UUID required for Rex, forbidden otherwise"}
+        "profile": {"type": "string", "description": "Profile in the issue's effective launcher.use; Rex session placement is resolved by the server"}
       }},
       "RunPlan": {"type": "object", "required": ["issue", "workspace", "routing", "status", "run_id", "briefing_delivery"], "properties": {
         "issue": {"type": "string"}, "run_id": {"type": ["string", "null"]}, "status": {"enum": ["preview", "started"]},

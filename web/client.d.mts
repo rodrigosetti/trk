@@ -44,7 +44,7 @@ export type TrackingReadResult = Variant<{ "Err": TrackingFailure; "Ok": (Runtim
 export type TrackingWriteResult = Variant<{ "Err": TrackingFailure; "Ok": (RuntimeProjection | RuntimeExecutor | Issue | Repository | TrackingEpic | { "seq": number } | { "issue_id": string; "actor": string; "lease_until": OptionalText } | { "blocker": string; "blocked": string; "added"?: boolean } | { "id": string; "links": Array<Record<string, unknown>>; "changed"?: boolean } | { "issue": string; "actor"?: string; "terminal"?: OptionalText; "claim"?: number; "resumed_from"?: (number | null); "message"?: string; "chat_reply"?: boolean; "delivered": boolean } | { "outcome": string; "terminal": OptionalText }) & Record<string, unknown> }>;
 export type AutomationState = { "enabled": boolean; "status": string; "set_at": (string | null); "set_by": (string | null); "last_failure": ({ "at"?: string; "message"?: string; "next_retry_at"?: (string | null); "consecutive_failures"?: number } | null) };
 export type WorkerKey = { "worker": string };
-export type Destination = { "profile": string; "session_id"?: string };
+export type Destination = { "profile": string };
 export type RunPlan = { "issue": string; "run_id": (string | null); "status": "preview" | "started"; "workspace": { "kind": unknown; "cwd": unknown }; "routing": { "workflow": unknown; "landing": unknown }; "briefing_delivery": "not_started" | "launcher_delivered" | "harness_invocation" | "not_delivered" };
 export type Run = { "id": string; "issue_id": string; "phase": string; "authority_generation": number; "claim_authority": string; "terminal_presence"?: (boolean | null); "harness_ready"?: (boolean | null); "launcher"?: (string | null); "terminal"?: (string | null); "rex"?: ({ "registered"?: boolean; "block_id"?: (string | null) } | null); "waiting"?: (Record<string, unknown> | null); "delivery": Record<string, unknown>; "result"?: Record<string, unknown> };
 export type RunTarget = { "issue": string; "run_id": string; "generation": number };
@@ -101,7 +101,7 @@ interface SharedClient {
   /** Paired human only. Confirm one reviewed target. Bind a paused Rex worker separately. */
   automationAction(request: AutomationActionRequest): Promise<{ "outcome": "enabled" | "paused" | "stopped" | "remote" | "timeout" | "bound" }>;
   /** Paired human only. Omit destination for choices. Submit the chosen destination for a bound preview; no claim or launch. */
-  previewRun(request: PreviewRunRequest): Promise<RunPlan & { "profiles": Array<{ "name": string; "rex": boolean }>; "manifests": Array<Record<string, unknown>>; "destination"?: Destination; "approval"?: string }>;
+  previewRun(request: PreviewRunRequest): Promise<RunPlan & { "profiles": Array<{ "name": string; "rex": boolean }>; "manifests": Array<Record<string, unknown>>; "destination"?: Destination; "approval"?: string; "rex_session"?: { "name": string; "decision": "create" | "reuse" } }>;
   /** Human only except managed wait on the assigned issue. No chat reporting or replacement launches. */
   sessionAction(request: SessionActionRequest): Promise<(RunPlan | { "id": string } | { "run_id": string; "delivered": true; "outcome"?: "resumed" })>;
   identity(request: IdentityRequest): Promise<Principal>;

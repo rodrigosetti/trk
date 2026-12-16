@@ -155,8 +155,12 @@ currently contains that pane. Moving the pane changes where subsequent manual
 runs open. No project session is created or remembered, and historical
 project-session bindings are ignored. Missing, invalid or unavailable caller
 identity refuses these launches instead of choosing another session.
-Browser launches instead require an explicit full Rex session ID on the chosen
-profile's server. Review it with **Check destination** before starting work.
+For browser launches, select a profile and choose **Check destination**. Rex
+uses the issue's primary checkout folder name (or `trk-independent` for
+independent issues). The preview shows whether launch will create or reuse
+that exact session name on the selected profile's server. Each launch opens
+its own issue tab. Duplicate Rex labels, same-named project folders and a
+project folder named `trk-independent` are refused rather than guessed.
 
 Workers own separate durable destinations. The first human `trk worker start NAME`
 with a selected Rex profile captures the invoking live pane's full session ID,

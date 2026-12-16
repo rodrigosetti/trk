@@ -37,17 +37,7 @@ const code = text => {
   return match[1];
 };
 const navigationOnly = process.argv.includes('--navigation');
-
-async function chooseRepository(page, ...values) {
-  await page.locator('#work-repo').click();
-  const panel = page.getByRole('group', { name: 'Repository options' });
-  for (const value of values) {
-    if (value) await panel.locator(`input[value="${value}"]`).click();
-    else await panel.getByRole('button', { name: /^All repositories/ }).click();
-  }
-  await panel.getByRole('button', { name: 'Done' }).click();
-}
-
+const rexOnly = process.argv.includes('--rex-launch');
 let server, browser, proxy;
 let loseNextOperation = false;
 const browserArgs = [];
@@ -143,6 +133,22 @@ boarding = "Check boarding time."
   const blocked = scoped('Publish crossing', 'harbor', '--epic', 'routing', '--blocked-by', first);
   close(scoped('Historic crossing', 'harbor', '--epic', 'retired').id);
   const inland = scoped('Check inland roads', 'inland', '-p', 'P3');
+  if (rexOnly) {
+    env.TRK_TEST_REX = root;
+    const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
+    const fixture = readFileSync('../crates/trk-cli/tests/cli/rex_server.py', 'utf8')
+      .replace(/^#![^\n]*/, `#!${python}`);
+    writeFileSync(env.PATH + '/rex', fixture, { mode: 0o700 });
+    writeFileSync(env.PATH + '/omp', '#!/bin/sh\nexec /bin/sleep 60\n', { mode: 0o700 });
+    symlinkSync('/usr/bin/env', env.PATH + '/env');
+    const manifest = tracker + '/config.toml';
+    writeFileSync(manifest, readFileSync(manifest, 'utf8')
+      .replace(/(\[launcher\]\nuse = \[)/, '$1"rex", ') + `
+[launcher.profiles.rex]
+driver = "rex"
+server = "unix:///fixture/rex.sock"
+`);
+  }
   const before = cli('dashboard');
   const db = readFileSync(tracker + '/trk.db');
   if (navigationOnly) writeFileSync(tracker + '/config.toml', readFileSync(tracker + '/config.toml', 'utf8') + `
@@ -233,6 +239,13 @@ limit = 1
     await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
   }
   const bearer = await pair(secret);
+  if (rexOnly) {
+    const next = scoped('Another inland run', 'inland');
+    await exerciseRexLaunch(page, url, inland.id, next.id);
+    assert.deepEqual(errors, []);
+    console.log(`PASS ${engine.name()} ${browser.version()}: browser previews and launches into a new Rex project session, then reuses it with a distinct issue tab`);
+    break smoke;
+  }
   if (navigationOnly) {
     await exerciseNavigation({ page, context, target, cli, create, scoped, close, email, url, bearer, repository: blocked.repository });
     assert.deepEqual(errors, []);
@@ -461,6 +474,15 @@ limit = 1
     await stopped;
     // A confirmed tailnet worker start brings up the independent local owner.
     cli('server', 'stop');
+  }
+  if (rexOnly) {
+    let pids = [];
+    try { pids = JSON.parse(readFileSync(root + '/state')).pids ?? []; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    for (const pid of pids) {
+      try { process.kill(-pid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
   }
   rmSync(root, { recursive: true, force: true });
 }
@@ -709,6 +731,40 @@ async function exerciseWrites(page, repository) {
   await aside.locator('details.activity summary').getByText(human, { exact: true }).first().waitFor();
   const events = cli('log', ticket.id);
   assert.deepEqual(events.filter(e => e.actor !== human).map(e => [e.op, e.actor]), [['set', env.TRK_ACTOR]]);
+}
+
+async function exerciseRexLaunch(page, url, first, second) {
+  const state = () => JSON.parse(readFileSync(root + '/state'));
+  const dialog = page.getByRole('dialog');
+  const panel = page.locator('aside .sessions');
+  const blocks = [];
+  for (const [id, decision, previousTabs] of [[first, 'Create', 0], [second, 'Reuse', 1]]) {
+    await page.goto(`${url}#issue=${id}`);
+    await panel.getByRole('button', { name: 'Preview launch', exact: true }).click();
+    await dialog.getByLabel('Launcher profile').selectOption('rex');
+    assert.equal(await dialog.getByLabel(/Rex session ID/).count(), 0);
+    await dialog.getByRole('button', { name: 'Check destination', exact: true }).click();
+    await dialog.getByText(`${decision} Rex session inland`, { exact: false }).waitFor();
+    assert.equal(state().windows.length, previousTabs);
+    assert.equal(state().sessions.length, previousTabs);
+    assert.equal(cli('show', id).state, 'open');
+    await dialog.getByLabel('I trust these settings and this destination.').check();
+    const [response] = await Promise.all([
+      page.waitForResponse('**/api/v1/session-actions'),
+      dialog.getByRole('button', { name: 'Launch session', exact: true }).click(),
+    ]);
+    assert(response.ok(), `launch HTTP ${response.status()}: ${await response.text()}`);
+    const { run_id, terminal } = await response.json();
+    await panel.getByRole('link', { name: run_id, exact: true }).waitFor();
+    blocks.push(terminal);
+  }
+  const launched = state();
+  assert.equal(launched.sessions.length, 1);
+  assert.equal(launched.sessions[0].payload.label, 'inland');
+  assert.deepEqual(launched.windows.map(w => w.payload.session_id),
+    [launched.sessions[0].id, launched.sessions[0].id]);
+  assert.deepEqual(launched.windows.map(w => w.block_id), blocks);
+  assert.notEqual(...blocks);
 }
 
 async function exerciseSession(page, id) {

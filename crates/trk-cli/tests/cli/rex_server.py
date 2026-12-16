@@ -156,6 +156,28 @@ elif 'call' in args:
             clients = [{'client_id': name, 'info': {'kind': 'app', 'label': name}}
                        for name in ['desktop', 'phone']]
         emit({'clients': clients})
+    elif method == 'session.list':
+        assert payload == {}
+        state = json.loads((root / 'state').read_text())
+        sessions = [{'session_id': entry['session_id'], 'label': entry['label']}
+                    for entry in state.get('session_targets', [])]
+        sessions.extend({'session_id': entry['id'], 'label': entry['payload']['label']}
+                        for entry in state['sessions'])
+        emit({'sessions': sessions or None})
+    elif method == 'session.create':
+        assert set(payload) == {'label', 'idempotency_key'}, payload
+        def create_session(state):
+            for session in state['sessions']:
+                if session['payload']['idempotency_key'] == payload['idempotency_key']:
+                    return session['id']
+            session_id = ident('session')
+            state['sessions'].append({'id': session_id, 'payload': payload})
+            return session_id
+        session_id = mutate(create_session)
+        if mode == 'lost-session-reply':
+            sys.stderr.write('successful empty session creation reply dropped\n')
+            sys.exit(1)
+        emit({'session_id': session_id, 'initial_windows': None})
     elif method == 'block.event':
         assert set(payload) == {'session_id', 'block_id', 'event'}, payload
         event = payload['event']
