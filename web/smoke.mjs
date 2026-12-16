@@ -381,6 +381,8 @@ limit = 1
     const stopped = once(server, 'exit');
     server.kill('SIGTERM');
     await stopped;
+    // A confirmed tailnet worker start brings up the independent local owner.
+    cli('server', 'stop');
   }
   rmSync(root, { recursive: true, force: true });
 }
@@ -427,9 +429,12 @@ async function exerciseAutomation(page, config) {
   await panel.getByText('disabled · stopped').waitFor();
   const state = cli('dashboard');
   assert(!state.queue.enabled && state.workers[0].enabled);
+  assert.equal(state.workers[0].status, 'running');
+  assert.equal(state.queue.supervisor, null);
   await button('Pause worker').click();
   await apply('Pause worker');
   await panel.getByText('paused · disabled').waitFor();
+  await health.locator('> summary').getByText('preview · disabled · 0/1').waitFor();
   assert(!cli('dashboard').workers[0].enabled);
   await button('Supervisor log').click();
   await health.getByText(/latest 32 KiB/).waitFor();

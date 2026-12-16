@@ -66,7 +66,7 @@ local supervisor or watcher (manual adoption adds no supervision). It executes
 conditions in the background and normally returns after watcher registration,
 but can succeed with only a live supervisor during startup or retry; it needs no
 spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
-local watchers, retaining the shared tracker supervisor while workers are enabled.
+local watchers and queue supervision. The local server keeps scheduling enabled workers.
 It reports remote runners rather than signaling remote PIDs. Start/stop are human-only:
 agents must not call them or impersonate
 humans. Concurrent lifecycle operations serialize until the operation returns,

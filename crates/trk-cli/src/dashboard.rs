@@ -31,7 +31,7 @@ pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::Child> {
 
 impl trk_app::Observations for Env {
     fn workers(&self, c: &trk_core::Ctx<'_>) -> Result<Vec<trk_core::worker::WorkerStatus>> {
-        crate::worker::snapshot(self, c, &c.queue()?)
+        crate::worker::snapshot(self, c)
     }
 
     fn diagnostics(&self, c: &trk_core::Ctx<'_>, id: &str) -> Result<Value> {

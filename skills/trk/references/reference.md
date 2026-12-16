@@ -381,9 +381,9 @@ readiness from supervisor-only `restarting`; `last_failure.next_retry_at`
 identifies a pending retry. Due conditions remain stalled with no ETA until a
 runner is live. Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 
-Stop signals only verified local watchers, never remote PIDs. It retains the
-shared supervisor while workers are enabled; it stops queue supervision
-and cancels pending retries. Managed remote watchers observe disabled intent at a
+Stop signals only verified local watchers and their supervisor, never remote PIDs.
+It cancels pending retries without stopping worker scheduling in the local server.
+Managed remote watchers observe disabled intent at a
 safe boundary. A manual watcher started while disabled remains unmanaged until
 it observes enabled intent, then exits at a disabled boundary (including idle polling).
 One-shot runs are independent of enablement. Unexpected supervised child exits

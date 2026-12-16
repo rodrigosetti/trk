@@ -91,6 +91,34 @@ fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
     }
 }
 
+// Legacy queue supervisors took this lock exclusively and also scheduled
+// workers. New owners coexist with each other, never with the old scheduler.
+pub(crate) fn migration_fence(home: &Path) -> Result<Option<File>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join("queue-supervisor.lock"))?;
+    shared_fence(file)
+}
+
+fn shared_fence(file: File) -> Result<Option<File>> {
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+pub(crate) fn legacy_active(home: &Path) -> Result<bool> {
+    match File::open(home.join("queue-supervisor.lock")) {
+        Ok(file) => Ok(shared_fence(file)?.is_none()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Admissions may overlap; retirement must wait for all dispatch diagnostics.
 /// This is separate from control so human stop never waits for a launcher.
 pub(crate) fn worker_records(env: &Env, shared: bool) -> Result<File> {
@@ -115,9 +143,13 @@ pub(crate) fn worker_records(env: &Env, shared: bool) -> Result<File> {
 
 /// Truncate in place: detached stdout/stderr and log followers retain the inode
 /// across passes and exec. Append mode prevents holes after truncation.
-pub(super) fn bound_log(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn bound_log(dir: &Path) -> std::io::Result<()> {
     let path = dir.join("queue.log");
-    match std::fs::metadata(&path) {
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "expected a regular queue log",
+        )),
         Ok(metadata) if metadata.len() > LOG_CAP => {
             OpenOptions::new().write(true).open(path)?.set_len(0)
         }
@@ -199,7 +231,7 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
         c.set_queue_watch_options(pause, no_gc)?;
         c.set_queue_enabled(true)
     })?;
-    start_runner(env, &mut store, actor, true)
+    start_runner(env, &mut store, actor)
 }
 
 /// Explicit dashboard opt-in: never enable intent or replace a live remote runner.
@@ -209,17 +241,12 @@ pub(crate) fn revive(env: &Env) -> Result<()> {
     let mut store = env.store()?;
     let state = store.read(None, |c| c.queue())?;
     if state.setting.enabled && state.runner.is_none() && state.supervisor.is_none() {
-        start_runner(env, &mut store, actor, true)?;
+        start_runner(env, &mut store, actor)?;
     }
     Ok(())
 }
 
-pub(crate) fn start_runner(
-    env: &Env,
-    store: &mut trk_core::Store,
-    actor: &str,
-    adopt_watcher: bool,
-) -> Result<Out> {
+pub(crate) fn start_runner(env: &Env, store: &mut trk_core::Store, actor: &str) -> Result<Out> {
     let state = store.read(None, |c| c.queue())?;
     if let Some(supervisor) = state.supervisor
         && hostname() == Some(supervisor.host.as_str())
@@ -232,11 +259,10 @@ pub(crate) fn start_runner(
             Some(supervisor.pid),
         );
     }
-    if adopt_watcher
-        && let Some(watch) = store
-            .read(None, |c| c.queue_watchers())?
-            .into_iter()
-            .find(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()))
+    if let Some(watch) = store
+        .read(None, |c| c.queue_watchers())?
+        .into_iter()
+        .find(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()))
     {
         return started(env, Some(watch.pid), &watch.host, true, None);
     }
@@ -279,8 +305,7 @@ pub(crate) fn start_runner(
         let state = store.read(None, |c| c.queue())?;
         if let Some(supervisor) = state.supervisor
             && supervisor.pid == pid
-            && (!adopt_watcher
-                || state.runner.is_some()
+            && (state.runner.is_some()
                 || state
                     .last_failure
                     .as_ref()
@@ -336,11 +361,11 @@ pub(crate) fn stop(env: &Env) -> Result<Out> {
     let _control = control(env)?;
     let mut store = env.store()?;
     store.write(actor, false, |c| c.set_queue_enabled(false))?;
-    stop_disabled(&mut store, actor)
+    stop_disabled(env, &mut store, actor)
 }
 
 /// Caller holds the lifecycle lock and has committed disabled queue intent.
-pub(crate) fn stop_disabled(store: &mut trk_core::Store, actor: &str) -> Result<Out> {
+pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str) -> Result<Out> {
     let watches = store.read(None, |c| c.queue_watchers())?;
     let (local, remote): (Vec<_>, Vec<_>) = watches
         .into_iter()
@@ -348,11 +373,13 @@ pub(crate) fn stop_disabled(store: &mut trk_core::Store, actor: &str) -> Result<
     let supervisor = store
         .read(None, |c| c.queue_supervisor())?
         .filter(|s| !s.host.is_empty() && hostname() == Some(s.host.as_str()));
-    let workers_enabled = store.read(None, |c| {
-        Ok(c.worker_settings()?.iter().any(|worker| worker.enabled))
-    })?;
+    // A pre-cutover supervisor may still be responsible for enabled workers.
+    let preserve_legacy = legacy_active(&env.loc.home.dir)?
+        && store.read(None, |c| {
+            Ok(c.worker_settings()?.iter().any(|worker| worker.enabled))
+        })?;
     if let Some(supervisor) = &supervisor
-        && !workers_enabled
+        && !preserve_legacy
     {
         signal(supervisor.pid, &supervisor.started_at)?;
     }
@@ -369,7 +396,7 @@ pub(crate) fn stop_disabled(store: &mut trk_core::Store, actor: &str) -> Result<
                     .as_ref()
                     .is_some_and(|old| old.pid == s.pid && old.started_at == s.started_at)
             });
-        if (!supervisor_alive || workers_enabled)
+        if (!supervisor_alive || preserve_legacy)
             && !remaining.iter().any(|watch| {
                 local.iter().any(|old| {
                     old.pid == watch.pid

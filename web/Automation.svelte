@@ -158,14 +158,16 @@
           <p><b>{worker.owners.length}/{worker.slots ?? '–'} slots</b> · {worker.available} available</p>
           {#each worker.owners as owner}
             <div><a href={issueLink(route, owner.issue, owner.run_id)}>#{owner.issue} · {owner.state}</a> · {owner.phase}<small>{owner.actor}</small></div>
-            {#if owner.phase !== 'started'}<p class="warning">Check the recorded launch before releasing this slot.</p>{/if}
+            {#if owner.phase === 'reserved'}<p class="warning">Preparing launch. The slot is retained until the local owner is confirmed gone.</p>
+            {:else if owner.phase === 'launching'}<p class="warning">Launch unconfirmed. Inspect the launcher and session before releasing the slot. Do not retry blindly.</p>{/if}
           {/each}
           <p>Selection preview: <b>{worker.selection.decision}</b>
             {#each worker.selection.issues as issue} <a href={issueLink(route, issue)}>#{issue}</a>{/each}
           </p>
           {#if worker.selection.error}<p class="warning">Fix the query or saved view: {worker.selection.error.message}</p>{/if}
           {#if !worker.slots}<p class="warning">Restore the checkout or worker definition, or pause admissions.</p>{/if}
-          {#if worker.status === 'down'}<p class="warning">No live supervisor. Start this worker to restore admissions.</p>{/if}
+          {#if worker.status === 'down'}<p class="warning">No live local coordinator. Start the local server to restore enabled workers.</p>
+          {:else if worker.status === 'conflict'}<p class="warning">Legacy supervisor owns admissions. Stop workers and queue with the old binary before starting them here. Do not remove locks.</p>{/if}
           {#if worker.last_dispatch}<small>Last dispatch: {worker.last_dispatch}</small>{/if}
           {@render failure(worker.last_failure, worker.status === 'backoff')}
           {#if worker.destination}<p>Rex · {worker.destination.profile ?? 'unverified profile'}<br><code>{worker.destination.session_id}</code></p>

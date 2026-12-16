@@ -1,4 +1,4 @@
-//! One installation supervisor; dispatch never shares the serialized gate lock.
+//! Detached waiting runner only. Worker scheduling belongs to the local server.
 
 use std::fs::{File, OpenOptions};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -34,19 +34,12 @@ impl Backoff {
     }
 }
 
-struct Admission {
-    name: String,
-    child: Child,
-    started_at: jiff::Timestamp,
-}
-
 /// Drop also handles errors in the supervisor: never abandon a live child.
 struct Supervisor<'a> {
     env: &'a Env,
     store: trk_core::Store,
     identity: QueueSupervisor,
     child: Option<Child>,
-    admission: Option<Admission>,
     _lock: File,
 }
 
@@ -139,35 +132,17 @@ fn worker(env: &Env, pause: &str, no_gc: bool) -> Result<Command> {
     Ok(command)
 }
 
-fn admission(env: &Env, name: &str) -> Result<Child> {
-    // A short-lived child reloads current worker/launcher configuration. It has
-    // no condition lock, so slow verification cannot delay dispatch.
-    Ok(Command::new(std::env::current_exe()?)
-        .current_dir(&env.loc.home.dir)
-        .args([
-            "--as",
-            env.actor()?,
-            "--format",
-            "pretty",
-            "worker",
-            "admit",
-            name,
-        ])
-        .env("TRK_HOME", &env.loc.home.dir)
-        .env_remove("TRK_RUN_ID")
-        .env_remove("TRK_AUTHORITY_GENERATION")
-        .stdin(Stdio::null())
-        .spawn()?)
-}
-
 pub(crate) fn run(env: &Env) -> Result<Out> {
     super::lifecycle::human(env)?;
     let interrupt = super::Interrupt::new()?;
+    let _fence = super::lifecycle::migration_fence(&env.loc.home.dir)?.ok_or_else(|| {
+        trk_core::Error::new(trk_core::Code::Busy, crate::server::workers::CONFLICT)
+    })?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(env.loc.home.dir.join("queue-supervisor.lock"))?;
+        .open(env.loc.home.dir.join("queue-runner.lock"))?;
     lock.try_lock().map_err(std::io::Error::from)?;
     let now = jiff::Timestamp::now().to_string();
     let mut supervisor = Supervisor {
@@ -180,7 +155,6 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
             heartbeat_at: now,
         },
         child: None,
-        admission: None,
         _lock: lock,
     };
     supervisor.heartbeat()?;
@@ -195,17 +169,9 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
     let heartbeat_interval = Duration::from_secs(CHECK_WATCH_HEARTBEAT_SECS);
     let mut heartbeat_at = Instant::now() + heartbeat_interval;
     let mut poll_at = Instant::now();
-    let mut last_worker = String::new();
-    let mut stopping = false;
     loop {
-        stopping |= interrupt.check().is_err();
-        if stopping {
-            supervisor.stop_child();
-            // Stop promptly even when idle polling is deferred. Already admitted
-            // sessions finish their launch instead of being cancelled.
-            if supervisor.admission.is_none() {
-                break;
-            }
+        if interrupt.check().is_err() {
+            break;
         }
         if Instant::now() < poll_at {
             std::thread::sleep(SHUTDOWN_POLL);
@@ -221,51 +187,19 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
         }
         super::lifecycle::bound_log(&env.loc.home.dir)?;
 
-        if let Some(current) = supervisor.admission.as_mut()
-            && let Some(exit) = current.child.try_wait()?
-        {
-            let current = supervisor.admission.take().unwrap();
-            let setting = supervisor
-                .store
-                .read(None, |c| c.worker_setting(&current.name))?;
-            // The child records launch errors with their useful diagnostic.
-            // Crashes/spawn failures are recorded here instead.
-            let recorded = setting.last_failure.as_ref().is_some_and(|failure| {
-                failure
-                    .at
-                    .parse::<jiff::Timestamp>()
-                    .is_ok_and(|at| at >= current.started_at)
-            });
-            if !exit.success() && !recorded {
-                crate::worker::record_failure(
-                    env,
-                    &current.name,
-                    format!("worker admission exited unexpectedly: {exit}"),
-                    exit.code(),
-                    exit.signal(),
-                )?;
-            }
-        }
-        let (enabled, workers) = supervisor.store.read(None, |c| {
-            Ok((c.queue_setting()?.enabled, c.worker_settings()?))
-        })?;
-        if stopping {
-            continue;
-        }
-        if !enabled
-            && !workers.iter().any(|worker| worker.enabled)
-            && supervisor.child.is_none()
-            && supervisor.admission.is_none()
-        {
+        let enabled = supervisor
+            .store
+            .read(None, |c| Ok(c.queue_setting()?.enabled))?;
+        if !enabled && supervisor.child.is_none() {
             // Serialize idle exit with start: it must either adopt a supervisor
             // that will observe its intent, or create one after identity clears.
             let Some(_control) = super::lifecycle::try_control(env)? else {
                 // A stop holds this lock while waiting for us; never wait on it.
                 continue;
             };
-            let desired = supervisor.store.read(None, |c| {
-                Ok(c.queue_setting()?.enabled || c.worker_settings()?.iter().any(|w| w.enabled))
-            })?;
+            let desired = supervisor
+                .store
+                .read(None, |c| Ok(c.queue_setting()?.enabled))?;
             if !desired {
                 drop(supervisor);
                 return Ok(Out::Silent(json!({"supervisor_stopped": true})));
@@ -351,36 +285,6 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
             supervisor
                 .store
                 .write(env.actor()?, false, |c| c.record_queue_failure(&failure))?;
-        }
-        if supervisor.admission.is_none() {
-            let eligible = || {
-                workers
-                    .iter()
-                    .filter(|worker| worker.enabled && !crate::worker::retry_pending(worker))
-            };
-            if let Some(next) = eligible()
-                .find(|worker| worker.name > last_worker)
-                .or_else(|| eligible().next())
-            {
-                last_worker.clone_from(&next.name);
-                let admission_started = jiff::Timestamp::now();
-                match admission(env, &next.name) {
-                    Ok(child) => {
-                        supervisor.admission = Some(Admission {
-                            name: next.name.clone(),
-                            child,
-                            started_at: admission_started,
-                        })
-                    }
-                    Err(error) => crate::worker::record_failure(
-                        env,
-                        &next.name,
-                        format!("could not start worker admission: {error}"),
-                        None,
-                        None,
-                    )?,
-                }
-            }
         }
     }
     Ok(Out::Silent(json!({"supervisor_stopped": true})))

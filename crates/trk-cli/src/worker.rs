@@ -8,6 +8,7 @@ use trk_core::worker::{WorkerAttempt, WorkerSelection, WorkerStatus};
 use crate::env::Env;
 use crate::render::Out;
 use crate::run::{self, RunArgs};
+use crate::server::workers::{self, Health};
 
 pub(crate) mod console;
 mod scope;
@@ -417,6 +418,7 @@ fn start(
     }
     drop(validation);
     let launcher = crate::launcher::selected(&current.schema2, scope.cwd(env))?;
+    let supervisor_pid = workers::ensure(env)?;
     let mut store = env.store()?;
     scope.register(&mut store, actor)?;
     let names: Vec<_> = names.iter().map(|name| scope.key(name)).collect();
@@ -443,11 +445,6 @@ fn start(
             .map(|name| c.set_worker_enabled(name, true))
             .collect::<Result<Vec<_>>>()
     })?;
-    let started = crate::check::lifecycle::start_runner(env, &mut store, actor, false)?;
-    let supervisor_pid = match started {
-        Out::Text(_, data) | Out::Data(data) => data["supervisor_pid"].clone(),
-        _ => unreachable!("start returns supervisor identity"),
-    };
     Ok(Out::Text(
         format!("workers enabled: {}", names.join(", ")),
         json!({"workers": workers, "supervisor_pid": supervisor_pid}),
@@ -571,7 +568,7 @@ fn selection(
 fn states(
     configured: bool,
     setting: &trk_core::worker::WorkerSetting,
-    queue: &trk_core::dashboard::QueueState,
+    coordinator: &Health,
 ) -> (&'static str, &'static str) {
     if !configured {
         return ("unconfigured", "unconfigured");
@@ -586,30 +583,20 @@ fn states(
             "disabled",
         );
     }
-    let status = if queue.supervisor.is_none() {
-        "down"
-    } else if retry_pending(setting) {
-        "backoff"
-    } else {
-        "running"
+    let status = match coordinator {
+        Health::Conflict => "conflict",
+        Health::Down => "down",
+        Health::Running(_) if retry_pending(setting) => "backoff",
+        Health::Running(_) => "running",
     };
     ("enabled", status)
 }
 
-pub(crate) fn snapshot(
-    env: &Env,
-    c: &trk_core::Ctx<'_>,
-    queue: &trk_core::dashboard::QueueState,
-) -> Result<Vec<WorkerStatus>> {
-    fleet(env, c, queue, &Scope::default())
+pub(crate) fn snapshot(env: &Env, c: &trk_core::Ctx<'_>) -> Result<Vec<WorkerStatus>> {
+    fleet(env, c, &Scope::default())
 }
 
-fn fleet(
-    env: &Env,
-    c: &trk_core::Ctx<'_>,
-    queue: &trk_core::dashboard::QueueState,
-    scope: &Scope,
-) -> Result<Vec<WorkerStatus>> {
+fn fleet(env: &Env, c: &trk_core::Ctx<'_>, scope: &Scope) -> Result<Vec<WorkerStatus>> {
     let selected = scope
         .checkout
         .as_ref()
@@ -628,6 +615,7 @@ fn fleet(
         }
     }
     let remaining = c.worker_capacity_remaining()?.unwrap_or(usize::MAX);
+    let coordinator = workers::health(&env.loc.home.dir)?;
     // Resolve only scopes with retained ownership/intent, once each. An
     // unavailable checkout must not break the rest of the fleet.
     let mut owners = std::collections::BTreeMap::new();
@@ -657,7 +645,7 @@ fn fleet(
             Ok((owner, selected)) => selection(selected, c, owner, local, available),
             Err(error) => WorkerSelection { decision: "unavailable".into(), issues: vec![], error: Some(error.to_json()) },
         };
-        let (intent, status) = states(worker.is_some(), &setting, queue);
+        let (intent, status) = states(worker.is_some(), &setting, &coordinator);
         let next_action = if attempts.iter().any(|attempt| attempt["phase"] != "started") {
             "Inspect retained attempt diagnostics and the launcher before releasing or retrying an uncertain launch.".into()
         } else if let Some(action) = attempts.iter()
@@ -672,8 +660,10 @@ fn fleet(
             }
         } else if selection.error.is_some() {
             format!("Fix worker {name}'s query or saved view; inspect selection.error.")
+        } else if status == "conflict" {
+            workers::CONFLICT.into()
         } else if status == "down" {
-            format!("Ask a human to `trk worker start {name}`; enabled intent has no live supervisor.")
+            "No live worker coordinator. Inspect `trk server status`; start the local server to restore enabled admissions.".into()
         } else if status == "backoff" {
             "Inspect last_failure and the log; automatic admission retries at last_failure.next_retry_at.".into()
         } else if setting.last_dispatch.as_ref().is_some_and(|dispatch| dispatch["decision"] == "failed") {
@@ -687,14 +677,14 @@ fn fleet(
         } else if !setting.enabled {
             format!("Preview with `trk worker tick {name} --dry-run`; ask a human to `trk worker start {name}` for automatic admissions.")
         } else {
-            "The supervisor will admit selected ready work; selection is a read-only snapshot, not a reservation.".into()
+            "The local server will admit selected ready work; selection is a read-only snapshot, not a reservation.".into()
         };
         Ok(WorkerStatus {
             worker: name, configured: worker.is_some(),
             query: worker.map(|worker| worker.query.clone()), slots, occupied,
             available,
             intent: intent.into(), status: status.into(), selection, attempts,
-            supervisor: queue.supervisor.clone(), log_path: env.loc.home.dir.join("queue.log"),
+            supervisor: coordinator.identity().cloned(), log_path: env.loc.home.dir.join("queue.log"),
             next_action, setting,
         })
     }).collect()
@@ -743,11 +733,11 @@ fn worker_text(worker: &WorkerStatus) -> String {
     }
     if let Some(supervisor) = &worker.supervisor {
         text.push_str(&format!(
-            "\n  supervisor: pid {} on {}",
+            "\n  server coordinator: pid {} on {}",
             supervisor.pid, supervisor.host
         ));
     } else {
-        text.push_str("\n  supervisor: none observed");
+        text.push_str("\n  server coordinator: none observed");
     }
     if let Some(dispatch) = &worker.setting.last_dispatch {
         text.push_str(&format!(
@@ -805,7 +795,7 @@ fn list(env: &Env, scope: &Scope) -> Result<Out> {
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
-        Ok((fleet(env, c, &queue, scope)?, queue))
+        Ok((fleet(env, c, scope)?, queue))
     })?;
     let mut text = if workers.is_empty() {
         "No workers configured or retained; define [workers.NAME] with query and slots.".into()
@@ -824,7 +814,7 @@ fn status(env: &Env, scope: &Scope, name: &str) -> Result<Out> {
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
-        Ok((fleet(env, c, &queue, scope)?, queue))
+        Ok((fleet(env, c, scope)?, queue))
     })?;
     let worker = workers
         .into_iter()
@@ -907,7 +897,9 @@ fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Resul
 
 /// One automatic admission, separately serialized from waiting conditions.
 pub(crate) fn admit(env: &Env, name: &str) -> Result<Out> {
-    crate::check::lifecycle::human(env)?;
+    let actor = crate::check::lifecycle::human(env)?;
+    let _fence = crate::check::lifecycle::migration_fence(&env.loc.home.dir)?
+        .ok_or_else(|| Error::new(Code::Busy, workers::CONFLICT))?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -936,7 +928,7 @@ pub(crate) fn admit(env: &Env, name: &str) -> Result<Out> {
         Ok(_) => env
             .store()?
             .write(env.actor()?, false, |c| c.clear_worker_retry(name))?,
-        Err(error) => record_failure(env, name, error.message(), None, None)?,
+        Err(error) => record_failure(env, actor, name, error.message(), None, None)?,
     }
     result
 }
@@ -952,6 +944,7 @@ pub(crate) fn retry_pending(setting: &trk_core::worker::WorkerSetting) -> bool {
 
 pub(crate) fn record_failure(
     env: &Env,
+    actor: &str,
     name: &str,
     message: impl Into<String>,
     exit: Option<i32>,
@@ -959,7 +952,7 @@ pub(crate) fn record_failure(
 ) -> Result<()> {
     let mut store = env.store()?;
     let message = message.into();
-    store.write(env.actor()?, false, |c| {
+    store.write(actor, false, |c| {
         let setting = c.worker_setting(name)?;
         if !setting.enabled {
             return Ok(());

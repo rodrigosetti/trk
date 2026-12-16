@@ -9,6 +9,7 @@ mod reads;
 mod socket;
 mod tailscale;
 pub(crate) mod tracking;
+pub(crate) mod workers;
 pub(crate) use client::tracking::{complete, read, write};
 pub(crate) use tracking::serve_request;
 
@@ -205,7 +206,11 @@ fn serve(
         None
     };
     let (drain, shutdown_rx) = watch::channel(false);
-    let (reads, service, serve_requests) = reads::router(env, store, shutdown_rx.clone());
+    let coordinator = (mode == Mode::Local)
+        .then(|| workers::Coordinator::new(&env.loc.home.dir, hello.database))
+        .transpose()?;
+    let (reads, service, serve_requests) =
+        reads::router(env, store, shutdown_rx.clone(), coordinator);
     // Retain the owner lock until both the HTTP runtime and any executing
     // store job have finished. A client disconnect cannot cancel a commit.
     let result = std::thread::scope(|scope| {

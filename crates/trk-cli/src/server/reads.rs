@@ -53,6 +53,7 @@ pub(super) fn router(
     env: Env,
     store: Store,
     shutdown: watch::Receiver<bool>,
+    mut coordinator: Option<super::workers::Coordinator>,
 ) -> (Router, Service, impl FnOnce()) {
     // SQLite and launcher probes are blocking. One owner, one data_version
     // cursor and one liveness sweep, independent of the number of streams.
@@ -60,12 +61,14 @@ pub(super) fn router(
     let changes = watch::Sender::new(None);
     let mut reader = Reader {
         env,
+        local: coordinator.is_some(),
         store,
         writer: None,
         changes: changes.clone(),
         cursor: Changes::default(),
         cached: None,
     };
+    let stopping = shutdown.clone();
     let serve_reads = move || {
         let mut next = Instant::now() + POLL;
         loop {
@@ -75,6 +78,12 @@ pub(super) fn router(
                 Err(RecvTimeoutError::Timeout) => (),
             }
             if Instant::now() >= next {
+                if let Some(workers) = &mut coordinator
+                    && !*stopping.borrow()
+                    && let Err(error) = workers.poll(&reader.env, &reader.store)
+                {
+                    eprintln!("trk worker coordinator: {error}");
+                }
                 if reader.changes.receiver_count() > 0 && reader.current().is_err() {
                     // End streams on observation failure. Never leave a client
                     // silently following the last successful snapshot.
@@ -112,6 +121,7 @@ pub(super) fn router(
 
 struct Reader {
     env: Env,
+    local: bool,
     store: Store,
     writer: Option<Store>,
     changes: watch::Sender<Option<String>>,
@@ -135,11 +145,22 @@ impl Reader {
         Ok((self.writer.as_mut().unwrap(), &self.env))
     }
 
+    // A server can predate an inline worker definition or capacity change.
+    // Match the executor and the operator panel without replacing the paired
+    // identity or mutating a request's credentials.
+    fn snapshot_env(&mut self) -> Result<Env> {
+        let env = self.env.reload()?;
+        self.store.opts.worker_capacity =
+            env.schema2.catalog.settings.capacity.slots.map(|n| n.get());
+        Ok(env)
+    }
+
     fn current(&mut self) -> Result<&mut (Dashboard, Option<Bytes>)> {
         if self.cursor.due(&self.store)? {
+            let env = self.snapshot_env()?;
             let dash = self
                 .cursor
-                .refresh(&self.store, || snapshot(&self.store, &self.env, None))?;
+                .refresh(&self.store, || snapshot(&self.store, &env, None))?;
             self.cached = Some((dash, None));
         }
         let current = self
@@ -165,7 +186,8 @@ impl Reader {
             Read::Dashboard(Some(repo)) => {
                 // Only accept recorded repository IDs, never paths or Git arguments.
                 let repository = self.store.read(None, |c| c.repository(&repo))?;
-                let mut dash = snapshot(&self.store, &self.env, Some(&repository.checkout))?;
+                let env = self.snapshot_env()?;
+                let mut dash = snapshot(&self.store, &env, Some(&repository.checkout))?;
                 automation::hide_log_paths(&mut dash);
                 return Ok((encode(&dash)?, Some(dash.etag)));
             }

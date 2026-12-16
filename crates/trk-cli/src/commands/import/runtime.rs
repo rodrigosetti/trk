@@ -68,11 +68,10 @@ pub(super) fn inventory(
             }
             "queue-control.lock"
             | "queue-supervisor.lock"
+            | "queue-runner.lock"
             | "worker-dispatch.lock"
             | "worker-retirement.lock" => {
-                if !path.symlink_metadata()?.is_file()
-                    || File::open(&path)?.try_lock_shared().is_err()
-                {
+                if !path.symlink_metadata()?.is_file() || File::open(&path)?.try_lock().is_err() {
                     blockers.push(format!(
                         "runtime lock held or unavailable: {}",
                         path.display()

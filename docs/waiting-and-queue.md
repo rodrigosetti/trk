@@ -679,8 +679,8 @@ it cannot redirect an already running foreground watcher into the queue log or
 add supervision to it.
 
 `trk queue stop` disables waiting-queue intent and stops verified local watchers,
-cancelling queue retries. The installation supervisor stays alive if workers are enabled;
-their admissions continue, but disabled waiting checks never run implicitly.
+cancelling queue retries. Enabled workers continue under the local server,
+but disabled waiting checks never run implicitly.
 It reports remote runners rather than signaling remote PIDs; a remote watcher that
 has observed enablement exits when it next observes disabled intent at a safe boundary.
 Stop does not bypass the queue lock or stale-lock recovery. Start never authorizes
@@ -693,7 +693,7 @@ exits at a disabled boundary; idle polling can observe this without another pass
 The detached supervisor restarts unexpected child exits after 10 seconds, doubling
 the delay for consecutive failures up to five minutes. Five minutes of stable
 running resets the failure streak. Disabling queue intent stops queue restarts;
-the supervisor exits only when no workers remain enabled. An active condition can
+the queue supervisor exits independently of workers. An active condition can
 finish at the watcher's safe boundary.
 Stop interrupts local work instead. Neither stop nor disable counts as a failure.
 An enabled queue without a live runner or supervisor is **down**. By default,
