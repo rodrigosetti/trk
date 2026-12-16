@@ -2,12 +2,12 @@ import type { Catalog, Detail, Preview, Receipt, Snapshot } from './model';
 
 // Credentials exist only in this page. Never follow an API redirect or send cookies.
 const local = { credentials: 'omit', redirect: 'error', mode: 'same-origin' } as const;
+// WebKit sends Origin: null on POST if it inherits the page's no-referrer policy.
+const localPost = { ...local, method: 'POST', referrerPolicy: 'same-origin' } as const;
 
 export async function pair(code: string): Promise<string> {
   const response = await fetch('/api/v1/session', {
-    ...local, method: 'POST', headers: { 'Content-Type': 'application/json' },
-    // WebKit sends Origin: null on this POST if it inherits the page's no-referrer policy.
-    referrerPolicy: 'same-origin',
+    ...localPost, headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code: code.trim() }),
   });
   if (!response.ok) throw new Error('Pairing failed');
@@ -39,7 +39,7 @@ async function post<T>(path: string, token: string, body: string, key?: string):
   const headers = new Headers({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
   if (key) headers.set('Idempotency-Key', key);
   const response = await fetch('/api/v1/' + path, {
-    ...local, method: 'POST', headers, body, signal: AbortSignal.timeout(15000),
+    ...localPost, headers, body, signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) {
     // Request-size and JSON rejections can precede the API error envelope.

@@ -66,7 +66,7 @@ try {
   mkdirSync(env.PATH);
   symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), env.PATH + '/git');
   // Install discovers the operator only from this throwaway HOME. CLI writes
-  // still use the separate fixture agent, including edits racing Chrome.
+  // still use the separate fixture agent, including edits racing the browser.
   writeFileSync(root + '/.gitconfig', `[user]\nemail = ${email}\n`);
   assert(cli('install').db_created);
   cli('epic', 'create', 'routing');
@@ -79,11 +79,24 @@ try {
   const unsafe = '<img src=x onerror=alert(1)> & "untrusted"';
   cli('note', first, unsafe);
   cli('link', first, 'https://example.org/map', '-l', 'Map');
-  symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), env.PATH + '/git');
   for (const repo of ['harbor', 'inland']) {
     execFileSync('git', ['init', '-q', '-b', 'main', repo], options);
     execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-qm', 'Initial'], options);
   }
+  mkdirSync(root + '/harbor/.trk');
+  writeFileSync(root + '/harbor/.trk/config.toml', `schema = 2
+[imports]
+std = "builtin:standard@1"
+[types.harbor_bug]
+extends = "std.types.bug"
+fields = ["sailing", "observed_delay"]
+[routes.bug]
+type = "types.harbor_bug"
+agent = "std.agents.implementer"
+workflow = "std.workflows.repository_change"
+[tags]
+timetable = "Verify the published timetable."
+`);
   const scoped = (title, repo, ...args) => cli('create', title, '--repo', repo, ...args,
     '--field', 'scope=Publish times', '--field', 'acceptance_criteria=Verified route');
   const blocked = scoped('Publish crossing', 'harbor', '--epic', 'routing', '--blocked-by', first);
@@ -240,7 +253,7 @@ try {
   assert.deepEqual(after.workers, before.workers);
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
-  console.log(`PASS ${engine.name()} ${browser.version()} ${tailnet ? 'isolated HTTPS' : 'local'}: install, PTY fallback, pairing, CLI sync, reconnect, keyboard, filters, deep link, escaping, narrow layout, unchanged storage and automation`);
+  console.log(`PASS ${engine.name()} ${browser.version()}: packaged install, PTY fallback, pairing, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, read-only inspection, creation, lost-response replay, stale edit, checkout catalog, triage, human history, unchanged automation`);
 } finally {
   await browser?.close();
   proxy?.close();
@@ -281,7 +294,7 @@ async function exerciseWrites(page, repository) {
 
   // A board filter must not opt the user into a checkout, even on mobile.
   await page.getByLabel('Repository').selectOption(repository.id);
-  await page.locator('.ready .row').waitFor({ state: 'hidden' });
+  await page.locator('.ready .row').first().waitFor({ state: 'hidden' });
   await click('New issue');
   const independent = 'Compare ferry timetables';
   await field('Title').fill(independent);
