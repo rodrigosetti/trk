@@ -37,11 +37,9 @@ use crate::render::Out;
 use crate::run;
 use ui::{AutomationFocus, Confirm, Input, Mode, ResumePrompt, Status, Ui};
 
-/// Events shown in the activity pane.
-const ACTIVITY: usize = 30;
-/// How often to look for changes, and to re-read regardless (clocks, session liveness).
-const POLL: Duration = Duration::from_millis(250);
-const REFRESH: Duration = Duration::from_secs(2);
+#[cfg(test)]
+use trk_app::ACTIVITY;
+use trk_app::{POLL, REFRESH, snapshot};
 const STATUS_TTL: Duration = Duration::from_secs(8);
 
 /// Hand a link to the desktop's opener. Links are http(s) only (core checks).
@@ -60,49 +58,29 @@ fn open_url(url: &str) -> std::io::Result<()> {
         .map(drop)
 }
 
-pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
-    snapshot_for(store, env, None)
-}
+impl trk_app::Observations for Env {
+    fn workers(&self, c: &trk_core::Ctx<'_>) -> Result<Vec<trk_core::worker::WorkerStatus>> {
+        crate::worker::snapshot(self, c, &c.queue()?)
+    }
 
-fn snapshot_for(store: &Store, env: &Env, checkout: Option<&Checkout>) -> Result<Dashboard> {
-    store.read(None, |c| {
-        let workers = crate::worker::snapshot(env, c, &c.queue()?)?;
-        let worker_runs: std::collections::HashMap<_, _> = workers
-            .iter()
-            .flat_map(|worker| &worker.attempts)
-            .filter_map(|attempt| Some((attempt["run_id"].as_str()?, &attempt["diagnostics"])))
-            .collect();
-        let mut dashboard = c.dashboard_with_sessions(ACTIVITY, checkout, &|session| {
-            if let Some(run_id) = &session.run_id {
-                let status = match worker_runs.get(run_id.as_str()) {
-                    Some(status) => (*status).clone(),
-                    None => serde_json::to_value(crate::run_status::inspect(
-                        env,
-                        c,
-                        c.run_record(run_id)?,
-                    )?)?,
-                };
-                session.alive = status["terminal_presence"].as_bool();
-                session.diagnostics = Some(status);
-            } else if session.actor.starts_with("agent:")
-                && let Some(terminal) = session
-                    .terminal
-                    .as_deref()
-                    .filter(|terminal| !terminal.trim().is_empty())
-                && let Some(launcher) =
-                    crate::launcher::for_claim(env, session.launcher.as_deref())?
-            {
-                session.alive =
-                    run::session_alive(&launcher, session.host.as_deref(), Some(terminal));
-            }
-            Ok(())
-        })?;
-        if !workers.is_empty() {
-            dashboard.workers = workers;
-            dashboard.etag = dashboard.content_etag()?;
-        }
-        Ok(dashboard)
-    })
+    fn diagnostics(&self, c: &trk_core::Ctx<'_>, id: &str) -> Result<Value> {
+        Ok(serde_json::to_value(crate::run_status::inspect(
+            self,
+            c,
+            c.run_record(id)?,
+        )?)?)
+    }
+
+    fn alive(
+        &self,
+        session: &trk_core::dashboard::Session,
+        terminal: &str,
+    ) -> Result<Option<bool>> {
+        let launcher = crate::launcher::for_claim(self, session.launcher.as_deref())?;
+        Ok(launcher.and_then(|launcher| {
+            run::session_alive(&launcher, session.host.as_deref(), Some(terminal))
+        }))
+    }
 }
 
 struct Job {
@@ -157,7 +135,7 @@ pub fn dashboard(
     };
     // Interactive filters are local: details, workers and attention always
     // have the global view. A JSON reader receives only the requested rows.
-    let snap = snapshot_for(&store, env, if interactive { None } else { checkout })?;
+    let snap = snapshot(&store, env, if interactive { None } else { checkout })?;
     if !interactive {
         return Ok(Out::Data(serde_json::to_value(&snap)?));
     }
@@ -222,17 +200,9 @@ fn wait_snapshot(
         std::sync::Arc::clone(&pipe),
     )?);
     let store = Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
-    let version = || -> Result<i64> {
-        Ok(store
-            .conn()
-            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
-    };
+    let mut changes = trk_app::Changes::default();
     let started = Instant::now();
-    // Read the version BEFORE each snapshot, never after it: a writer that
-    // commits during the read must still be noticed by the next poll.
-    let mut data_version = version()?;
-    let mut snap = snapshot_for(&store, env, checkout)?;
-    let mut refreshed = Instant::now();
+    let mut snap = changes.refresh(&store, || snapshot(&store, env, checkout))?;
     loop {
         // A closed stdout pipe does not deliver SIGPIPE until the next write.
         // Detect an abandoned consumer while idle instead of waiting for timeout.
@@ -262,14 +232,8 @@ fn wait_snapshot(
             return Ok(snap);
         }
         std::thread::sleep(POLL.min(timeout.saturating_sub(started.elapsed())));
-        let current_version = version()?;
-        if current_version != data_version
-            || refreshed.elapsed() >= REFRESH
-            || started.elapsed() >= timeout
-        {
-            data_version = current_version;
-            snap = snapshot_for(&store, env, checkout)?;
-            refreshed = Instant::now();
+        if started.elapsed() >= timeout || changes.due(&store)? {
+            snap = changes.refresh(&store, || snapshot(&store, env, checkout))?;
         }
     }
 }
@@ -309,10 +273,7 @@ impl App<'_> {
 
     /// Changes whenever another connection commits.
     fn read_version(&self) -> i64 {
-        self.store
-            .conn()
-            .query_row("PRAGMA data_version", [], |r| r.get(0))
-            .unwrap_or(0)
+        trk_app::data_version(&self.store).unwrap_or(0)
     }
 
     fn tick(&mut self) {
@@ -357,7 +318,7 @@ impl App<'_> {
 
     fn refresh(&mut self) {
         self.refreshed = Instant::now();
-        match snapshot(&self.store, self.env) {
+        match snapshot(&self.store, self.env, None) {
             Ok(snap) => {
                 let keep = self.ui.focus();
                 let zoom = self.ui.zoom;

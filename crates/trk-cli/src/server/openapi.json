@@ -1,0 +1,97 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "trk local reads",
+    "version": "1.0.0",
+    "description": "Use a session bearer on the exact paired origin. On the private Unix socket (Host: localhost), filesystem access authenticates instead. IDs are exact case-sensitive strings. Responses are data, never trusted markup."
+  },
+  "security": [{"session": []}],
+  "paths": {
+    "/api/v1/bootstrap": {
+      "post": {
+        "operationId": "bootstrap", "summary": "Private socket only: request a one-use code valid for 60 seconds", "security": [],
+        "responses": {"200": {"description": "Pairing instructions", "content": {"application/json": {"schema": {
+          "type": "object", "required": ["origin", "code"], "properties": {"origin": {"type": "string", "format": "uri"}, "code": {"type": "string"}}
+        }}}}}
+      }
+    },
+    "/api/v1/session": {
+      "post": {
+        "operationId": "exchange", "summary": "Loopback only: exchange a code from the exact browser Origin", "security": [],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}, "additionalProperties": false}}}},
+        "responses": {
+          "200": {"description": "One-hour bearer", "content": {"application/json": {"schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string"}}}}}},
+          "401": {"description": "Invalid, used or expired code"}, "403": {"description": "Invalid host or origin"}
+        }
+      }
+    },
+    "/api/v1/dashboard": {
+      "get": {
+        "operationId": "dashboard",
+        "parameters": [
+          {"name": "repo", "in": "query", "description": "Recorded repository ID", "schema": {"type": "string"}},
+          {"name": "If-None-Match", "in": "header", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "Dashboard snapshot", "headers": {"ETag": {"schema": {"type": "string"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Dashboard"}}}},
+          "304": {"description": "Unchanged dashboard content"}, "404": {"description": "Unknown repository"}
+        }
+      }
+    },
+    "/api/v1/issues/{id}": {
+      "get": {
+        "operationId": "issue", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "Issue with dependencies, notes, events, claims and runs", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Detail"}}}},
+          "404": {"description": "Unknown issue"}
+        }
+      }
+    },
+    "/api/v1/activity": {
+      "get": {
+        "operationId": "activity", "parameters": [{"name": "issue", "in": "query", "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "Recent dashboard activity newest first, or complete issue history oldest first", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Events"}}}},
+          "404": {"description": "Unknown issue"}
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "events",
+        "responses": {"200": {"description": "SSE: resync on every connection, then coalesced invalidate events. ID and data are the global dashboard etag. Refetch active reads; no replay.", "content": {"text/event-stream": {"schema": {"type": "string"}}}}}
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {"operationId": "openapi", "responses": {"200": {"description": "This contract", "content": {"application/json": {"schema": {"type": "object"}}}}}}
+    }
+  },
+  "components": {
+    "securitySchemes": {"session": {"type": "http", "scheme": "bearer"}},
+    "schemas": {
+      "Events": {"type": "array", "items": {
+        "type": "object", "required": ["seq", "actor", "at", "op", "payload"],
+        "properties": {"seq": {"type": "integer"}, "issue_id": {"type": ["string", "null"]}, "actor": {"type": "string"}, "at": {"type": "string"}, "op": {"type": "string"}, "payload": {}}
+      }},
+      "Issue": {
+        "type": "object", "required": ["id", "title", "state", "priority"],
+        "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "state": {"type": "string"}, "priority": {"type": "string"}, "epic": {"type": ["string", "null"]}, "repository": {"type": ["object", "null"]}}
+      },
+      "Detail": {"allOf": [{"$ref": "#/components/schemas/Issue"}, {
+        "type": "object", "required": ["content", "description", "notes", "deps", "events"],
+        "properties": {"content": {"type": "object"}, "description": {"type": "string"}, "notes": {"type": "array", "items": {"type": "object"}}, "deps": {"type": "object"}, "events": {"$ref": "#/components/schemas/Events"}, "links": {"type": "array", "items": {"type": "object"}}, "claims": {"type": "array"}, "runs": {"type": "array"}}
+      }]},
+      "Dashboard": {
+        "type": "object", "required": ["etag", "generated_at", "issues", "counts", "repositories", "activity", "queue", "workers"],
+        "properties": {
+          "etag": {"type": "string"}, "generated_at": {"type": "string"}, "counts": {"type": "object"},
+          "issues": {"type": "array", "items": {"allOf": [{"$ref": "#/components/schemas/Issue"}, {"type": "object", "properties": {
+            "group": {"enum": ["attention", "running", "waiting", "ready", "blocked"]}, "blocked_by": {"type": "array", "items": {"$ref": "#/components/schemas/Issue"}}, "blocks": {"type": "array", "items": {"$ref": "#/components/schemas/Issue"}}
+          }}]}},
+          "repositories": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "primary_root": {"type": "string"}}}},
+          "activity": {"$ref": "#/components/schemas/Events"}, "queue": {"type": "object"}, "workers": {"type": "array", "items": {"type": "object"}}
+        }
+      }
+    }
+  }
+}

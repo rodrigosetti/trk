@@ -437,7 +437,7 @@ mod tests {
                 .contains("tracked replacement")
         );
 
-        let dashboard = crate::dashboard::snapshot(&store, &env).unwrap();
+        let dashboard = trk_app::snapshot(&store, &env, None).unwrap();
         let session = dashboard
             .issues
             .iter()
@@ -533,7 +533,7 @@ mod tests {
                 })
                 .unwrap();
             let before = store.read(None, |c| c.events(&worker.issue_id)).unwrap();
-            let dashboard = crate::dashboard::snapshot(&store, &env).unwrap();
+            let dashboard = trk_app::snapshot(&store, &env, None).unwrap();
             for id in [&worker.issue_id, &ordinary] {
                 let issue = dashboard
                     .issues
@@ -585,7 +585,7 @@ mod tests {
             assert_eq!(dashboard.etag, dashboard.content_etag().unwrap());
             assert_eq!(
                 dashboard.etag,
-                crate::dashboard::snapshot(&store, &env).unwrap().etag
+                trk_app::snapshot(&store, &env, None).unwrap().etag
             );
             assert_eq!(
                 store.read(None, |c| c.events(&worker.issue_id)).unwrap(),
@@ -600,7 +600,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            let changed = crate::dashboard::snapshot(&store, &env).unwrap();
+            let changed = trk_app::snapshot(&store, &env, None).unwrap();
             assert_ne!(dashboard.etag, changed.etag);
             assert_eq!(changed.etag, changed.content_etag().unwrap());
             assert_eq!(changed.counts.attention, if absent { 0 } else { 2 });
@@ -623,7 +623,7 @@ mod tests {
                         .unwrap();
                 }
                 let before = store.read(None, |c| c.run_record(&run.id)).unwrap();
-                let dashboard = crate::dashboard::snapshot(&store, &env).unwrap();
+                let dashboard = trk_app::snapshot(&store, &env, None).unwrap();
                 let issue = &dashboard.issues[0];
                 assert_eq!(
                     issue.group,

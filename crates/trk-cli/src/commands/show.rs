@@ -45,7 +45,7 @@ fn show_issue(
     mentions: bool,
 ) -> Result<serde_json::Value> {
     let mut issue = store.read(env.actor.as_deref(), |c| {
-        let mut issue = c.show(id, with)?;
+        let mut issue = serde_json::to_value(trk_app::detail(c, id, with)?)?;
         if mentions {
             let description =
                 c.issue_references(id, issue["description"].as_str().unwrap_or_default())?;

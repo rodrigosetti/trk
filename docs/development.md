@@ -374,6 +374,7 @@ do not maintain parallel release pipelines.
 | Crate | Role |
 | --- | --- |
 | `trk-core` | The state machine, claims and leases, the waiting queue, query language, `Store` (the only writer) |
+| `trk-app` | Shared dashboard, issue detail and activity reads for the CLI and local server |
 | `trk-agent` | Agent definitions, prompt rendering, harness profiles and launch specs |
 | `trk-cli` | The `trk` binary, rendering, `trk queue run`, `trk run` and the launcher templates |
 

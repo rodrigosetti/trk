@@ -22,15 +22,9 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
         }
         Cmd::Log { id } => {
             let store = env.store()?;
-            let (id, events) = store.read(None, |c| match id {
-                Some(id) => {
-                    let id = c.resolve_id(&id)?;
-                    Ok((id.clone(), c.log(&id)?))
-                }
-                None => Ok(("All events".to_string(), c.all_events()?)),
-            })?;
+            let events = store.read(None, |c| trk_app::activity(c, id.as_deref()))?;
             Ok(Out::Log {
-                issue: id,
+                issue: id.unwrap_or_else(|| "All events".to_string()),
                 events: events
                     .into_iter()
                     .map(|e| serde_json::to_value(e).unwrap_or_default())

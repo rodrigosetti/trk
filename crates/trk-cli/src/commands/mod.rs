@@ -159,7 +159,7 @@ pub(super) fn dispatch(
     };
     let env = if matches!(
         cmd,
-        Cmd::Queue { .. } | Cmd::Wait { .. } | Cmd::Gates { .. }
+        Cmd::Queue { .. } | Cmd::Wait { .. } | Cmd::Gates { .. } | Cmd::Server { .. }
     ) {
         Env::installation(g)?
     } else if readonly {
@@ -334,6 +334,9 @@ pub(super) fn dispatch(
         Cmd::Worker { repo, cmd } => crate::worker::command(&env, repo.as_deref(), cmd),
         Cmd::Sessions => run::sessions(&env),
         Cmd::Runs { id } => run::history(&env, &id),
+        Cmd::Server {
+            cmd: crate::ServerCmd::Run,
+        } => crate::server::run(env, r),
         Cmd::Dashboard {
             repo,
             wait_change,

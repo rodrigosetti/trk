@@ -356,6 +356,51 @@ trk log 04kq7 --format jsonl
 trk show 04kq7 --json | jq '.data.derived'
 ```
 
+## Local read server
+
+`trk server run` runs in the foreground for the selected `TRK_HOME`. It
+prints the loopback origin and private socket path, not credentials. It
+doesn't install, upgrade, start automation or change how other commands
+work. Stop with Ctrl-C. One process owns each home; a second start fails.
+The home must be yours and not writable by other users. The server uses
+`server/api.sock` (0600) under a private directory (0700). It can recover
+a refused stale socket, but won't replace a live or inaccessible endpoint.
+
+From another terminal, in the same installation:
+
+```sh
+cd "${TRK_HOME:-$HOME/.trk}"
+curl --unix-socket server/api.sock http://localhost/api/v1/dashboard
+curl --unix-socket server/api.sock -X POST http://localhost/api/v1/bootstrap
+```
+
+The second response is private. Open its exact `origin` and paste the
+one-use `code` within 60 seconds to read a dashboard snapshot. Don't log
+the response or put secrets in links. Socket access trusts the same OS
+user, not an actor name. On loopback the browser posts `{"code":"…"}`
+as JSON to `/api/v1/session` from that origin. Use the returned `token`
+only in `Authorization: Bearer …` on that origin, including for streaming
+`fetch` requests. Sessions last one hour or until server exit. No cookies,
+cross-origin requests or credentials in URLs. Treat issue text, links,
+logs and event payloads as untrusted data, never HTML.
+
+Authenticated GETs return JSON directly, without the CLI envelope:
+
+| Path | Response |
+| --- | --- |
+| `/api/v1/openapi.json` | OpenAPI 3.1 contract |
+| `/api/v1/dashboard` | Same snapshot as `dashboard --json`; optional `?repo=` takes a recorded repository **ID**, not a path. Send the returned weak `ETag` in `If-None-Match` for a 304 on unchanged content. |
+| `/api/v1/issues/{id}` | Exact string ID; issue including dependencies, notes, events, claims and runs |
+| `/api/v1/activity` | Latest dashboard activity, newest first. With `?issue=ID`, the issue's full timeline, oldest first. |
+
+`GET /api/v1/events` is a server-sent event stream. Subscribe before
+reading. Every connection sends `resync`, then `invalidate` on global
+dashboard content changes, including liveness without a write. The event
+ID and data are the **global** dashboard token. Refetch active reads on
+either event; use the filtered snapshot's own ETag for conditional reads.
+Changes can coalesce. Reconnect after disconnect; there is no event replay,
+even with `Last-Event-ID`. Pair again if the session expired.
+
 ## Dashboard long polling
 
 `trk dashboard --json` is global. `--repo PATH` restricts issue rows, counts,

@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
+#[path = "repositories/server.rs"]
+mod server;
 
 struct Fixture {
     root: PathBuf,

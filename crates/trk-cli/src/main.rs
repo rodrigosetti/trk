@@ -21,6 +21,7 @@ mod rex;
 mod run;
 mod run_status;
 mod schema2;
+mod server;
 mod session;
 mod skill;
 mod worker;
@@ -559,6 +560,11 @@ enum Cmd {
         #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
     },
+    /// Serve read-only local HTTP and live updates for this installation
+    Server {
+        #[command(subcommand)]
+        cmd: ServerCmd,
+    },
     /// Live overview: what needs you, sessions, waiting queue, ready and blocked work
     #[command(
         visible_alias = "dash",
@@ -660,6 +666,12 @@ enum Cmd {
         /// Destination database file (must not exist)
         path: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum ServerCmd {
+    /// Run in the foreground. Pair a browser via POST /api/v1/bootstrap on the private socket.
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -1016,7 +1028,7 @@ fn main() {
         &cli.cmd,
         Cmd::Queue {
             cmd: Some(QueueCmd::Log { .. })
-        }
+        } | Cmd::Server { .. }
     );
     match commands::dispatch(&g, cli.cmd, completed, &r) {
         Ok(out) if !streaming => r.emit(out),
