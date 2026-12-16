@@ -569,15 +569,19 @@ enum Cmd {
     #[command(
         visible_alias = "dash",
         after_help = "Paste the one-use code in the browser. The first terminal serves until Ctrl-C.\n\
-        Use --no-open for a local URL without a desktop, or --terminal for the deprecated TUI.\n\
-        With --json or redirected stdout (unless --no-open), print a snapshot instead.\n\
+        Use --no-open to skip the browser, or --terminal for the deprecated TUI.\n\
+        Use --tailscale for private read-only HTTPS; repeat it to pair another device.\n\
+        With --json or redirected stdout (unless --no-open or --tailscale), print a snapshot instead.\n\
         With --json --wait-change ETAG, waits for changed content (empty ETAG returns immediately)."
     )]
     Dashboard {
         /// Filter issues to this checkout; omission shows all repositories and unassociated work
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
-        /// Print the local URL without opening a browser; show the code on a terminal only
+        /// Serve read-only over private HTTPS via Tailscale Serve (port 8444)
+        #[arg(long, conflicts_with_all = ["terminal", "json", "revive_queue"])]
+        tailscale: bool,
+        /// Print the URL without opening a browser; show the code on a terminal only
         #[arg(long, conflicts_with_all = ["terminal", "json"])]
         no_open: bool,
         /// Use the deprecated interactive terminal dashboard until web parity
@@ -985,7 +989,14 @@ fn main() {
             Some(_) => Format::Pretty,
             None => {
                 if std::io::stdout().is_terminal()
-                    || matches!(cli.cmd, Cmd::Dashboard { no_open: true, .. })
+                    || matches!(
+                        cli.cmd,
+                        Cmd::Dashboard { no_open: true, .. }
+                            | Cmd::Dashboard {
+                                tailscale: true,
+                                ..
+                            }
+                    )
                 {
                     Format::Pretty
                 } else {

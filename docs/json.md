@@ -9,8 +9,8 @@ view of the same command result, not a separate query.
 This chapter covers ordinary CLI command results, not every invocation with
 `--json`. These paths do not produce the success envelope:
 
-- `trk dashboard --no-open` opts into the [web console](install-upgrade.md#try-the-web-dashboard)
-  even with redirected stdout. It prints a local URL, not JSON. Omit it
+- `trk dashboard --no-open` or `--tailscale` opts into the [web console](install-upgrade.md#try-the-web-dashboard)
+  even with redirected stdout. It prints a URL, not JSON. Omit both
   for JSON snapshots or long polling.
 - `trk graph` writes raw SVG to stdout, or writes the image to `-o PATH`
   with empty stdout. Graph rendering diagnostics go to stderr.
@@ -392,6 +392,18 @@ the owner. This protects against unrelated web sites and other OS accounts,
 not malicious programs running as you. In particular an agent with arbitrary
 local execution could open the socket, edit files or run the direct CLI.
 Use separate OS accounts and storage for mutually untrusted clients.
+
+### Tailnet dashboard
+
+[`trk dashboard --tailscale`](install-upgrade.md#private-https-with-tailscale)
+has a separate foreground owner, loopback backend and private pairing socket
+(`tailscale/api.sock`, bootstrap only). It never publishes the local API.
+Only the exact printed HTTPS authority is accepted; forwarded headers do
+not set the host, origin or principal. Use the separate code at that origin
+for `POST /api/v1/session`. The one-hour bearer identifies a `reader` at
+`GET /api/v1/session` and permits only dashboard, issue detail and event
+stream reads. Neither codes nor bearers cross between local and tailnet
+sessions. No remote bootstrap, operations, delegation or revocation API.
 
 ### Sessions and writes
 

@@ -4,6 +4,8 @@
   import { groups, issueLink, repository, timestamp, type Snapshot } from './model';
   import Issue from './Issue.svelte';
 
+  const tailnet = location.protocol === 'https:';
+  const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
   let token = $state('');
   let code = $state('');
   let pairing = $state(false);
@@ -47,7 +49,7 @@
     try {
       token = await session;
     } catch {
-      error = 'Pairing failed. Run trk dashboard --no-open for a fresh code.';
+      error = `Pairing failed. Run ${pairCommand} for a fresh code.`;
     } finally {
       pairing = false;
     }
@@ -56,7 +58,7 @@
   function expire() {
     token = '';
     snapshot = undefined;
-    error = 'Session ended. Run trk dashboard --no-open to pair again.';
+    error = `Session ended. Run ${pairCommand} to pair again.`;
   }
 
   $effect(() => {
@@ -148,13 +150,13 @@
 <main>
   {#if !token}
     <form class="pair" onsubmit={connect} autocomplete="off">
-      <div class="eyebrow">Local · read only</div>
+      <div class="eyebrow">{tailnet ? 'Tailnet' : 'Local'} · read only</div>
       <h1>Pair with trk</h1>
       <p>Paste the one-use code from your terminal within 60 seconds. Check that the address matches the printed URL.</p>
       <label>Pairing code <input type="password" required autocomplete="off" bind:value={code} /></label>
       <button disabled={pairing}>{pairing ? 'Pairing…' : 'Open dashboard'}</button>
       {#if error}<p role="alert">{error}</p>{/if}
-      <p class="hint">Need a new code? Run <code>trk dashboard --no-open</code> in another terminal.</p>
+      <p class="hint">Need a new code? Run <code>{pairCommand}</code> in another terminal.</p>
     </form>
   {:else if snapshot}
     <details class="health">
@@ -223,5 +225,5 @@
         {/if}
       </aside>
     </div>
-  {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : 'Waiting for the local server. If it restarted, run trk dashboard again.'}</p>{/if}
+  {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : `Waiting for the server. If it restarted, run ${pairCommand} again.`}</p>{/if}
 </main>

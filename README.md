@@ -15,6 +15,8 @@ work and launch an agent in the workspace its workflow requires.
 `trk dashboard` opens the [live local web console](docs/install-upgrade.md#try-the-web-dashboard).
 Paste the one-use code from the terminal. Use `--no-open` for a headless URL
 or `--terminal` for the deprecated dashboard shown below.
+For read-only access from a phone or laptop, see
+[`trk dashboard --tailscale`](docs/install-upgrade.md#private-https-with-tailscale).
 
 [![Terminal tour: independent work and a Harbor checkout](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
 

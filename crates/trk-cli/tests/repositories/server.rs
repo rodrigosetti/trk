@@ -4,6 +4,8 @@ use std::process::{Child, ChildStdout};
 
 use super::*;
 
+#[path = "server/tailscale.rs"]
+mod tailscale;
 #[path = "server/writes.rs"]
 mod writes;
 

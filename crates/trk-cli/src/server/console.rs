@@ -5,16 +5,23 @@ use std::time::Duration;
 use trk_core::repository::Checkout;
 use trk_core::{Code, Error, Result, Store};
 
+use super::Mode;
 use super::auth::Pairing;
 use super::socket::Socket;
 
 pub(super) struct Console {
     repo: Option<String>,
     no_open: bool,
+    pub mode: Mode,
 }
 
 impl Console {
-    pub fn new(store: &Store, checkout: Option<&Checkout>, no_open: bool) -> Result<Self> {
+    pub fn new(
+        store: &Store,
+        checkout: Option<&Checkout>,
+        no_open: bool,
+        mode: Mode,
+    ) -> Result<Self> {
         let repo = match checkout {
             Some(checkout) => Some(
                 store
@@ -23,13 +30,17 @@ impl Console {
             ),
             None => None,
         };
-        Ok(Self { repo, no_open })
+        Ok(Self {
+            repo,
+            no_open,
+            mode,
+        })
     }
 
     pub fn reuse(self, home: &Path) -> Result<()> {
         // One small, close-delimited HTTP/1.0 response on the validated home socket.
         // Never follow redirects or include response bytes in diagnostics.
-        let mut socket = Socket::connect(home)?;
+        let mut socket = Socket::connect(home, self.mode)?;
         socket.set_read_timeout(Some(Duration::from_secs(3)))?;
         socket.write_all(
             b"POST /api/v1/bootstrap HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
@@ -46,11 +57,15 @@ impl Console {
     }
 
     pub fn open(self, pairing: Pairing) -> Result<()> {
-        let port = pairing
-            .origin
-            .strip_prefix("http://127.0.0.1:")
-            .and_then(|s| s.parse::<u16>().ok());
-        if !matches!(port, Some(1..))
+        let valid = match self.mode {
+            Mode::Local => pairing
+                .origin
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|s| s.parse::<u16>().ok())
+                .is_some_and(|port| port != 0),
+            Mode::Tailscale => super::tailscale::valid_origin(&pairing.origin),
+        };
+        if !valid
             || pairing.code.len() != 32
             || !pairing.code.bytes().all(|b| b.is_ascii_hexdigit())
         {
@@ -68,7 +83,13 @@ impl Console {
         if std::io::stderr().is_terminal() {
             eprintln!("One-use pairing code (60s): {}", pairing.code);
         } else {
-            eprintln!("Run trk dashboard --no-open in a private terminal for a pairing code.");
+            let flag = match self.mode {
+                Mode::Local => "",
+                Mode::Tailscale => " --tailscale",
+            };
+            eprintln!(
+                "Run trk dashboard{flag} --no-open in a private terminal for a pairing code."
+            );
         }
         if !self.no_open {
             match crate::dashboard::open_url(&url) {

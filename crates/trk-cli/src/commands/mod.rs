@@ -348,6 +348,7 @@ pub(super) fn dispatch(
             repo,
             terminal,
             no_open,
+            tailscale,
             wait_change,
             timeout,
             revive_queue,
@@ -358,6 +359,9 @@ pub(super) fn dispatch(
             if timeout.is_some() && wait_change.is_none() {
                 return Err(bad_args("--timeout requires --wait-change"));
             }
+            if tailscale && r.format != Format::Pretty {
+                return Err(bad_args("--tailscale requires pretty output"));
+            }
             if no_open && r.format != Format::Pretty {
                 return Err(bad_args("--no-open requires pretty output"));
             }
@@ -366,7 +370,7 @@ pub(super) fn dispatch(
                 if revive_queue {
                     check::lifecycle::revive(&env)?;
                 }
-                return crate::server::dashboard(env, r, checkout.as_ref(), no_open);
+                return crate::server::dashboard(env, r, checkout.as_ref(), no_open, tailscale);
             }
             dashboard::dashboard(
                 &env,
