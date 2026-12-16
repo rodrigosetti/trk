@@ -14,6 +14,7 @@ use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use trk_app::issues::{Catalog, IssueChange, Preview, Selection, inspect};
+use trk_app::navigation;
 use trk_app::operations::{Operation, Principal};
 use trk_app::{Changes, POLL, activity, snapshot};
 use trk_core::dashboard::Dashboard;
@@ -32,6 +33,8 @@ pub(super) mod terminal;
 enum Read {
     Dashboard(Option<String>),
     Issue(String),
+    Navigation,
+    View(String, Option<String>),
     Activity(Option<String>),
     Subscribe,
 }
@@ -90,6 +93,8 @@ pub(super) fn router(
         .merge(automation::router())
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/issues/{id}", get(issue))
+        .route("/api/v1/navigation", get(navigation_index))
+        .route("/api/v1/navigation/views/{name}", get(saved_view))
         .route("/api/v1/events", get(events))
         .route("/api/v1/activity", get(history))
         .route(
@@ -164,7 +169,41 @@ impl Reader {
                 automation::hide_log_paths(&mut dash);
                 return Ok((encode(&dash)?, Some(dash.etag)));
             }
-            Read::Issue(id) => encode(&self.store.read(None, |c| inspect(c, &id))?)?,
+            Read::Issue(id) => self.store.read(None, |c| {
+                #[derive(Serialize)]
+                struct BrowserIssue {
+                    #[serde(flatten)]
+                    issue: trk_app::issues::VersionedIssue,
+                    references: Vec<trk_core::mentions::IssueReference>,
+                }
+                let issue = inspect(c, &id)?;
+                let references = issue.references(c)?;
+                encode(&BrowserIssue { issue, references })
+            })?,
+            Read::Navigation => self.store.read(None, |c| {
+                #[derive(Serialize)]
+                struct Index<'a> {
+                    #[serde(flatten)]
+                    navigation: navigation::Navigation,
+                    views: Vec<&'a str>,
+                }
+                let mut views: Vec<_> = self.env.user.views.keys().map(String::as_str).collect();
+                views.sort_unstable();
+                encode(&Index {
+                    navigation: navigation::index(c)?,
+                    views,
+                })
+            })?,
+            Read::View(name, actor) => {
+                if !self.env.user.views.contains_key(&name) {
+                    return Err(Error::new(Code::NotFound, "saved view does not exist"));
+                }
+                let view =
+                    crate::query::resolve(&self.env, &format!("@{name}"), None, None, None, false)?;
+                self.store.read(actor.as_deref(), |c| {
+                    encode(&c.matching_issue_ids(&view.query, view.sort.as_deref(), view.limit)?)
+                })?
+            }
             Read::Activity(Some(id)) => {
                 encode(&self.store.read(None, |c| activity(c, Some(&id)))?)?
             }
@@ -393,6 +432,24 @@ async fn issue(
     Path(id): Path<String>,
 ) -> Result<Response, Failure> {
     Ok(json(service.read(Read::Issue(id)).await?.0))
+}
+
+async fn navigation_index(State(service): State<Service>) -> Result<Response, Failure> {
+    Ok(json(service.read(Read::Navigation).await?.0))
+}
+
+async fn saved_view(
+    State(service): State<Service>,
+    Extension(Access(session)): Extension<Access>,
+    Path(name): Path<String>,
+) -> Result<Response, Failure> {
+    let actor = session
+        .as_ref()
+        .and_then(|session| match &session.principal {
+            Principal::Human { actor } => Some(actor.clone()),
+            _ => None,
+        });
+    Ok(json(service.read(Read::View(name, actor)).await?.0))
 }
 
 #[derive(Deserialize)]

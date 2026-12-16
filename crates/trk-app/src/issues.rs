@@ -25,6 +25,38 @@ pub struct VersionedIssue {
     revision: String,
 }
 
+impl VersionedIssue {
+    /// Follow exactly the same canonical and historical mentions as the terminal.
+    pub fn references(&self, c: &Ctx<'_>) -> Result<Vec<trk_core::mentions::IssueReference>> {
+        use trk_core::content::IssueContent;
+        let issue = &self.issue;
+        let mut references = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut collect = |text: &str| -> Result<()> {
+            for reference in c.issue_references(&issue.id, text)? {
+                if reference.resolved && seen.insert(reference.id.clone()) {
+                    references.push(reference);
+                }
+            }
+            Ok(())
+        };
+        match &issue.content {
+            IssueContent::LegacyDescription { text } => collect(text)?,
+            IssueContent::Fields { answers, .. } => {
+                for text in answers.values() {
+                    collect(text)?;
+                }
+            }
+        }
+        for note in issue.notes.as_deref().unwrap_or_default() {
+            if let Some(body) = note["body"].as_str() {
+                collect(body)?;
+            }
+        }
+        Ok(references)
+    }
+}
+
 // updated_at is only second-resolution. Include the event cursor (also catches
 // ABA), plus changes from other issues: epic renames, moves and blocker state.
 fn revision(c: &Ctx, issue: &IssueView) -> Result<String> {

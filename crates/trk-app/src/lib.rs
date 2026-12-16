@@ -2,6 +2,7 @@
 
 pub mod issues;
 pub mod launch;
+pub mod navigation;
 pub mod operations;
 pub mod sessions;
 pub mod tracking;

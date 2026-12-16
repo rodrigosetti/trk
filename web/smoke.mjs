@@ -9,6 +9,7 @@ import { createServer } from 'node:https';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, webkit } from 'playwright-core';
+import { exerciseNavigation } from './navigation-smoke.mjs';
 
 const binary = resolve(process.argv[2]);
 const engine = process.argv.includes('--webkit') ? webkit : chromium;
@@ -35,6 +36,7 @@ const code = text => {
   assert(match, 'missing one-time code');
   return match[1];
 };
+const navigationOnly = process.argv.includes('--navigation');
 let server, browser, proxy;
 let loseNextOperation = false;
 const browserArgs = [];
@@ -75,7 +77,7 @@ async function privateProxy() {
   browserArgs.push('--no-proxy-server', `--host-resolver-rules=MAP ${host} 127.0.0.1:${proxy.address().port}, MAP * ~NOTFOUND`,
     `--ignore-certificate-errors-spki-list=${createHash('sha256').update(key).digest('base64')}`);
 }
-try {
+smoke: try {
   mkdirSync(env.PATH);
   symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), env.PATH + '/git');
   // The only discoverable launcher is this argv recorder. Never execute the
@@ -132,6 +134,16 @@ timetable = "Verify the published timetable."
   const inland = scoped('Check inland roads', 'inland', '-p', 'P3');
   const before = cli('dashboard');
   const db = readFileSync(tracker + '/trk.db');
+  if (navigationOnly) writeFileSync(tracker + '/config.toml', readFileSync(tracker + '/config.toml', 'utf8') + `
+[views.keyboard-work]
+query = "epic=keyboard-work"
+sort = "-id"
+
+[views.browser-mine]
+query = "created-by=me"
+sort = "-created"
+limit = 1
+`);
   const config = readFileSync(tracker + '/config.toml');
   if (tailnet) {
     assert(engine === chromium, 'The isolated TLS fixture requires Chrome');
@@ -207,6 +219,13 @@ timetable = "Verify the published timetable."
     await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
   }
   const bearer = await pair(secret);
+  if (navigationOnly) {
+    await exerciseNavigation({ page, context, target, cli, create, scoped, close, email, url, bearer, repository: blocked.repository });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
+    console.log(`PASS ${engine.name()} ${browser.version()}: keyboard navigation, scoped epics, saved views, exact IDs, bidirectional shared-blocker graph, responsive layouts, permission and reconnect-safe attention links`);
+    break smoke;
+  }
   for (let i = 0; i < 2; i++) {
     const live = page.getByText('Live', { exact: true });
     const prompt = page.getByLabel('Pairing code');

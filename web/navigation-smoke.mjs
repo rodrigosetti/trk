@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+
+export async function exerciseNavigation({ page, context, target, cli, create, scoped, close, email, url, bearer, repository }) {
+  const epic = 'keyboard-work';
+  cli('epic', 'create', epic);
+  cli('epic', 'create', 'empty-navigation');
+  const shared = create('Independent shared blocker', '--id', '00001');
+  let chain = shared;
+  let nextToShared;
+  for (let i = 1; i <= 26; i++) {
+    chain = create(`Long chain ${i}`, '--blocked-by', chain);
+    nextToShared ??= chain;
+  }
+  const left = scoped('Inland branch', 'inland', '--blocked-by', chain).id;
+  const right = scoped('Harbor branch', 'harbor', '--epic', epic, '--blocked-by', shared).id;
+  const root = scoped('Navigation root', 'harbor', '--id', '00002', '--epic', epic, '--blocked-by', left, '--blocked-by', right).id;
+  cli('note', root, `Review #${shared} before departure.`);
+  const done = create('Closed navigation work', '--id', '00003', '--epic', epic);
+  close(done);
+  const abandoned = create('Abandoned navigation work', '--epic', epic);
+  cli('claim', abandoned);
+  cli('close', abandoned, '--abandoned');
+  const personal = cli('--as', `human:${email}`, 'create', 'Personal query match', '--field', 'question=Which?', '--field', 'scope=Browser.').id;
+  const alternative = create('Alternative blockers satisfied', '--blocker-mode', 'any', '--blocked-by', done, '--blocked-by', abandoned);
+
+  const key = name => page.keyboard.press(name);
+  const type = text => page.keyboard.type(text);
+  const aside = page.locator('aside');
+  const dialog = page.getByRole('dialog');
+  const pressControl = async (locator, action = 'Enter') => {
+    await locator.waitFor();
+    for (let i = 0; i < 84; i++) {
+      if (await locator.evaluate(el => el === document.activeElement)) {
+        if (action) await key(action);
+        return;
+      }
+      await key('Tab');
+    }
+    assert.fail(`Unreachable by keyboard: ${await locator.textContent()}`);
+  };
+  const heading = name => aside.getByRole('heading', { name, exact: true });
+  const params = () => new URL(page.url()).hash.slice(1);
+  const find = async (query, title) => {
+    await key('Control+k');
+    await dialog.getByLabel('Search issues and commands').waitFor();
+    await type(query);
+    await dialog.getByRole('button', { name: new RegExp(title) }).waitFor();
+    await key('Enter');
+    await heading(title).waitFor();
+  };
+  const checkSize = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  const row = id => page.locator(`.row[data-id="${id}"]`);
+  await row(root).waitFor();
+  await page.setViewportSize({ width: 1200, height: 840 });
+
+  // Empty and nonempty epics are browsable, including closed/abandoned members.
+  await key('e');
+  await dialog.getByLabel('Find epics').waitFor();
+  await type('empty-navigation');
+  await dialog.getByRole('button', { name: /empty-navigation/ }).waitFor();
+  await key('ArrowDown');
+  await key('Enter');
+  await page.getByText('0 of 0 done').waitFor();
+  await key('e');
+  await dialog.getByLabel('Find epics').waitFor();
+  await type(epic);
+  await dialog.getByRole('button', { name: /keyboard-work/ }).waitFor();
+  await key('Enter');
+  await page.getByText('1 of 4 done').waitFor();
+  await page.getByText('· 1 abandoned').waitFor();
+  await row(done).waitFor();
+
+  await key('v');
+  await dialog.getByLabel('Find saved views').waitFor();
+  await type('@keyboard-work');
+  await dialog.getByRole('button', { name: '@keyboard-work' }).waitFor();
+  await key('Enter');
+  await page.locator('.active-view').getByText('@keyboard-work', { exact: true }).waitFor();
+  await row(root).waitFor();
+  const configured = await page.evaluate(async ({ bearer }) => {
+    const get = name => fetch('/api/v1/navigation/views/' + name, { headers: { Authorization: `Bearer ${bearer}` } }).then(r => r.json());
+    return Promise.all([get('keyboard-work'), get('browser-mine')]);
+  }, { bearer });
+  assert.deepEqual(configured[0], [root, done, right, abandoned].sort().reverse());
+  assert.deepEqual(configured[1], [personal]);
+
+  // Native selects use their own keyboard interactions. All graph traversal below
+  // uses keys; this fixture sets the repository filter before entering detail.
+  await page.getByLabel('Repository', { exact: true }).selectOption(repository.id);
+  await page.getByText('0 of 2 done').waitFor();
+  await key('Control+k');
+  await dialog.getByLabel('Search issues and commands').waitFor();
+  await type('find visible');
+  await key('Enter');
+  await page.waitForFunction(() => document.activeElement?.id === 'work-search');
+  await type('Navigation root');
+  await key('Enter');
+  await heading('Navigation root').waitFor();
+  await key('Escape');
+  await page.waitForFunction(() => !new URLSearchParams(location.hash.slice(1)).has('issue'));
+  await key('/');
+  await key('Escape');
+  await key('Control+k');
+  await dialog.getByLabel('Search issues and commands').waitFor();
+  await type('#0000');
+  await dialog.getByText('No matches.').waitFor();
+  await key('Escape');
+  await find('#00002', 'Navigation root');
+  await key('#');
+  await heading('Issue mentions').waitFor();
+  assert(await heading('Issue mentions').evaluate(el => el === document.activeElement));
+  await pressControl(aside.getByRole('link', { name: '#' + shared, exact: true }));
+  await heading('Independent shared blocker').waitFor();
+  assert.equal(new URLSearchParams(params()).get('repo'), repository.id);
+  await page.goBack();
+  await heading('Navigation root').waitFor();
+
+  await key('g');
+  await heading('29 reachable prerequisites').waitFor();
+  const graph = aside.locator('.graph');
+  const sharedNode = graph.locator('.graph-nodes li').filter({ hasText: 'Independent shared blocker' });
+  assert.equal(await sharedNode.count(), 1);
+  await sharedNode.getByText(/No repository.*Outside current filters/s).waitFor();
+  await sharedNode.getByText(`Via #${right}, #${nextToShared}`).or(sharedNode.getByText(`Via #${nextToShared}, #${right}`)).waitFor();
+  await graph.getByRole('link', { name: `#${left} Inland branch` }).waitFor();
+  await pressControl(graph.getByRole('checkbox', { name: 'Only unresolved blockers' }), 'Space');
+  await heading('29 reachable blockers').waitFor();
+  await pressControl(graph.getByRole('button', { name: 'Show path to #' + shared }));
+  await heading('Blocker path · 2 hops').waitFor();
+  assert.deepEqual(await graph.getByRole('list', { name: 'Shortest dependency path' }).getByRole('link').allTextContents(), [root, right, shared].map(id => '#' + id));
+  assert(await checkSize());
+  await page.screenshot({ path: target + '/console-graph-wide.png' });
+  await page.setViewportSize({ width: 340, height: 680 });
+  assert(await checkSize());
+  await page.screenshot({ path: target + '/console-graph-small.png' });
+  await pressControl(graph.getByRole('button', { name: 'Next page' }));
+  await graph.getByText('Page 2 of 2').waitFor();
+  await graph.getByRole('link', { name: `#${nextToShared} Long chain 1`, exact: true }).waitFor();
+  await pressControl(graph.getByRole('button', { name: 'Previous page' }));
+  await pressControl(graph.getByRole('link', { name: 'Center graph on #' + shared }));
+  await heading('Independent shared blocker').waitFor();
+  await pressControl(graph.getByRole('link', { name: 'Dependents →' }));
+  await heading('29 reachable dependents').waitFor();
+  assert.equal(new URLSearchParams(params()).get('view'), 'keyboard-work');
+  await key('Escape');
+  await aside.getByRole('link', { name: /Back to work/ }).waitFor();
+  await find('#' + alternative, 'Alternative blockers satisfied');
+  await key('g');
+  await heading('2 reachable prerequisites').waitFor();
+  await pressControl(graph.getByRole('checkbox'), 'Space');
+  await graph.getByText('No unresolved blocker paths.').waitFor();
+  await key('Escape');
+  await aside.getByRole('link', { name: /Back to work/ }).waitFor();
+  await key('Escape');
+  await page.getByLabel('Find issue', { exact: true }).waitFor();
+
+  // A browser view round-trips all filters through reload without a tracker write.
+  await key('Control+k');
+  await dialog.getByLabel('Search issues and commands').waitFor();
+  await type('open saved');
+  await key('Enter');
+  await pressControl(dialog.getByLabel('Browser view name'), null);
+  await type('Harbor session');
+  await pressControl(dialog.getByRole('button', { name: 'Save current filters' }));
+  await dialog.getByRole('button', { name: 'Harbor session', exact: true }).waitFor();
+  await key('Escape');
+  await page.goto(url);
+  await page.getByText('Live', { exact: true }).waitFor();
+  await key('v');
+  await dialog.getByLabel('Find saved views').waitFor();
+  await type('Harbor session');
+  await key('Enter');
+  await page.getByText('0 of 2 done').waitFor();
+  const restored = new URLSearchParams(params());
+  assert.equal(restored.get('repo'), repository.id);
+  assert.equal(restored.get('view'), 'keyboard-work');
+  await key('?');
+  await dialog.getByRole('heading', { name: 'Keyboard shortcuts' }).waitFor();
+  assert(await checkSize());
+  await key('Escape');
+
+  // Inspect the browser notification boundary deterministically. All attention
+  // transitions, reconnects, authorization and click routing use the real server.
+  await page.goto(url);
+  await page.getByText('Live', { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const fixture = window.notificationFixture = { answer: 'denied', requests: 0, notices: [] };
+    window.Notification = class {
+      static permission = 'default';
+      static async requestPermission() {
+        fixture.requests++;
+        return this.permission = fixture.answer;
+      }
+      constructor(title, options) { fixture.notices.push(this); this.title = title; this.options = options; }
+      close() {}
+    };
+  });
+  const optIn = page.getByRole('button', { name: 'Desktop notifications' });
+  assert.equal(await page.evaluate(() => window.notificationFixture.requests), 0);
+  await pressControl(optIn);
+  await page.getByText('Browser notification permission was not granted.').waitFor();
+  const existing = create('Action while permission denied');
+  cli('claim', existing);
+  cli('wait', existing, '--reason', 'Existing decision');
+  await row(existing).getByText('Existing decision').waitFor();
+  assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 0);
+  await page.evaluate(() => { window.notificationFixture.answer = 'granted'; });
+  await pressControl(optIn);
+  await page.getByText('Desktop notifications enabled for this tab.').waitFor();
+  assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 0);
+  const attention = create('Decide on the harbor notice');
+  cli('claim', attention);
+  await row(attention).waitFor();
+  async function disconnect() {
+    await context.setOffline(true);
+    await page.getByText('Disconnected · retrying').waitFor();
+  }
+  async function reconnect() {
+    await context.setOffline(false);
+    await page.getByText('Live', { exact: true }).waitFor();
+  }
+  await disconnect();
+  cli('wait', attention, '--reason', 'Review the notice');
+  await reconnect();
+  await page.waitForFunction(() => window.notificationFixture.notices.length === 1);
+  await disconnect();
+  await reconnect();
+  assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 1);
+  await page.evaluate(() => window.notificationFixture.notices[0].onclick());
+  await heading('Decide on the harbor notice').waitFor();
+  assert.equal(new URLSearchParams(params()).get('issue'), attention);
+
+  const unpaired = await context.newPage();
+  await unpaired.goto(url);
+  assert.deepEqual(await unpaired.evaluate(async () => Promise.all([
+    '/api/v1/navigation', '/api/v1/navigation/views/keyboard-work',
+  ].map(async path => (await fetch(path)).status))), [401, 401]);
+  assert.equal(await unpaired.getByRole('button', { name: 'Desktop notifications' }).count(), 0);
+  await unpaired.close();
+}

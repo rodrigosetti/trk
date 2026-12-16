@@ -1,5 +1,6 @@
 <script lang="ts">
   import { detail } from './api';
+  import { graphLink } from './graph';
   import { issueLink, timestamp, type Detail, type Link, type SessionAction, type SessionNotice, type Snapshot } from './model';
   import type { Action, IssueAction } from './operations';
   import Sessions from './Sessions.svelte';
@@ -63,6 +64,10 @@
   <h1>{issue.title}</h1>
   <div class="hint">{issue.repository?.primary_root ?? 'No repository'}{issue.epic ? ' / ' + issue.epic : ''}</div>
   <div class="hint">{issue.derived.ready ? 'Ready' : 'Not ready'} · Blocker mode: {issue.blocker_mode}{issue.difficulty ? ` · ${issue.difficulty}` : ''}</div>
+  <div class="actions issue-actions">
+    <a href={graphLink(route, issue.id, 'incoming')}>Dependency graph</a>
+    {#if issue.references.length}<button class="inline" onclick={() => document.getElementById('mentions')?.focus()}>Mentions</button>{/if}
+  </div>
   {#if steer}
     {#key sessionNotice}
       <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} />
@@ -150,6 +155,14 @@
   {#each issue.content.fields ?? [] as field}
     <h3>{field.replaceAll('_', ' ')}</h3><p>{issue.content.answers?.[field]}</p>
   {/each}
+  <h3 id="mentions" tabindex="-1">Issue mentions</h3>
+  {#if issue.references.length}
+    <ul class="mentions">
+      {#each issue.references as reference (reference.id)}
+        <li><a href={issueLink(route, reference.id)}>{reference.text ?? '#' + reference.id}</a></li>
+      {/each}
+    </ul>
+  {:else}<p class="hint">No linked issues in answers, description or notes.</p>{/if}
   <h3>Notes · {issue.notes.length}</h3>
   {#each issue.notes as note (note.seq)}
     <div class="hint">{timestamp(note.at)} · {note.actor}</div>
