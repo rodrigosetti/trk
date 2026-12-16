@@ -1,4 +1,4 @@
-import type { Detail, Snapshot } from './model';
+import type { Catalog, Detail, Preview, Receipt, Snapshot } from './model';
 
 // Credentials exist only in this page. Never follow an API redirect or send cookies.
 const local = { credentials: 'omit', redirect: 'error', mode: 'same-origin' } as const;
@@ -20,6 +20,45 @@ async function read(path: string, token: string, signal: AbortSignal) {
   });
   if (!response.ok) throw response.status;
   return response;
+}
+
+export async function identify(token: string): Promise<{ kind: 'reader' } | { kind: 'human'; actor: string }> {
+  const response = await read('session', token, AbortSignal.timeout(15000));
+  return response.json();
+}
+
+export class Rejection extends Error {
+  readonly status: number;
+  constructor(status: number, code: string) {
+    super(code);
+    this.status = status;
+  }
+}
+
+async function post<T>(path: string, token: string, body: string, key?: string): Promise<T> {
+  const headers = new Headers({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
+  if (key) headers.set('Idempotency-Key', key);
+  const response = await fetch('/api/v1/' + path, {
+    ...local, method: 'POST', headers, body, signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) {
+    // Request-size and JSON rejections can precede the API error envelope.
+    const data = await response.json().catch(() => null);
+    throw new Rejection(response.status, data?.error?.code ?? `HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+export function catalog(token: string, checkout: string) {
+  return post<Catalog>('catalog', token, JSON.stringify(checkout ? { checkout } : {}));
+}
+
+export function preview(token: string, body: string) {
+  return post<Preview>('preview', token, body);
+}
+
+export function submit(token: string, request: { body: string; key: string }) {
+  return post<Receipt>('operations', token, request.body, request.key);
 }
 
 export async function detail(id: string, token: string, signal: AbortSignal): Promise<Detail> {

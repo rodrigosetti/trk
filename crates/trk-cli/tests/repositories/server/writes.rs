@@ -7,6 +7,9 @@ use uuid::Uuid;
 
 use super::*;
 
+#[path = "issues.rs"]
+mod issues;
+
 const SOCKET: &str = "http://localhost";
 const AGENT: &str = "agent:omp:managed";
 const OWNER: &str = "human:owner@example.org";
@@ -127,6 +130,10 @@ fn managed_scope_is_revalidated_across_wait_wake_and_revocation() {
     operation(&e, &owner, &key(), &epic, 200);
     assert_eq!(e.trk(&e.root, &["epic", "list"])[0]["created_by"], OWNER);
     operation(&e, agent, &key(), &json!({"renew":{"issue":"00002"}}), 403);
+    let claim = json!({"claim":{"issue":"00002","revision":local(&e, "issues/00002")["revision"]}});
+    operation(&e, agent, &key(), &claim, 403);
+    issues::post(&e, agent, "preview", &claim, 403);
+    issues::post(&e, agent, "catalog", &json!({}), 403);
     operation(&e, agent, &key(), &json!({"renew":{"issue":"00001"}}), 200);
     let note = json!({"note":{"issue":"00002","body":"Across repositories"}});
     let id = key();

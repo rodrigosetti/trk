@@ -26,8 +26,8 @@ See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) 
 
 ### Try the web dashboard
 
-**Minimum:** a build with `dashboard --no-open` and console generation 1
-(local API v1), using the current per-user SQLite **30** home and JSON schema
+**Minimum for writes:** a build with `dashboard --no-open` and console generation 2
+(local API v1, OpenAPI document version 1.2), using the current per-user SQLite **30** home and JSON schema
 12. Check `--version` against the candidate revision and `dashboard --help`
 for `--terminal`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,
@@ -41,8 +41,8 @@ extension, agent launcher or internet connection is needed.
    use its normal environment **without** install, upgrade or import.
 2. In a terminal run `"$candidate" dashboard` (optionally `--repo PATH`).
    The first invocation serves in the foreground; leave it running.
-   Later invocations reuse this home's server and exit. If a snapshot-only
-   server is running, stop that foreground process before trying again.
+   Later invocations reuse this home's server and exit. If an older server
+   is running, stop that foreground process before trying again.
 3. Verify the printed `http://127.0.0.1:PORT/` address in the browser.
    Paste the **separate one-use code** within 60 seconds. On a machine
    without a desktop opener, use `"$candidate" dashboard --no-open` and
@@ -59,12 +59,36 @@ extension, agent launcher or internet connection is needed.
    inspect an issue. Esc returns. Issue URLs include the selection, not
    authorization. Notes and history follow CLI changes; a disconnected
    view retries and resyncs. After server restart use its new address.
-5. **Rollback:** close the tab and interrupt the foreground owner with
+5. **Try writes in the disposable home first.** Check the paired identity.
+   If read-only, set `[user] email` in that home's `config.toml`, stop the
+   foreground server and start it again. The launching shell's actor is
+   not the browser user. Changes are real and can make work eligible for
+   existing automation.
+6. Use **New issue** with a repository filter active. Leave the checkout
+   blank to file independent work. For checkout work, review the primary
+   checkout's `.trk/config.toml` first: selecting a path trusts that file,
+   even if ignored, including executable instructions for later automation.
+   Choose **Trust and load**, check the primary path, type and named fields.
+   Preview, then confirm. Compare `"$candidate" show ID --json` and
+   `"$candidate" log ID --json` using the exact new ID.
+7. Try **Edit issue**, add a note, link or blocker, and claim and release
+   your own test issue. Only blockers closed as done count toward all/any.
+   Changing type replaces answers; copy any needed legacy text before
+   converting it. Closing as abandoned does not satisfy a blocker.
+8. **Recover without repeating a write.** A stale revision means someone
+   else changed the issue. Compare the current values with your draft,
+   reconcile differences and preview again. Reload the catalog if it changed.
+   If denied, check the paired user and current claim; there is no force
+   override here. If the reply was lost, keep the tab open and choose
+   **Retry same request**. Don't file again or repeat it through the CLI.
+   Reloading loses in-memory drafts and retry information. If the tab or
+   server is gone, inspect the list, issue and actor history before deciding
+   what remains; see [API recovery](json.md#sessions-and-writes).
+9. **Rollback:** close the tab and interrupt the foreground owner with
    Ctrl-C. Use `"$candidate" dashboard --terminal` for the deprecated
    interactive controls or return to the original CLI. No data conversion,
-   queue revival, worker activation or settings change is needed. The web
-   view is read-only; make changes with the CLI. Terminal and Herdr
-   dashboards are deprecated during the transition, not removed.
+   queue revival, worker activation or settings change is needed. This
+   does not undo committed writes.
 
 **Readiness evidence:** the [packaged browser trial](development.md#web-console)
 passed on macOS arm64 with Chrome 158 at 1200×840 and 340×680. It covered

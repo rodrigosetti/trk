@@ -13,10 +13,9 @@ graph, a dashboard and a serialized waiting queue. `trk run` can claim ready
 work and launch an agent in the workspace its workflow requires.
 
 `trk dashboard` opens the [live local web console](docs/install-upgrade.md#try-the-web-dashboard).
-Paste the one-use code from the terminal. Use `--no-open` for a headless URL
-or `--terminal` for the deprecated dashboard shown below.
-For read-only access from a phone or laptop, see
-[`trk dashboard --tailscale`](docs/install-upgrade.md#private-https-with-tailscale).
+Paste the one-use code from the terminal. With a configured user email you
+can file, edit and triage issues; otherwise the console is read-only.
+Use `--no-open` for a headless URL or `--terminal` for the deprecated dashboard shown below.
 
 [![Terminal tour: independent work and a Harbor checkout](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
 
@@ -116,7 +115,7 @@ branch name; write `#04kq7` for a mention in prose.
 trk dep add 04kq7 --blocks 8md2x
 trk show 8md2x                         # same issue from any directory
 trk ready --repo .                     # excludes the blocked change
-trk dashboard                          # read-only browser; Ctrl-C stops the first server
+trk dashboard                          # local browser; Ctrl-C stops the first server
 ```
 
 A filter never hides a blocker from readiness checks. `trk edit ID` preserves

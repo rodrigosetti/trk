@@ -92,6 +92,46 @@ fn serve(
                 .block_on(async {
                     let local = UnixListener::from_std(local)?;
                     let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+                    let auth = Auth::new(tcp.local_addr()?.to_string(), paired, service);
+                    let api = Router::new()
+                        .route(
+                            "/api/v1/session",
+                            post(auth::exchange).get(auth::identity).delete(auth::logout),
+                        )
+                        .route("/api/v1/agent-sessions/{id}", delete(auth::revoke))
+                        .route("/api/v1/operations", post(reads::operation))
+                        .route("/api/v1/catalog", post(reads::catalog))
+                        .route("/api/v1/preview", post(reads::preview))
+                        .with_state(auth.clone())
+                        .merge(reads);
+                    let private = Router::new()
+                        .route("/api/v1/bootstrap", post(auth::bootstrap))
+                        .with_state(auth.clone())
+                        .merge(api.clone());
+                    let browser = Router::new()
+                        .route(
+                            "/",
+                            get(async || Html(include_str!("../../../web/index.html"))),
+                        )
+                        .route(
+                            "/console.css",
+                            get(async || {
+                                (
+                                    [(header::CONTENT_TYPE, "text/css")],
+                                    include_str!("../../../web/console.css"),
+                                )
+                            }),
+                        )
+                        .route(
+                            "/console.js",
+                            get(async || {
+                                (
+                                    [(header::CONTENT_TYPE, "text/javascript")],
+                                    include_str!("../../../web/console.js"),
+                                )
+                            }),
+                        )
+                        .merge(api);
                     let mut terminate = signal(SignalKind::terminate())?;
                     let mut interrupt = signal(SignalKind::interrupt())?;
                     let mut hangup = signal(SignalKind::hangup())?;

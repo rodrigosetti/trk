@@ -1,5 +1,6 @@
 //! Application operations for the command line and local HTTP service.
 
+pub mod issues;
 pub mod operations;
 
 use std::collections::HashMap;

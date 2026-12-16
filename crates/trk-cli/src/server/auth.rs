@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 use super::reads::Service;
 
+pub(super) const CONSOLE_VERSION: u8 = 2;
+
 #[derive(Default)]
 struct Credentials {
     codes: HashMap<String, Instant>,
@@ -129,7 +131,7 @@ impl Auth {
         Pairing {
             origin: self.origin.clone(),
             code,
-            console: 1,
+            console: CONSOLE_VERSION,
         }
     }
 

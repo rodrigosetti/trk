@@ -47,8 +47,12 @@ export interface Snapshot {
   activity: Activity[];
 }
 export interface Detail extends Issue {
+  revision: string;
+  blocker_mode: 'all' | 'any';
+  difficulty: string | null;
+  derived: { ready: boolean };
   description: string;
-  content: { fields?: string[]; answers?: Record<string, string> };
+  content: { kind: 'fields' | 'legacy_description'; fields?: string[]; answers?: Record<string, string> };
   claim: { actor: string; worktree: string | null } | null;
   tags: string[];
   gate_result?: Result;
@@ -57,6 +61,18 @@ export interface Detail extends Issue {
   events: Activity[];
   notes: { seq: number; at: string; actor: string; body: string }[];
 }
+
+export interface Catalog {
+  checkout: string | null;
+  catalog: string;
+  default_type: string;
+  types: { name: string; fields: string[]; repository: 'required' | 'optional' | 'forbidden' }[];
+  tags: string[];
+  epics: string[];
+}
+
+export interface Preview { state: string; ready: boolean; title: string }
+export type Receipt = { id: string } | { seq: number } | { name: string };
 
 export function repository(repo: Repository | null) {
   return repo?.label || repo?.primary_root.split('/').pop() || 'No repository';

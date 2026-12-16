@@ -423,6 +423,40 @@ Don't put parameters in the URL. For example:
 {"note":{"issue":"04kq7","body":"Reproduced in a clean checkout"}}
 ```
 
+For issue writes, a human can also POST JSON to these two endpoints
+with the same bearer and origin rules but **without** an idempotency key:
+
+- `/api/v1/catalog`: send `{}` for independent work, or
+  `{"checkout":"/absolute/path"}` to explicitly select a trusted checkout.
+  Selection trusts its primary `.trk/config.toml`, including executable
+  instructions for future automation. Check the returned primary `checkout`,
+  `default_type`, `types` (ordered fields and repository policies), `tags`
+  and active `epics`. Use the opaque `catalog` value for this destination.
+- `/api/v1/preview`: send an issue operation as below. It validates and
+  rolls back, returning projected `title`, `state` and `ready`. It reserves
+  nothing. Send the same body to `/api/v1/operations` with a fresh key
+  to commit. The result is `{"id":"…"}`. For example:
+
+```json
+{"create":{"catalog":"…","title":"Compare crossings","answers":{"question":"Which ferry?","scope":"Weekdays"}}}
+```
+
+`create` defaults to no repository even with a filter. On `edit`, omitting
+`checkout` keeps the association and `""` detaches. Omit unchanged fields;
+`answers` replaces all answers and converts legacy text. Empty `epic` or
+`difficulty` clears it; `tags` replaces membership. `blocked_by` and `blocks`
+accept arrays of exact IDs on create. To add a blocker to an existing issue:
+
+```json
+{"dependency":{"issue":"04kq7","revision":"…","blocker":"8md2x","remove":false}}
+```
+
+Use `revision` from the target's latest issue detail for `edit`, `dependency`,
+`link`, `unlink`, `claim`, `release`, `close` and `reopen`. See the OpenAPI
+`IssueChange` schema for each body. On 409 `stale_issue` or `stale_catalog`,
+refetch, reconcile your draft and preview the revised intent before committing
+with a **new** key. Never substitute a fresh revision blindly.
+
 Humans can also `create_epic` or `delegate` with an exact `run_id` and
 `generation`. Delegation returns a new independent bearer, **not** a
 launcher, wake or human approval. Deliver it privately. The server checks
@@ -442,8 +476,8 @@ another. The server never stores the token for replay. Other errors return
 `error.code`: 400/422 invalid input, 401 missing or expired session, 403
 forbidden or stale authority, 404 unknown target, 409 state conflict.
 
-The embedded dashboard still displays data only. The direct CLI works with
-the server running or stopped, but does not participate in API deduplication:
+The direct CLI works with the server running or stopped, but does not
+participate in API deduplication:
 never repeat an uncertain API write through the CLI. Startup does not migrate
 storage; the first successful operation adds a receipt table to the existing
 version 30 database. Preserve it with the database.
@@ -456,7 +490,7 @@ Authenticated GETs return JSON directly, without the CLI envelope:
 | --- | --- |
 | `/api/v1/openapi.json` | OpenAPI 3.1 contract |
 | `/api/v1/dashboard` | Same snapshot as `dashboard --json`; optional `?repo=` takes a recorded repository **ID**, not a path. Send the returned weak `ETag` in `If-None-Match` for a 304 on unchanged content. |
-| `/api/v1/issues/{id}` | Exact string ID; issue including dependencies, notes, events, claims and runs |
+| `/api/v1/issues/{id}` | Exact string ID; issue including opaque `revision`, dependencies, notes, events, claims and runs |
 | `/api/v1/activity` | Latest dashboard activity, newest first. With `?issue=ID`, the issue's full timeline, oldest first. |
 
 `GET /api/v1/events` is a server-sent event stream. Subscribe before

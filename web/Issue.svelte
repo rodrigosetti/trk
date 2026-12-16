@@ -1,9 +1,11 @@
 <script lang="ts">
   import { detail } from './api';
   import { issueLink, timestamp, type Detail, type Link, type Snapshot } from './model';
+  import type { Action, IssueAction } from './operations';
 
-  let { id, route, token, snapshot, expire }: {
+  let { id, route, token, snapshot, expire, refresh, actor, start }: {
     id: string; route: URLSearchParams; token: string; snapshot: Snapshot; expire: () => void;
+    refresh: number; actor: string; start: (action: Action) => void;
   } = $props();
   let issue = $state.raw<Detail>();
   let message = $state('Loading issue…');
@@ -14,6 +16,7 @@
   $effect(() => {
     // A new dashboard object includes reconnects with the same content token.
     void snapshot;
+    void refresh;
     void retry;
     const controller = new AbortController();
     const { signal } = controller;
@@ -29,6 +32,10 @@
     });
     return () => controller.abort();
   });
+
+  function act(kind: IssueAction, target?: string) {
+    if (issue) start({ kind, issue, target });
+  }
 
   function safeURL(link: Link) {
     if (link.url && !link.warning) {
@@ -50,9 +57,29 @@
 {/snippet}
 
 {#if issue}
-  <div class="eyebrow">#{issue.id} · {issue.priority} · {issue.type} · {issue.state}</div>
+  <div class="eyebrow">#{issue.id} · {issue.priority} · {issue.type} · {issue.state}{issue.close_reason ? ` (${issue.close_reason})` : ''}</div>
   <h1>{issue.title}</h1>
   <div class="hint">{issue.repository?.primary_root ?? 'No repository'}{issue.epic ? ' / ' + issue.epic : ''}</div>
+  <div class="hint">{issue.derived.ready ? 'Ready' : 'Not ready'} · Blocker mode: {issue.blocker_mode}{issue.difficulty ? ` · ${issue.difficulty}` : ''}</div>
+  {#if actor}
+    <div class="actions issue-actions">
+      <button onclick={() => act('edit')}>Edit issue</button>
+      <button class="secondary" onclick={() => act('note')}>Add note</button>
+      <button class="secondary" onclick={() => act('link')}>Add link</button>
+      <button class="secondary" onclick={() => act('add_blocker')}>Add blocker</button>
+      {#if issue.state === 'open'}
+        <button class="secondary" onclick={() => act('claim')}>Claim</button>
+      {:else if issue.state === 'claimed'}
+        <button class="secondary" onclick={() => act('release')}>Release</button>
+      {/if}
+      {#if issue.state !== 'closed'}
+        <button class="secondary" onclick={() => act('close')}>Close issue</button>
+      {/if}
+      {#if issue.state === 'closed' || issue.state === 'waiting'}
+        <button class="secondary" onclick={() => act('reopen')}>Reopen</button>
+      {/if}
+    </div>
+  {/if}
   {#if issue.tags.length}<p>{issue.tags.join(' · ')}</p>{/if}
   {#if row?.attention.length}<p class="reason">{row.attention.join(' · ')}</p>{/if}
   {#if issue.claim}<p>Claimed by {issue.claim.actor}<br>{issue.claim.worktree ?? ''}</p>{/if}
@@ -85,7 +112,14 @@
   {/if}
   {#if issue.links?.length}
     <h3>Links</h3>
-    {#each issue.links as link}<div>{@render external(link)}</div>{/each}
+    {#each issue.links as link}
+      <div class="relation">
+        <div>{@render external(link)}</div>
+        {#if actor && link.url}
+          <button class="inline" onclick={() => act('unlink', link.url!)}>Remove link</button>
+        {/if}
+      </div>
+    {/each}
   {/if}
   {#each (['blocked_by', 'blocks'] as const) as relation}
     {@const edges = issue.deps[relation]}
@@ -93,8 +127,15 @@
     {#if edges.length}
       <h3>{label}</h3>
       {#each edges as edge}
-        <div><a href={issueLink(route, edge.id)}>#{edge.id} {edge.title}</a> · {edge.state}</div>
-        <div class="hint">{edge.repository?.primary_root ?? 'No repository'}</div>
+        <div class="relation">
+          <div>
+            <a href={issueLink(route, edge.id)}>#{edge.id} {edge.title}</a> · {edge.close_reason ?? edge.state}
+            <div class="hint">{edge.repository?.primary_root ?? 'No repository'}</div>
+          </div>
+          {#if actor && relation === 'blocked_by'}
+            <button class="inline" onclick={() => act('remove_blocker', edge.id)}>Remove blocker</button>
+          {/if}
+        </div>
       {/each}
     {/if}
   {/each}

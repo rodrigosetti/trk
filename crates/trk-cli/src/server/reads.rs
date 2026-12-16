@@ -13,12 +13,13 @@ use axum::{Json, Router};
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
+use trk_app::issues::{Catalog, IssueChange, Preview, Selection, inspect};
 use trk_app::operations::{Operation, Principal};
-use trk_app::{Changes, POLL, activity, detail, snapshot};
+use trk_app::{Changes, POLL, activity, snapshot};
 use trk_core::dashboard::Dashboard;
 use trk_core::operation::Outcome;
-use trk_core::view::With;
-use trk_core::{Code, Error, Result, Store};
+use trk_core::repository::Checkout;
+use trk_core::{Code, Error, Result, Store, StoreOpts};
 use uuid::Uuid;
 
 use super::auth::{Access, Auth, Failure, Session, single};
@@ -112,7 +113,7 @@ fn encode(value: &impl Serialize) -> Result<Bytes> {
 }
 
 impl Reader {
-    fn writer(&mut self) -> Result<&mut Store> {
+    fn writer(&mut self) -> Result<(&mut Store, &Env)> {
         if self.writer.is_none() {
             // Separate connection: data_version also observes our own writes.
             let store = Store::open(&self.env.loc.home.db, self.store.opts.clone())?;
@@ -120,7 +121,7 @@ impl Reader {
             store.conn().pragma_update(None, "synchronous", "FULL")?;
             self.writer = Some(store);
         }
-        Ok(self.writer.as_mut().unwrap())
+        Ok((self.writer.as_mut().unwrap(), &self.env))
     }
 
     fn current(&mut self) -> Result<&mut (Dashboard, Option<Bytes>)> {
@@ -155,15 +156,7 @@ impl Reader {
                 let dash = snapshot(&self.store, &self.env, Some(&repository.checkout))?;
                 return Ok((encode(&dash)?, Some(dash.etag)));
             }
-            Read::Issue(id) => {
-                let with = With {
-                    deps: true,
-                    notes: true,
-                    events: true,
-                    claims: true,
-                };
-                encode(&self.store.read(None, |c| detail(c, &id, with))?)?
-            }
+            Read::Issue(id) => encode(&self.store.read(None, |c| inspect(c, &id))?)?,
             Read::Activity(Some(id)) => {
                 encode(&self.store.read(None, |c| activity(c, Some(&id)))?)?
             }
@@ -197,11 +190,14 @@ impl Service {
                 Code::BadArgs | Code::BadQuery | Code::AmbiguousReference => {
                     StatusCode::BAD_REQUEST
                 }
-                Code::InvalidField => StatusCode::UNPROCESSABLE_ENTITY,
+                Code::InvalidField | Code::ConfigInvalid => StatusCode::UNPROCESSABLE_ENTITY,
                 Code::NotPermitted | Code::NotClaimant => StatusCode::FORBIDDEN,
-                Code::InvalidState | Code::ClaimedByOther | Code::Blocked | Code::Cycle => {
-                    StatusCode::CONFLICT
-                }
+                Code::InvalidState
+                | Code::StaleIssue
+                | Code::StaleCatalog
+                | Code::ClaimedByOther
+                | Code::Blocked
+                | Code::Cycle => StatusCode::CONFLICT,
                 Code::Busy => StatusCode::SERVICE_UNAVAILABLE,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
@@ -233,6 +229,62 @@ impl Service {
     }
 }
 
+fn filing_opts(env: &Env, checkout: Option<&Checkout>) -> Result<StoreOpts> {
+    let selected = match checkout {
+        Some(checkout) => {
+            checkout.check_metadata()?;
+            env.for_repository(checkout)?
+        }
+        None => env.reload()?,
+    };
+    selected.installation_opts()
+}
+
+fn human(session: &Session) -> Result<&str> {
+    match &session.principal {
+        Principal::Human { actor } if session.active() => Ok(actor),
+        _ => Err(Error::new(Code::NotPermitted, "human session required")),
+    }
+}
+
+pub(super) async fn catalog(
+    State(auth): State<Auth>,
+    Extension(session): Extension<Arc<Session>>,
+    Json(selection): Json<Selection>,
+) -> Result<Response, Failure> {
+    auth.service
+        .call(move |reader| {
+            human(&session)?;
+            let catalog =
+                Catalog::select(selection, |checkout| filing_opts(&reader.env, checkout))?;
+            reader
+                .store
+                .read(None, |c| Ok(json(encode(&catalog.describe(c)?)?)))
+        })
+        .await
+}
+
+pub(super) async fn preview(
+    State(auth): State<Auth>,
+    Extension(session): Extension<Arc<Session>>,
+    Json(change): Json<IssueChange>,
+) -> Result<Json<Preview>, Failure> {
+    auth.service
+        .call(move |reader| {
+            let actor = human(&session)?;
+            let (writer, env) = reader.writer()?;
+            change
+                .preview(
+                    writer,
+                    actor,
+                    |checkout| filing_opts(env, checkout),
+                    || human(&session).map(|_| ()),
+                )
+                .map(Json)
+        })
+        .await
+}
+
 pub(super) async fn operation(
     State(auth): State<Auth>,
     Extension(session): Extension<Arc<Session>>,
@@ -253,12 +305,19 @@ pub(super) async fn operation(
     let service = auth.service.clone();
     service
         .call(move |reader| {
-            let result = op.execute(reader.writer()?, &session.principal, id, || {
-                if !session.active() {
-                    return Err(Error::new(Code::NotPermitted, "session ended"));
-                }
-                Ok(())
-            })?;
+            let (writer, env) = reader.writer()?;
+            let result = op.execute(
+                writer,
+                &session.principal,
+                id,
+                |checkout| filing_opts(env, checkout),
+                || {
+                    if !session.active() {
+                        return Err(Error::new(Code::NotPermitted, "session ended"));
+                    }
+                    Ok(())
+                },
+            )?;
             Ok(match result {
                 Outcome::Recorded(data) => Ok(Json(data)),
                 Outcome::Dispatch(managed) => Ok(Json(

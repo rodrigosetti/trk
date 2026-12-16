@@ -41,6 +41,8 @@ pub enum Code {
     NotInstalled,
     InvalidField,
     InvalidState,
+    StaleIssue,
+    StaleCatalog,
     Blocked,
     Cycle,
     ConfigInvalid,
@@ -64,6 +66,8 @@ impl Code {
             Code::NotInstalled => "not_installed",
             Code::InvalidField => "invalid_field",
             Code::InvalidState => "invalid_state",
+            Code::StaleIssue => "stale_issue",
+            Code::StaleCatalog => "stale_catalog",
             Code::Blocked => "blocked",
             Code::Cycle => "cycle",
             Code::ConfigInvalid => "config_invalid",
@@ -81,7 +85,12 @@ impl Code {
             Code::Internal | Code::DbCorrupt | Code::NewerDatabase | Code::UnsupportedDatabase => 1,
             Code::BadArgs | Code::BadQuery | Code::AmbiguousReference => 2,
             Code::NotFound | Code::NotInstalled => 3,
-            Code::InvalidField | Code::InvalidState | Code::Cycle | Code::ConfigInvalid => 4,
+            Code::InvalidField
+            | Code::InvalidState
+            | Code::StaleIssue
+            | Code::StaleCatalog
+            | Code::Cycle
+            | Code::ConfigInvalid => 4,
             Code::ClaimedByOther
             | Code::NotClaimant
             | Code::Blocked

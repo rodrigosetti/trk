@@ -1,8 +1,10 @@
+use crate::issues::IssueChange;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use trk_core::operation::{Managed, Outcome};
+use trk_core::repository::Checkout;
 use trk_core::run::RunAuthority;
-use trk_core::{Code, Ctx, Error, Result, Store};
+use trk_core::{Code, Ctx, Error, Result, Store, StoreOpts};
 use uuid::Uuid;
 
 /// Never deserialize a principal. The home owner pairs locally; only that
@@ -58,6 +60,8 @@ pub enum Operation {
         run_id: String,
         generation: i64,
     },
+    #[serde(untagged)]
+    Issue(Box<IssueChange>),
 }
 
 impl Operation {
@@ -68,7 +72,8 @@ impl Operation {
         store: &mut Store,
         principal: &Principal,
         id: Uuid,
-        check_session: impl FnOnce() -> Result<()>,
+        load: impl FnOnce(Option<&Checkout>) -> Result<StoreOpts>,
+        check_session: impl Fn() -> Result<()>,
     ) -> Result<Outcome<Managed>> {
         let (actor, authority) = match principal {
             Principal::Human { actor } => (actor, None),
@@ -90,7 +95,14 @@ impl Operation {
             }
             Principal::Reader => return Err(denied()),
         };
+        check_session()?;
         store.opts.run_authority = authority;
+        // Resolve Git and manifests outside the write lock, but only after
+        // scope checks. A failed lookup must not mask a committed receipt.
+        let catalog = match &self {
+            Self::Issue(change) => change.resolve(store, load),
+            _ => Ok(None),
+        };
         store.operation(
             actor,
             id,
@@ -100,6 +112,10 @@ impl Operation {
                 principal.validate(c)
             },
             |c| match &self {
+                Self::Issue(change) => {
+                    let id = change.apply(c, catalog?.as_ref())?;
+                    Ok(Outcome::Recorded(json!({"id": id})))
+                }
                 Self::Note {
                     issue,
                     body,

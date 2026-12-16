@@ -1,12 +1,18 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { follow, pair } from './api';
-  import { groups, issueLink, repository, timestamp, type Snapshot } from './model';
+  import { follow, identify, pair } from './api';
+  import { groups, issueLink, repository, timestamp, type Receipt, type Snapshot } from './model';
+  import type { Action } from './operations';
+  import Editor from './Editor.svelte';
   import Issue from './Issue.svelte';
 
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
   let token = $state('');
+  let actor = $state('');
+  let editor = $state.raw<Action>();
+  let refresh = $state(0);
+  let notice = $state('');
   let code = $state('');
   let pairing = $state(false);
   let error = $state('');
@@ -47,7 +53,15 @@
     const session = pair(code);
     code = '';
     try {
-      token = await session;
+      const bearer = await session;
+      const principal = await identify(bearer);
+      const identity = principal.kind === 'human' ? principal.actor : '';
+      if (editor && actor !== identity) {
+        error = `Pair as ${actor} to continue this draft.`;
+        return;
+      }
+      actor = identity;
+      token = bearer;
     } catch {
       error = `Pairing failed. Run ${pairCommand} for a fresh code.`;
     } finally {
@@ -59,6 +73,19 @@
     token = '';
     snapshot = undefined;
     error = `Session ended. Run ${pairCommand} to pair again.`;
+  }
+
+  function start(action: Action) {
+    notice = '';
+    editor = action;
+  }
+
+  function saved(receipt: Receipt) {
+    const id = 'id' in receipt ? receipt.id : editor?.issue?.id;
+    editor = undefined;
+    if ('name' in receipt) notice = `Created epic “${receipt.name}”.`;
+    else if (id === selected) refresh++;
+    else if (id) location.hash = issueLink(route, id);
   }
 
   $effect(() => {
@@ -113,7 +140,7 @@
   }
 
   function keys(event: KeyboardEvent) {
-    if (!snapshot || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (editor || !snapshot || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === 'Escape') {
       if (selected) location.hash = issueLink(route, null);
       else { search = ''; filter?.blur(); }
@@ -148,9 +175,9 @@
   </div>
 </header>
 <main>
-  {#if !token}
+  {#snippet pairForm()}
     <form class="pair" onsubmit={connect} autocomplete="off">
-      <div class="eyebrow">{tailnet ? 'Tailnet' : 'Local'} · read only</div>
+      <div class="eyebrow">Local · {editor ? 'Draft held in this tab' : 'Private session'}</div>
       <h1>Pair with trk</h1>
       <p>Paste the one-use code from your terminal within 60 seconds. Check that the address matches the printed URL.</p>
       <label>Pairing code <input type="password" required autocomplete="off" bind:value={code} /></label>
@@ -158,6 +185,9 @@
       {#if error}<p role="alert">{error}</p>{/if}
       <p class="hint">Need a new code? Run <code>{pairCommand}</code> in another terminal.</p>
     </form>
+  {/snippet}
+  {#if !token}
+    {#if !editor}{@render pairForm()}{/if}
   {:else if snapshot}
     <details class="health">
       <summary>Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
@@ -174,7 +204,19 @@
     </details>
     <div class="workspace" class:inspecting={selected}>
       <div class="board">
-        <div class="heading"><h1>Work</h1><span>{rows.length} issues · read only</span></div>
+        <div class="heading">
+          <h1>Work</h1><span>{rows.length} issues</span>
+          {#if actor}
+            <div class="actions">
+              <button class="secondary" onclick={() => start({ kind: 'create_epic' })}>New epic</button>
+              <button onclick={() => start({ kind: 'create' })}>New issue</button>
+            </div>
+          {/if}
+        </div>
+        <div class="identity">
+          {actor ? `Writing as ${actor}` : 'Read only · no human identity configured'}
+        </div>
+        {#if notice}<p role="status">{notice}</p>{/if}
         <div class="filters">
           <select aria-label="Repository" value={repo} onchange={e => setFilter('repo', e.currentTarget.value)}>
             <option value="">All repositories</option><option value="none">No repository</option>
@@ -212,7 +254,9 @@
       <aside>
         {#if selected}
           <a id="back" href={issueLink(route, null)}>← Back to work</a>
-          {#key selected}<Issue id={selected} {route} {token} {snapshot} {expire} />{/key}
+          {#key selected}
+            <Issue id={selected} {route} {token} {snapshot} {expire} {refresh} {actor} {start} />
+          {/key}
         {:else}
           <h2>Recent activity</h2>
           {#each snapshot.activity as event (event.seq)}
@@ -225,5 +269,9 @@
         {/if}
       </aside>
     </div>
-  {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : `Waiting for the server. If it restarted, run ${pairCommand} again.`}</p>{/if}
+  {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : 'Waiting for the local server. If it restarted, run trk dashboard again.'}</p>{/if}
+  {#if editor}
+    <Editor action={editor} {token} {actor} {expire} {saved} {pairForm}
+      repositories={snapshot?.repositories ?? []} cancel={() => editor = undefined} />
+  {/if}
 </main>

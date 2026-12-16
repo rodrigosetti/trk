@@ -4,8 +4,6 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
-import { createServer } from 'node:https';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, webkit } from 'playwright-core';
@@ -18,6 +16,7 @@ const target = resolve('../target');
 mkdirSync(target, { recursive: true });
 const root = mkdtempSync(target + '/console-');
 const tracker = root + '/tracker';
+const email = 'operator@example.org';
 const env = {
   HOME: root, TRK_HOME: tracker, TRK_ACTOR: 'agent:browser:smoke', TMPDIR: root,
   PATH: root + '/tools', GIT_CEILING_DIRECTORIES: root, GIT_CONFIG_NOSYSTEM: '1',
@@ -65,6 +64,10 @@ async function privateProxy() {
 }
 try {
   mkdirSync(env.PATH);
+  symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), env.PATH + '/git');
+  // Install discovers the operator only from this throwaway HOME. CLI writes
+  // still use the separate fixture agent, including edits racing Chrome.
+  writeFileSync(root + '/.gitconfig', `[user]\nemail = ${email}\n`);
   assert(cli('install').db_created);
   cli('epic', 'create', 'routing');
   cli('epic', 'create', 'independent');
@@ -229,6 +232,8 @@ try {
   await page.getByRole('link', { name: /Back to work/ }).click();
   await issueRow(first).waitFor();
   assert(await fits());
+  await exerciseWrites(page, blocked.repository);
+  assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
   assert.deepEqual(errors, []);
   assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) && !r.includes(secret) && !r.includes(second))));
   const after = cli('dashboard');
@@ -245,4 +250,186 @@ try {
     await stopped;
   }
   rmSync(root, { recursive: true, force: true });
+}
+
+async function exerciseWrites(page, repository) {
+  const human = 'human:' + email;
+  const operations = '**/api/v1/operations';
+  const aside = page.locator('aside');
+  const dialog = page.getByRole('dialog');
+  const field = name => dialog.getByLabel(name, { exact: true });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const click = name => button(name).click();
+  const confirm = async () => {
+    await click('Confirm');
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  const preview = async () => {
+    await click('Preview');
+    await button('Confirm').waitFor();
+  };
+  const save = async () => { await preview(); await confirm(); };
+  const detail = title => aside.getByRole('heading', { name: title, exact: true }).waitFor();
+  const byTitle = title => cli('list').filter(issue => issue.title === title);
+  const lookups = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/api/v1/catalog')) {
+      const { checkout } = request.postDataJSON();
+      if (checkout) lookups.push(checkout);
+    }
+  });
+
+  // A board filter must not opt the user into a checkout, even on mobile.
+  await page.getByLabel('Repository').selectOption(repository.id);
+  await page.locator('.ready .row').waitFor({ state: 'hidden' });
+  await click('New issue');
+  const independent = 'Compare ferry timetables';
+  await field('Title').fill(independent);
+  await field('question').fill('Which crossing is faster?');
+  await field('scope').fill('Compare weekday schedules.');
+  assert.equal(await field('Checkout path').inputValue(), '');
+  assert.equal(await field('Type').inputValue(), 'research');
+  assert(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
+  await page.screenshot({ path: target + '/console-create.png' });
+  await preview();
+  assert.deepEqual(byTitle(independent), []);
+
+  // Let the real server commit, then lose only its response. Retrying must
+  // replay the same intent, not create a second issue with the same answers.
+  let lost;
+  await page.route(operations, async route => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    lost = { ok: response.ok(), request: route.request() };
+    await route.abort();
+  }, { times: 1 });
+  await click('Confirm');
+  await button('Retry same request').waitFor();
+  assert(lost.ok);
+  const [created] = byTitle(independent);
+  assert.equal(created.repository, null);
+  assert.equal(created.created_by, human);
+  const [retry] = await Promise.all([page.waitForResponse(operations), click('Retry same request')]);
+  assert(retry.ok());
+  const key = lost.request.headers()['idempotency-key'];
+  assert(key);
+  assert.equal(retry.request().headers()['idempotency-key'], key);
+  assert.equal(retry.request().postData(), lost.request.postData());
+  await detail(independent);
+  assert.deepEqual(byTitle(independent).map(issue => issue.id), [created.id]);
+  await aside.getByText('Which crossing is faster?', { exact: true }).waitFor();
+  await page.getByRole('link', { name: /Back to work/ }).click();
+  await page.setViewportSize({ width: 1200, height: 840 });
+
+  await click('New epic');
+  await field('Name').fill('departures');
+  await field('Description').fill('Reliable sailing times');
+  await confirm();
+  assert.equal(cli('epic', 'list').find(epic => epic.name === 'departures').created_by, human);
+
+  await click('New issue');
+  const title = 'Publish ferry times';
+  await field('Checkout path').fill(repository.primary_root);
+  await dialog.getByText(/\.trk\/config\.toml/).first().waitFor();
+  assert.deepEqual(lookups, []);
+  await click('Trust and load');
+  await field('acceptance_criteria').fill('Times match the posted schedule.');
+  assert.deepEqual(lookups, [repository.primary_root]);
+  await field('Title').fill(title);
+  await field('scope').fill('Show the next sailing.');
+  await field('Priority').selectOption('P1');
+  await field('Epic').selectOption({ label: 'departures' });
+  await field('Tags').fill('timetable');
+  await save();
+  await detail(title);
+  const [ticket] = byTitle(title);
+  const show = () => cli('show', ticket.id);
+  assert.equal(ticket.repository.id, repository.id);
+  assert.equal(ticket.epic, 'departures');
+  assert.equal(ticket.priority, 'P1');
+  assert.deepEqual(ticket.tags, ['timetable']);
+  assert.equal(ticket.content.answers.acceptance_criteria, 'Times match the posted schedule.');
+
+  // Interleave the CLI edit after the preview, while the POST is in flight.
+  // SSE cannot make this test accidentally send the newer revision instead.
+  await click('Edit issue');
+  await click('Trust and load');
+  await field('Type').selectOption('bug');
+  const draft = 'Correct ferry times';
+  const sailing = 'Harbor = east\nDepart 09:05';
+  await field('Title').fill(draft);
+  await field('sailing').fill(sailing);
+  await field('observed_delay').fill('15 minutes');
+  await preview();
+  await page.route(operations, async route => {
+    cli('edit', ticket.id, '--title', 'Publish weekday ferry times');
+    await route.continue();
+  }, { times: 1 });
+  await click('Confirm');
+  await dialog.getByRole('alert').filter({ hasText: 'stale_issue' }).waitFor();
+  assert.equal(show().title, 'Publish weekday ferry times');
+  assert.equal(await field('Title').inputValue(), draft);
+  assert.equal(await field('sailing').inputValue(), sailing);
+  await page.screenshot({ path: target + '/console-stale.png' });
+  await click('Use latest revision');
+  const merged = 'Correct weekday ferry times';
+  await field('Title').fill(merged);
+  await save();
+  await detail(merged);
+  const edited = show();
+  assert.equal(edited.type, 'bug');
+  assert.deepEqual(edited.content.answers, { sailing, observed_delay: '15 minutes' });
+  const edits = cli('log', ticket.id).filter(e => e.op === 'set');
+  assert.deepEqual(edits.map(e => [e.actor, e.payload.changes.title?.to, e.payload.changes.epic?.to]), [
+    [human, undefined, 'departures'], [env.TRK_ACTOR, 'Publish weekday ferry times', undefined], [human, merged, undefined],
+  ]);
+
+  await click('Add note');
+  const note = 'Checked the harbor notice.';
+  await field('Note').fill(note);
+  await confirm();
+  await aside.getByText(note, { exact: true }).waitFor();
+  assert.deepEqual(show().notes.map(n => [n.actor, n.body]), [[human, note]]);
+  await click('Add link');
+  const url = 'https://example.org/departures';
+  await field('URL').fill(url);
+  await field('Label').fill('Schedule');
+  await save();
+  const link = aside.getByRole('link', { name: /Schedule/ });
+  assert.equal(await link.getAttribute('href'), url);
+  await click('Remove link');
+  await save();
+  await link.waitFor({ state: 'hidden' });
+  assert.deepEqual(show().links ?? [], []);
+
+  await click('Add blocker');
+  await field('Blocker ID').fill(created.id);
+  await preview();
+  await dialog.getByText(/Not ready/).waitFor();
+  assert(show().derived.ready);
+  await confirm();
+  const blocker = aside.getByRole('link', { name: new RegExp(independent) });
+  await blocker.waitFor();
+  assert.deepEqual(show().derived.blocked_by, [created.id]);
+  await click('Remove blocker');
+  await save();
+  await blocker.waitFor({ state: 'hidden' });
+  assert(show().derived.ready);
+
+  for (const [action, state] of [
+    ['Claim', 'claimed'], ['Release', 'open'], ['Claim', 'claimed'],
+    ['Close issue', 'closed'], ['Reopen', 'open'],
+  ]) {
+    await click(action);
+    if (action !== 'Claim') await field('Message').fill(`${action}: schedule review`);
+    await save();
+    const outcome = state === 'closed' ? 'closed (done)' : state;
+    await aside.locator('.eyebrow').filter({ hasText: `· ${outcome}` }).waitFor();
+    const current = show();
+    assert.equal(current.state, state);
+    if (state === 'claimed') assert.equal(current.claim.actor, human);
+    if (state === 'closed') assert.equal(current.close_reason, 'done');
+  }
+  await aside.locator('details.activity summary').getByText(human, { exact: true }).first().waitFor();
+  const events = cli('log', ticket.id);
+  assert.deepEqual(events.filter(e => e.actor !== human).map(e => [e.op, e.actor]), [['set', env.TRK_ACTOR]]);
 }

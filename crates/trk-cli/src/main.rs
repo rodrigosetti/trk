@@ -565,7 +565,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ServerCmd,
     },
-    /// Open the live, read-only web dashboard for this installation
+    /// Open the live web dashboard for this installation
     #[command(
         visible_alias = "dash",
         after_help = "Paste the one-use code in the browser. The first terminal serves until Ctrl-C.\n\

@@ -51,7 +51,7 @@ impl Console {
             .split_once("\r\n\r\n")
             .filter(|(headers, _)| headers.starts_with("HTTP/1.0 200 "))
             .and_then(|(_, body)| serde_json::from_str::<Pairing>(body).ok())
-            .filter(|p| p.console == 1)
+            .filter(|p| p.console == super::auth::CONSOLE_VERSION)
             .ok_or_else(|| Error::new(Code::InvalidState, "incompatible dashboard service; stop the foreground server and run trk dashboard again"))?;
         self.open(pairing)
     }
