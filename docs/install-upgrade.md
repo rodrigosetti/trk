@@ -26,12 +26,13 @@ See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) 
 
 ### Try the web dashboard
 
-**Minimum for writes:** a build with `dashboard --no-open` and console generation 2
-(local API v1, OpenAPI document version 1.2), using the current per-user SQLite **30** home and JSON schema
+**For session controls:** use a build with `dashboard --no-open` and console generation 3
+(local API v1, OpenAPI document version 1.3), using the current per-user SQLite **30** home and JSON schema
 12. Check `--version` against the candidate revision and `dashboard --help`
 for `--terminal`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,
-extension, agent launcher or internet connection is needed.
+extension or internet connection is needed to browse. Launching requires a
+configured [launcher and harness](launchers.md).
 
 1. Keep your coordinating CLI and `PATH` unchanged. Unpack the matching
    archive separately and set `candidate` to the **absolute path** of its
@@ -84,11 +85,18 @@ extension, agent launcher or internet connection is needed.
    Reloading loses in-memory drafts and retry information. If the tab or
    server is gone, inspect the list, issue and actor history before deciding
    what remains; see [API recovery](json.md#sessions-and-writes).
-9. **Rollback:** close the tab and interrupt the foreground owner with
+9. **Sessions:** on a ready issue, choose **Preview launch**, a profile and,
+   for Rex, the full destination session ID. **Check destination** before
+   trusting the primary checkout, workspace and landing. **Launch session**
+   starts real work. The resulting link selects this attempt even if a
+   later run replaces it. Sending text never restores a claim. Use **Resume
+   session** only to authorize the original live waiting agent to continue.
+   [Session controls](json.md#session-controls) require a paired human operator.
+10. **Rollback:** close the tab and interrupt the foreground owner with
    Ctrl-C. Use `"$candidate" dashboard --terminal` for the deprecated
    interactive controls or return to the original CLI. No data conversion,
    queue revival, worker activation or settings change is needed. This
-   does not undo committed writes.
+   does not undo committed writes or stop already launched sessions.
 
 **Readiness evidence:** the [packaged browser trial](development.md#web-console)
 passed on macOS arm64 with Chrome 158 at 1200×840 and 340×680. It covered

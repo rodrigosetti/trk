@@ -2,11 +2,14 @@
 
 use super::*;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use trk_agent::plan::{
     Availability, AvailabilityKind, CompileInput, Overrides, RunPlan, SessionContext,
 };
+use trk_app::launch::{Destination, Launch, Preview};
 use trk_core::config_v2::Workspace;
 use trk_core::repository::Repository;
+use uuid::Uuid;
 
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     let mut evaluated = 0;
@@ -27,10 +30,7 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
                 }
             }
         },
-        env.loc
-            .project_git
-            .as_ref()
-            .map_or(&env.loc.home.dir, |git| &git.primary),
+        launcher::launch_cwd(env),
     );
     for candidate in plan.launchers.iter_mut().take(evaluated) {
         if let Some(decision) = plan.availability.iter().find(|decision| {
@@ -185,6 +185,118 @@ fn receipt(plan: &RunPlan, identity: &Value, status: &str, delivery: &str) -> Va
     })
 }
 
+#[derive(Default)]
+struct Admission<'a> {
+    worker: Option<(&'a str, usize, bool)>,
+    selection_query: Option<&'a str>,
+    replacement: Option<Replacement<'a>>,
+    browser: Option<Browser<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct Browser<'a> {
+    destination: Option<&'a Destination>,
+    approval: Option<&'a str>,
+}
+
+pub(crate) fn browser_preview(
+    env: &Env,
+    store: &trk_core::Store,
+    request: &Preview,
+) -> Result<Value> {
+    Browser {
+        destination: request.destination.as_ref(),
+        approval: None,
+    }
+    .run(env, store, &request.issue)
+}
+
+pub(crate) fn browser_launch(
+    env: &Env,
+    store: &trk_core::Store,
+    request: &Launch,
+) -> Result<Value> {
+    Browser {
+        destination: Some(&request.destination),
+        approval: Some(&request.approval),
+    }
+    .run(env, store, &request.issue)
+}
+
+impl Browser<'_> {
+    fn run(self, env: &Env, store: &trk_core::Store, id: &str) -> Result<Value> {
+        if ActorId::parse(env.actor()?)?.is_agent() {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "only a paired human can launch browser sessions",
+            ));
+        }
+        let args = RunArgs {
+            dry_run: self.approval.is_none(),
+            ..Default::default()
+        };
+        let admission = Admission {
+            browser: Some(self),
+            ..Default::default()
+        };
+        let Out::Data(data) = execute(env, store, &args, id, admission)? else {
+            unreachable!("browser runs return compact data")
+        };
+        Ok(data)
+    }
+}
+
+fn stale_preview() -> Error {
+    Error::new(
+        Code::StaleIssue,
+        "launch preview no longer matches this issue, configuration or destination",
+    )
+    .with_hint("review a fresh preview before launching")
+}
+
+/// Carry the server-generated prospective identity through approval so even
+/// scratch paths and identity-dependent harness templates render identically.
+/// Hash the loaded sources (including imports), not a second read of the files
+/// or a redacted inspection that omits executable values. Restarting the server
+/// invalidates outstanding previews, not durable runs or operation receipts.
+fn approval(
+    env: &Env,
+    uuid: &str,
+    revision: i64,
+    plan: &RunPlan,
+    identity: &Value,
+    launcher: &Launcher,
+    reuse: bool,
+) -> Result<String> {
+    static SERVER: std::sync::LazyLock<Uuid> = std::sync::LazyLock::new(Uuid::new_v4);
+    let mut hash = Sha256::new();
+    let config = &env.schema2;
+    for graph in config.user.iter().chain([&config.project]) {
+        for (id, _) in graph.bundles() {
+            hash.update(serde_json::to_vec(id)?);
+            hash.update(Sha256::digest(graph.source(id).as_bytes()));
+        }
+    }
+    hash.update(serde_json::to_vec(&(
+        uuid,
+        revision,
+        &plan.issue,
+        &plan.provenance.manifests,
+        &plan.workspace,
+        worktree_identity(&plan.workspace.cwd)?,
+        reuse,
+        &plan.base,
+        &plan.execution,
+        &plan.gates,
+        identity,
+        &launcher.rex_target,
+    ))?);
+    hash.update(SERVER.as_bytes());
+    let mut token = format!("{uuid}:");
+    data_encoding::HEXLOWER.encode_append(&hash.finalize(), &mut token);
+    Ok(token)
+}
+
 pub(super) fn run(
     env: &Env,
     read_store: &trk_core::Store,
@@ -194,6 +306,33 @@ pub(super) fn run(
     selection_query: Option<&str>,
     replacement: Option<Replacement<'_>>,
 ) -> Result<Out> {
+    execute(
+        env,
+        read_store,
+        args,
+        id,
+        Admission {
+            worker,
+            selection_query,
+            replacement,
+            browser: None,
+        },
+    )
+}
+
+fn execute(
+    env: &Env,
+    read_store: &trk_core::Store,
+    args: &RunArgs,
+    id: &str,
+    admission: Admission<'_>,
+) -> Result<Out> {
+    let Admission {
+        worker,
+        selection_query,
+        replacement,
+        browser,
+    } = admission;
     let queue_replacement = matches!(&replacement, Some(Replacement::Queue(_)));
     let sponsor = if queue_replacement {
         trk_core::wake::QUEUE_WAKE_ACTOR
@@ -205,18 +344,19 @@ pub(super) fn run(
     // raw snapshot file descriptors can release another Store's POSIX locks.
     // This read transaction ends before compilation, claims or external work.
     let (mut issue, epics, revision) = read_store.read(Some(sponsor), |c| {
-        Ok((
-            c.show(
-                id,
-                With {
-                    deps: true,
-                    notes: true,
-                    ..Default::default()
-                },
-            )?,
-            c.epics(false)?,
-            c.issue_revision(id)?,
-        ))
+        let issue = trk_app::detail(
+            c,
+            id,
+            With {
+                deps: true,
+                notes: true,
+                ..Default::default()
+            },
+        )?;
+        if browser.is_some() {
+            require_ready(&issue)?;
+        }
+        Ok((json!(issue), c.epics(false)?, c.issue_revision(id)?))
     })?;
     let repository = issue
         .get("repository")
@@ -233,7 +373,14 @@ pub(super) fn run(
     };
     let env = selected_env.as_ref().unwrap_or(env);
     let config = &env.schema2;
-    let launch_id = uuid::Uuid::new_v4();
+    let submitted = browser.and_then(|request| request.approval);
+    let launch_id = match submitted {
+        Some(token) => token
+            .split_once(':')
+            .and_then(|(id, _)| Uuid::parse_str(id).ok())
+            .ok_or_else(stale_preview)?,
+        None => Uuid::new_v4(),
+    };
     let uuid = launch_id.to_string();
     let paths = env.loc.run_paths(
         config,
@@ -310,7 +457,6 @@ pub(super) fn run(
     let agent_name = preliminary.agent.reference.identity.name.clone();
     let actor = format!("agent:{harness_name}:{uuid}");
     ActorId::parse(&actor)?;
-    let mut selected = None;
     let mut decisions = preliminary;
     if let Some(target) = &decisions.workspace.configuration
         && (worktree_identity(target)? != *target
@@ -325,10 +471,18 @@ pub(super) fn run(
         )
         .with_issue(id));
     }
-    if !args.dry_run && !args.print && !args.foreground {
-        selected = Some(choose_launcher(&mut decisions, env)?);
-    }
-    let naming = selected.clone().unwrap_or_default();
+    let selected = match browser {
+        Some(request) => request
+            .destination
+            .map(|destination| launcher::explicit(env, destination))
+            .transpose()?,
+        None if !args.dry_run && !args.print && !args.foreground => {
+            Some(choose_launcher(&mut decisions, env)?)
+        }
+        None => None,
+    };
+    let defaults = Launcher::default();
+    let naming = selected.as_ref().unwrap_or(&defaults);
     let project = checkout
         .and_then(Path::file_name)
         .unwrap_or_default()
@@ -352,7 +506,7 @@ pub(super) fn run(
     for (target, source) in plan.launchers.iter_mut().zip(decisions.launchers) {
         target.availability = source.availability;
     }
-    if !args.dry_run && !args.print {
+    if selected.is_some() {
         qualify_launch(&harness_name, selected.as_ref())?;
     }
     if let Some(old) = replacement
@@ -387,11 +541,16 @@ pub(super) fn run(
         ));
     }
     let branch = plan.workspace.worktree.as_ref().and(branch.as_deref());
-    if let (Some(checkout), Some(worktree), Some(branch)) =
+    let reuse = if let (Some(checkout), Some(worktree), Some(branch)) =
         (checkout, &plan.workspace.worktree, branch)
     {
-        launch_worktree(checkout, worktree, id, branch, reuse_worktree)?;
-    }
+        matches!(
+            launch_worktree(checkout, worktree, id, branch, reuse_worktree)?,
+            WorktreePlan::Reuse
+        )
+    } else {
+        false
+    };
     if queue_replacement
         && plan.execution.send_briefing
         && selected
@@ -419,6 +578,56 @@ pub(super) fn run(
     if branch.is_some() {
         identity["verification"] = json!(crate::gates::verification_pin(env));
     }
+    if let Some(request) = browser {
+        let token = selected
+            .as_ref()
+            .map(|launcher| approval(env, &uuid, revision, &plan, &identity, launcher, reuse))
+            .transpose()?;
+        if args.dry_run {
+            let mut data = receipt(&plan, &identity, "preview", "not_started");
+            data["manifests"] = json!(plan.provenance.manifests);
+            data["profiles"] = Value::Array(
+                plan.launchers
+                    .iter()
+                    .map(|candidate| {
+                        json!({
+                            "name": candidate.name,
+                            "rex": matches!(candidate.profile.driver, Some(trk_core::config_v2::settings::LauncherDriver::Rex)),
+                        })
+                    })
+                    .collect(),
+            );
+            if let Some(token) = token {
+                data["destination"] = json!(request.destination);
+                data["approval"] = json!(token);
+            }
+            return Ok(Out::Data(data));
+        }
+        if submitted != token.as_deref() {
+            return Err(stale_preview().with_issue(id));
+        }
+        // Do not let an unapproved launch run even a configured availability
+        // probe. Unlike the CLI, an unavailable selection never falls through.
+        let launcher = selected.as_ref().expect("approved named launcher");
+        if !launcher.is_rex() && !launcher.is_available() {
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                "selected launcher is unavailable",
+            ));
+        }
+        for candidate in &mut plan.launchers {
+            if Some(&candidate.name) == launcher.name.as_ref() {
+                candidate.availability = Availability::Available;
+            }
+        }
+        for candidate in &mut plan.availability {
+            if matches!(candidate.kind, AvailabilityKind::Launcher)
+                && Some(&candidate.name) == launcher.name.as_ref()
+            {
+                candidate.availability = Availability::Available;
+            }
+        }
+    }
     if args.dry_run {
         let data = if args.full {
             let mut snapshot = plan.inspection();
@@ -443,6 +652,12 @@ pub(super) fn run(
             Availability::Unavailable
         };
         if !available {
+            if browser.is_some() {
+                return Err(Error::new(
+                    Code::ConfigInvalid,
+                    "selected harness is not executable on the launch PATH",
+                ));
+            }
             return Err(Error::new(
                 Code::ConfigInvalid,
                 format!(
@@ -462,7 +677,7 @@ pub(super) fn run(
     let mut snapshot = plan.inspection();
     snapshot["identity"] = identity.clone();
     snapshot["run_id"] = json!(uuid);
-    let mut store = launch_store(env)?;
+    let mut store = launch_store(env, browser.is_some())?;
     let claim_opts = ClaimOpts {
         lease: None,
         worktree: plan
@@ -745,7 +960,7 @@ pub(super) fn run(
             Ok(result) => result,
             // A replacement already started. Report its identity even when
             // instructions could not be delivered, so it is not retried.
-            Err(error) if replacement.is_some() => (false, error.to_string()),
+            Err(error) if replacement.is_some() || browser.is_some() => (false, error.to_string()),
             Err(error) => return Err(error),
         };
         if !ok {
@@ -793,6 +1008,9 @@ pub(super) fn run(
     data["placement"] = json!(placement);
     data["warnings"] = diagnostics["warnings"].clone();
     data["diagnostics"] = json!({"command": format!("trk log {id} --json")});
+    if browser.is_some() {
+        return Ok(Out::Data(data));
+    }
     if args.full {
         data = json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot});
     }

@@ -63,7 +63,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     env,
                     &id,
                     &gate,
-                    params,
+                    crate::gates::Parameters::Cli(params),
                     script_file.as_deref(),
                     on_pass.as_deref(),
                     every.as_deref(),

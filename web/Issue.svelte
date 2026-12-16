@@ -1,11 +1,13 @@
 <script lang="ts">
   import { detail } from './api';
-  import { issueLink, timestamp, type Detail, type Link, type Snapshot } from './model';
+  import { issueLink, timestamp, type Detail, type Link, type SessionAction, type SessionNotice, type Snapshot } from './model';
   import type { Action, IssueAction } from './operations';
+  import Sessions from './Sessions.svelte';
 
-  let { id, route, token, snapshot, expire, refresh, actor, start }: {
+  let { id, route, token, snapshot, expire, refresh, actor, start, steer, sessionNotice }: {
     id: string; route: URLSearchParams; token: string; snapshot: Snapshot; expire: () => void;
     refresh: number; actor: string; start: (action: Action) => void;
+    steer?: (action: SessionAction) => void; sessionNotice?: SessionNotice;
   } = $props();
   let issue = $state.raw<Detail>();
   let message = $state('Loading issue…');
@@ -61,6 +63,11 @@
   <h1>{issue.title}</h1>
   <div class="hint">{issue.repository?.primary_root ?? 'No repository'}{issue.epic ? ' / ' + issue.epic : ''}</div>
   <div class="hint">{issue.derived.ready ? 'Ready' : 'Not ready'} · Blocker mode: {issue.blocker_mode}{issue.difficulty ? ` · ${issue.difficulty}` : ''}</div>
+  {#if steer}
+    {#key sessionNotice}
+      <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} />
+    {/key}
+  {/if}
   {#if actor}
     <div class="actions issue-actions">
       <button onclick={() => act('edit')}>Edit issue</button>

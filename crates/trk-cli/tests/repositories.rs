@@ -14,11 +14,15 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::installed(&["install"])
+    }
+
+    fn installed(args: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         fs::create_dir(root.join("home")).unwrap();
         let fixture = Self { root, _dir: dir };
-        fixture.trk(&fixture.root, &["install"]);
+        fixture.trk(&fixture.root, args);
         fixture
     }
 

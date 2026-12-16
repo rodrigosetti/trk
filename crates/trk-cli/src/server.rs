@@ -83,6 +83,23 @@ fn serve(
     let mode = console.as_ref().map_or(Mode::Local, |c| c.mode);
     let local_user = (mode == Mode::Local)
         .then(|| trk_app::operations::Principal::paired(env.user.user.email.as_deref()));
+    // A browser has neither an invoking pane nor the server starter's
+    // authority. Clear these once, including for configured launcher children.
+    // SAFETY: both foreground entry points are single-threaded until scope.spawn
+    // below. This process serves until exit; it never returns to CLI dispatch.
+    for key in [
+        "REX_BLOCK",
+        "REX_CLIENT",
+        "REX_SERVER",
+        "TRK_HERDR_SPACE",
+        "TRK_ACTOR",
+        "TRK_RUN_ID",
+        "HC_TERMINAL_ID",
+        "TRK_AUTHORITY_GENERATION",
+        "TRK_NOW",
+    ] {
+        unsafe { std::env::remove_var(key) };
+    }
     let (reads, service, serve_requests) = reads::router(env, store, mode);
     std::thread::scope(|scope| {
         let network = scope.spawn(move || {
@@ -152,8 +169,8 @@ fn routes(mode: Mode, auth: &Auth, reads: Router) -> (Router, Router) {
         .route("/api/v1/bootstrap", post(auth::bootstrap))
         .with_state(auth.clone());
     let session = post(auth::exchange).get(auth::identity);
-    // The tailnet socket can only mint pairing codes. Neither it nor the
-    // Serve backend mounts the local operation or delegation handlers.
+    // The tailnet socket can only mint pairing codes. The browser's
+    // session routes still require a non-reader principal.
     if mode == Mode::Tailscale {
         let browser = Router::new()
             .route("/api/v1/session", session)

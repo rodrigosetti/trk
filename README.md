@@ -14,7 +14,8 @@ work and launch an agent in the workspace its workflow requires.
 
 `trk dashboard` opens the [live local web console](docs/install-upgrade.md#try-the-web-dashboard).
 Paste the one-use code from the terminal. With a configured user email you
-can file, edit and triage issues; otherwise the console is read-only.
+can file and triage issues, preview launches and steer sessions; otherwise
+the console is read-only.
 Use `--no-open` for a headless URL or `--terminal` for the deprecated dashboard shown below.
 For read-only access from a phone or laptop, see
 [`trk dashboard --tailscale`](docs/install-upgrade.md#private-https-with-tailscale).

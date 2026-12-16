@@ -25,13 +25,16 @@ interface Result {
 interface Issue extends Edge {
   type: string;
   epic: string | null;
-  waiting: { pending_work: string; gate?: string; phase?: string; next_run_at?: string; result?: Result } | null;
+  waiting: {
+    wait_id: string; pending_work: string; gate?: string; phase?: string; next_run_at?: string;
+    on_pass?: string; result?: Result;
+  } | null;
 }
 export interface Row extends Issue {
   group: typeof groups[number][0];
   attention: string[];
   blocked_by: Edge[];
-  session: { actor: string; agent: string | null; alive: boolean | null } | null;
+  session: { run_id?: string; actor: string; agent: string | null; alive: boolean | null } | null;
 }
 interface Activity { seq: number; issue_id: string | null; op: string; at: string; actor: string; payload: unknown }
 export interface Snapshot {
@@ -74,6 +77,48 @@ export interface Catalog {
 export interface Preview { state: string; ready: boolean; title: string }
 export type Receipt = { id: string } | { seq: number } | { name: string };
 
+export interface Destination { profile: string; session_id?: string }
+interface Workspace { kind: string; cwd: string; worktree: string | null; configuration?: string }
+export interface RunPreview {
+  issue: string; repository: Repository | null; workspace: Workspace; base: string | null;
+  agent: string; harness: string; model: string | null; reasoning: string | null;
+  routing: { workflow: string; landing: string | null };
+  manifests: ({ File: string } | { Builtin: { identifier: string; version: string; manifest: string } })[];
+  warnings: string[];
+  profiles: { name: string; rex: boolean }[];
+  destination?: Destination;
+  approval?: string;
+}
+interface RunStatus {
+  id: string; actor: string; launcher: string | null; terminal: string | null; harness: string | null;
+  authority_generation: number; phase: string; created_at: string; ended_at: string | null; outcome: string | null;
+  workspace?: Workspace; worktree: string | null; branch: string | null; session_dir?: string;
+  terminal_presence: boolean | null; harness_ready: boolean | null; harness_activity?: string;
+  claim_authority: string; recovery: string | null; waiting: Issue['waiting']; cause?: unknown; result?: Result;
+  delivery: { inbox: { message_id: string; source: string; state: string; created_at: string }[]; wake: unknown };
+}
+interface Current { run_id: string; generation: number; wait_id?: string | null }
+export interface Runs { runs: RunStatus[]; current: Current | null; can_wait: boolean }
+export interface NamedGate {
+  reference: string; description: string; disabled_reason: string | null;
+  purpose: 'completion' | 'prerequisite'; default_on_pass: 'wake' | 'close';
+  permissions: string[]; schedule: { repeat: boolean } | null; interval: string | null;
+  parameters: Record<string, {
+    type: 'integer' | 'string' | 'duration' | 'instant' | 'script';
+    description: string; required: boolean; default: string | number | null;
+    min?: string | number | null; max?: string | number | null; max_bytes?: number | null;
+  }>;
+  constraints: { exactly_one: string[][] };
+}
+export interface Gates {
+  manual: { available: boolean }; gates: NamedGate[]; disabled_reason: string | null;
+}
+export type SessionAction = { issue: Detail } & (
+  { kind: 'launch' | 'wait' } | { kind: 'send' | 'focus' | 'resume'; current: Current }
+);
+export type SessionReceipt = { id: string } | { run_id: string; briefing_delivery?: string; delivered?: true };
+export interface SessionNotice { issue: string; receipt: SessionReceipt }
+
 export function repository(repo: Repository | null) {
   return repo?.label || repo?.primary_root.split('/').pop() || 'No repository';
 }
@@ -82,10 +127,12 @@ export function timestamp(at: string) {
   return new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-export function issueLink(route: URLSearchParams, id: string | null) {
+export function issueLink(route: URLSearchParams, id: string | null, runId?: string) {
   const params = new URLSearchParams(route);
   if (id) params.set('issue', id);
   else params.delete('issue');
+  if (runId) params.set('run', runId);
+  else params.delete('run');
   return '#' + params;
 }
 

@@ -83,7 +83,11 @@ pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
     for_issue_from_store(env, id, &store)
 }
 
-fn for_issue_from_store(env: &Env, id: &str, store: &trk_core::Store) -> Result<GateDiscovery> {
+pub(crate) fn for_issue_from_store(
+    env: &Env,
+    id: &str,
+    store: &trk_core::Store,
+) -> Result<GateDiscovery> {
     let origin = Origin::read(env, id, store)?;
     let selected = env.for_issue(&origin.issue)?;
     let env = selected.as_ref().unwrap_or(env);
@@ -336,12 +340,17 @@ impl Admission {
     }
 }
 
+pub(crate) enum Parameters<'a> {
+    Cli(Vec<String>),
+    Typed(&'a BTreeMap<String, Value>),
+}
+
 /// Validate and freeze an eligible gate without invoking its executable.
 pub(crate) fn accept(
     env: &Env,
     id: &str,
     name: &str,
-    params: Vec<String>,
+    params: Parameters<'_>,
     script_file: Option<&Path>,
     on_pass: Option<&str>,
     every: Option<&str>,
@@ -677,20 +686,23 @@ pub(crate) fn accept(
 
 fn submission_inputs(
     parameters: &BTreeMap<trk_core::config_v2::Name, GateParameter>,
-    params: Vec<String>,
+    params: Parameters<'_>,
     script_file: Option<&Path>,
 ) -> Result<Vec<(String, Value)>> {
-    let mut inputs = params
-        .into_iter()
-        .map(|param| {
-            let (name, value) = param
-                .split_once('=')
-                .ok_or_else(|| trk_core::error::bad_args("--param requires NAME=JSON"))?;
-            let value = serde_json::from_str(value)
-                .map_err(|error| admission_error(format!("--param {name}: {error}")))?;
-            Ok((name.to_owned(), value))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut inputs = match params {
+        Parameters::Typed(values) => values.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        Parameters::Cli(params) => params
+            .into_iter()
+            .map(|param| {
+                let (name, value) = param
+                    .split_once('=')
+                    .ok_or_else(|| trk_core::error::bad_args("--param requires NAME=JSON"))?;
+                let value = serde_json::from_str(value)
+                    .map_err(|error| admission_error(format!("--param {name}: {error}")))?;
+                Ok((name.to_owned(), value))
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
     let mut scripts = parameters
         .iter()
         .filter(|(_, parameter)| matches!(parameter, GateParameter::Script { .. }));

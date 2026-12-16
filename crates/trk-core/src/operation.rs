@@ -77,6 +77,33 @@ impl Store {
         tx.commit()?;
         Ok(result)
     }
+
+    /// Publish a non-secret receipt only after a one-shot dispatch succeeded.
+    /// A crash before this update leaves the reservation permanently uncertain.
+    pub fn record_dispatch(
+        &mut self,
+        id: Uuid,
+        binding: &impl Serialize,
+        receipt: &Value,
+    ) -> Result<()> {
+        let digest = Sha256::digest(serde_json::to_vec(binding)?);
+        let rows = self.conn().execute(
+            "UPDATE api_operation SET response = ?3
+             WHERE id = ?1 AND binding = ?2 AND response IS NULL",
+            params![
+                id.as_bytes(),
+                digest.as_slice(),
+                serde_json::to_string(receipt)?
+            ],
+        )?;
+        if rows != 1 {
+            return Err(Error::new(
+                Code::InvalidState,
+                "dispatch reservation changed",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]

@@ -376,17 +376,7 @@ impl IssueChange {
                 issue, revision, ..
             } => (issue, revision),
         };
-        let current = crate::detail(
-            c,
-            id,
-            With {
-                deps: true,
-                ..Default::default()
-            },
-        )?;
-        if revision(c, &current)? != *expected {
-            return Err(Error::new(Code::StaleIssue, "review the current issue"));
-        }
+        let current = checked_issue(c, id, expected)?;
         match self {
             Self::Create { .. } => unreachable!(),
             Self::Edit {
@@ -458,4 +448,19 @@ impl IssueChange {
         }
         Ok(current.id)
     }
+}
+
+pub(crate) fn checked_issue(c: &Ctx, id: &str, expected: &str) -> Result<IssueView> {
+    let current = crate::detail(
+        c,
+        id,
+        With {
+            deps: true,
+            ..Default::default()
+        },
+    )?;
+    if revision(c, &current)? != expected {
+        return Err(Error::new(Code::StaleIssue, "review the current issue"));
+    }
+    Ok(current)
 }

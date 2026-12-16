@@ -17,6 +17,8 @@ pub struct Launcher {
     /// Selected profile key, distinct from the profile's terminal name template.
     pub name: Option<String>,
     pub profile: settings::LauncherProfile,
+    /// An explicit browser destination. CLI callers and workers have their own placement.
+    pub rex_target: Option<trk_core::rex::RexTarget>,
     /// Custom argv runs in the recorded primary checkout or installation, never caller cwd.
     pub cwd: Option<PathBuf>,
     pub send_delay: Option<u64>,
@@ -41,6 +43,7 @@ pub(crate) fn from_schema2(
     Launcher {
         name: Some(name.to_owned()),
         profile: profile.clone(),
+        rex_target: None,
         cwd: None,
         send_delay: profile.send_delay.or(defaults.send_delay),
         send_retries: profile.send_retries.or(defaults.send_retries),
@@ -76,22 +79,47 @@ fn select_available<'a>(
         if !available {
             continue;
         }
-        if !launcher.is_herdr()
-            && !launcher.is_rex()
-            && launcher
-                .profile
-                .start
-                .as_ref()
-                .is_none_or(|argv| argv.is_empty())
-        {
-            return Err(Error::new(
-                Code::ConfigInvalid,
-                format!("launcher.{name}.start requires a nonempty argv"),
-            ));
-        }
+        launcher.check_start(name)?;
         return Ok(Some(launcher));
     }
     Ok(None)
+}
+
+/// Only profiles in the effective launch order may be selected. Do not run a
+/// configured availability probe until the launch has matched its preview.
+pub(crate) fn explicit(env: &Env, destination: &trk_app::launch::Destination) -> Result<Launcher> {
+    let profiles = &env.schema2.catalog.settings.launcher;
+    let name = destination.profile.as_str();
+    if !profiles
+        .use_profiles
+        .iter()
+        .flatten()
+        .any(|candidate| candidate.as_str() == name)
+    {
+        return Err(trk_core::error::bad_args(
+            "select a profile from this issue's launcher.use",
+        ));
+    }
+    let mut launcher = named(profiles, name, launch_cwd(env))?;
+    launcher.check_start(name)?;
+    if launcher.is_rex() {
+        launcher.rex_target = Some(crate::rex::explicit_destination(
+            launcher.profile.server.as_deref().unwrap_or_default(),
+            destination.session_id.as_deref(),
+        )?);
+    } else if destination.session_id.is_some() {
+        return Err(trk_core::error::bad_args(
+            "session_id is only valid for a Rex launcher",
+        ));
+    }
+    Ok(launcher)
+}
+
+pub(crate) fn launch_cwd(env: &Env) -> &Path {
+    env.loc
+        .project_git
+        .as_ref()
+        .map_or(&env.loc.home.dir, |git| &git.primary)
 }
 
 /// Inspect selection before worker enablement. Unavailable legacy launchers leave
@@ -340,6 +368,19 @@ pub(crate) fn recorded(
 }
 
 impl Launcher {
+    fn check_start(&self, name: &str) -> Result<()> {
+        if !self.is_herdr()
+            && !self.is_rex()
+            && self.profile.start.as_ref().is_none_or(Vec::is_empty)
+        {
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                format!("launcher.{name}.start requires a nonempty argv"),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn is_available(&self) -> bool {
         if let Some(probe) = &self.profile.available {
             self.operation(Some(probe), "", None, false)
