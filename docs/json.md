@@ -359,7 +359,7 @@ trk log 04kq7 --format jsonl
 trk show 04kq7 --json | jq '.data.derived'
 ```
 
-## Local read server
+## Local API
 
 `trk server run` runs in the foreground for the selected `TRK_HOME`. It
 prints the loopback origin and private socket path, not credentials. It
@@ -380,12 +380,63 @@ curl --unix-socket server/api.sock -X POST http://localhost/api/v1/bootstrap
 The second response is private. Open its exact `origin` and paste the
 one-use `code` within 60 seconds to open the live web console. Don't log
 the response or put secrets in links. Socket access trusts the same OS
-user, not an actor name. On loopback the browser posts `{"code":"…"}`
-as JSON to `/api/v1/session` from that origin. Use the returned `token`
-only in `Authorization: Bearer …` on that origin, including for streaming
-`fetch` requests. Sessions last one hour or until server exit. No cookies,
-cross-origin requests or credentials in URLs. Treat issue text, links,
-logs and event payloads as untrusted data, never HTML.
+user, not an actor name. Post `{"code":"…"}` as JSON to `/api/v1/session`
+on that socket or from the exact browser origin. Keep the returned `token`
+in memory and send `Authorization: Bearer …` on the same home socket or
+paired origin, including streaming `fetch` requests. Don't put it in a
+command line, URL, prompt, preview, environment file or log. No cookies,
+redirects or CORS. Treat issue text, links, logs and events as untrusted data.
+
+**Trust boundary:** anyone with this OS account's socket access can pair as
+the owner. This protects against unrelated web sites and other OS accounts,
+not malicious programs running as you. In particular an agent with arbitrary
+local execution could open the socket, edit files or run the direct CLI.
+Use separate OS accounts and storage for mutually untrusted clients.
+
+### Sessions and writes
+
+`GET /api/v1/session` identifies the bearer. Pairing gives the human in the
+home's `[user] email` at startup, or read-only access if unset. The daemon's
+`--as`, `TRK_ACTOR` and run environment do not identify callers. A session
+ends after one hour, on `DELETE /api/v1/session` or at shutdown. Re-pair
+after restarting. Socket reads still work without a bearer; writes never do.
+
+`POST /api/v1/operations` takes one JSON operation (64 KiB maximum).
+Send `Content-Type: application/json`, a bearer and `Idempotency-Key` with
+a fresh lowercase hyphenated UUIDv4 per intent. All browser writes require
+the exact paired `Origin`; socket calls use `Host: localhost` and no Origin.
+Don't put parameters in the URL. For example:
+
+```json
+{"note":{"issue":"04kq7","body":"Reproduced in a clean checkout"}}
+```
+
+Humans can also `create_epic` or `delegate` with an exact `run_id` and
+`generation`. Delegation returns a new independent bearer, **not** a
+launcher, wake or human approval. Deliver it privately. The server checks
+the active run, role, issue, repository, claim, lease and generation. All
+managed roles may read and add notes across the graph; `renew` is confined
+to their assignment. Waiting, expiry or replacement invalidates that access.
+Delegate again after a verified wake; old tokens never follow a generation.
+The human can revoke a grant with `DELETE /api/v1/agent-sessions/{id}`
+using the delegation **request ID**, never the token.
+
+After disconnect or 503 retry the **same** operation and ID, even after a
+restart. A committed database change returns its original result for the
+same principal. A different payload or principal gets 409
+`request_id_conflict`. Secret delivery is one-shot: 409 `outcome_unknown`
+means do not repeat it. Revoke that grant before deciding whether to issue
+another. The server never stores the token for replay. Other errors return
+`error.code`: 400/422 invalid input, 401 missing or expired session, 403
+forbidden or stale authority, 404 unknown target, 409 state conflict.
+
+The embedded dashboard still displays data only. The direct CLI works with
+the server running or stopped, but does not participate in API deduplication:
+never repeat an uncertain API write through the CLI. Startup does not migrate
+storage; the first successful operation adds a receipt table to the existing
+version 30 database. Preserve it with the database.
+
+### Reads
 
 Authenticated GETs return JSON directly, without the CLI envelope:
 

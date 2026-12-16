@@ -1,23 +1,27 @@
 use std::convert::Infallible;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::{Json, Router};
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
+use trk_app::operations::{Operation, Principal};
 use trk_app::{Changes, POLL, activity, detail, snapshot};
 use trk_core::dashboard::Dashboard;
+use trk_core::operation::Outcome;
 use trk_core::view::With;
-use trk_core::{Code, Result, Store};
+use trk_core::{Code, Error, Result, Store};
+use uuid::Uuid;
 
-use super::auth::Deadline;
+use super::auth::{Access, Auth, Failure, Session, single};
 use crate::env::Env;
 
 enum Read {
@@ -28,21 +32,23 @@ enum Read {
 }
 
 type Reply = Result<(Bytes, Option<String>)>;
+type Job = Box<dyn FnOnce(&mut Reader) + Send>;
 
 #[derive(Clone)]
-struct Service {
-    requests: mpsc::SyncSender<(Read, oneshot::Sender<Reply>)>,
+pub(super) struct Service {
+    requests: mpsc::SyncSender<Job>,
     changes: watch::Sender<Option<String>>,
 }
 
-pub(super) fn router(env: Env, store: Store) -> (Router, impl FnOnce()) {
+pub(super) fn router(env: Env, store: Store) -> (Router, Service, impl FnOnce()) {
     // SQLite and launcher probes are blocking. One owner, one data_version
     // cursor and one liveness sweep, independent of the number of streams.
-    let (requests, incoming) = mpsc::sync_channel::<(Read, oneshot::Sender<Reply>)>(64);
+    let (requests, incoming) = mpsc::sync_channel::<Job>(64);
     let changes = watch::Sender::new(None);
     let mut reader = Reader {
         env,
         store,
+        writer: None,
         changes: changes.clone(),
         cursor: Changes::default(),
         cached: None,
@@ -51,11 +57,7 @@ pub(super) fn router(env: Env, store: Store) -> (Router, impl FnOnce()) {
         let mut next = Instant::now() + POLL;
         loop {
             match incoming.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                Ok((op, reply)) => {
-                    if !reply.is_closed() {
-                        let _ = reply.send(reader.read(op));
-                    }
-                }
+                Ok(job) => job(&mut reader),
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => (),
             }
@@ -69,6 +71,7 @@ pub(super) fn router(env: Env, store: Store) -> (Router, impl FnOnce()) {
             }
         }
     };
+    let service = Service { requests, changes };
     let router = Router::new()
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/issues/{id}", get(issue))
@@ -83,13 +86,14 @@ pub(super) fn router(env: Env, store: Store) -> (Router, impl FnOnce()) {
                 )
             }),
         )
-        .with_state(Service { requests, changes });
-    (router, serve_reads)
+        .with_state(service.clone());
+    (router, service, serve_reads)
 }
 
 struct Reader {
     env: Env,
     store: Store,
+    writer: Option<Store>,
     changes: watch::Sender<Option<String>>,
     cursor: Changes,
     cached: Option<(Dashboard, Option<Bytes>)>,
@@ -100,6 +104,17 @@ fn encode(value: &impl Serialize) -> Result<Bytes> {
 }
 
 impl Reader {
+    fn writer(&mut self) -> Result<&mut Store> {
+        if self.writer.is_none() {
+            // Separate connection: data_version also observes our own writes.
+            let store = Store::open(&self.env.loc.home.db, self.store.opts.clone())?;
+            // A one-shot reservation must survive power loss before dispatch.
+            store.conn().pragma_update(None, "synchronous", "FULL")?;
+            self.writer = Some(store);
+        }
+        Ok(self.writer.as_mut().unwrap())
+    }
+
     fn current(&mut self) -> Result<&mut (Dashboard, Option<Bytes>)> {
         if self.cursor.due(&self.store)? {
             let dash = self
@@ -155,20 +170,97 @@ impl Reader {
 }
 
 impl Service {
-    async fn read(&self, op: Read) -> Result<(Bytes, Option<String>), StatusCode> {
+    async fn call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Reader) -> Result<T> + Send + 'static,
+    ) -> Result<T, Failure> {
         let (tx, rx) = oneshot::channel();
+        let busy = || Failure(StatusCode::SERVICE_UNAVAILABLE, "busy");
         self.requests
-            .try_send((op, tx))
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        rx.await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .map_err(|e| match e.code() {
+            .try_send(Box::new(move |reader| {
+                if !tx.is_closed() {
+                    let _ = tx.send(f(reader));
+                }
+            }))
+            .map_err(|_| busy())?;
+        rx.await.map_err(|_| busy())?.map_err(|e| {
+            let status = match e.code() {
                 Code::NotFound => StatusCode::NOT_FOUND,
-                Code::BadArgs => StatusCode::BAD_REQUEST,
+                Code::BadArgs | Code::BadQuery | Code::AmbiguousReference => {
+                    StatusCode::BAD_REQUEST
+                }
+                Code::InvalidField => StatusCode::UNPROCESSABLE_ENTITY,
+                Code::NotPermitted | Code::NotClaimant => StatusCode::FORBIDDEN,
+                Code::InvalidState | Code::ClaimedByOther | Code::Blocked | Code::Cycle => {
+                    StatusCode::CONFLICT
+                }
                 Code::Busy => StatusCode::SERVICE_UNAVAILABLE,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
-            })
+            };
+            Failure(status, e.code().as_str())
+        })
     }
+
+    async fn read(&self, op: Read) -> Result<(Bytes, Option<String>), Failure> {
+        self.call(move |reader| reader.read(op)).await
+    }
+
+    pub async fn validate(&self, session: &Arc<Session>) -> Result<(), StatusCode> {
+        if matches!(session.principal, Principal::Managed(_)) {
+            let session = session.clone();
+            self.call(move |reader| reader.store.read(None, |c| session.principal.validate(c)))
+                .await
+                .map_err(|e| e.0)?;
+        }
+        Ok(())
+    }
+
+    // Serialize revocation behind any in-flight reservation and delivery.
+    pub async fn revoke(&self, f: impl FnOnce() + Send + 'static) -> Result<(), Failure> {
+        self.call(move |_| {
+            f();
+            Ok(())
+        })
+        .await
+    }
+}
+
+pub(super) async fn operation(
+    State(auth): State<Auth>,
+    Extension(session): Extension<Arc<Session>>,
+    headers: HeaderMap,
+    Json(op): Json<Operation>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let invalid = || Failure(StatusCode::BAD_REQUEST, "invalid_request_id");
+    let key = single(&headers, "idempotency-key")
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    let id = Uuid::parse_str(key).map_err(|_| invalid())?;
+    if id.get_version_num() != 4
+        || id.get_variant() != uuid::Variant::RFC4122
+        || id.hyphenated().to_string() != key
+    {
+        return Err(invalid());
+    }
+    let service = auth.service.clone();
+    service
+        .call(move |reader| {
+            let result = op.execute(reader.writer()?, &session.principal, id, || {
+                if !session.active() {
+                    return Err(Error::new(Code::NotPermitted, "session ended"));
+                }
+                Ok(())
+            })?;
+            Ok(match result {
+                Outcome::Recorded(data) => Ok(Json(data)),
+                Outcome::Dispatch(managed) => Ok(Json(
+                    serde_json::json!({"token":auth.delegate(managed, id)}),
+                )),
+                Outcome::Uncertain => Err(Failure(StatusCode::CONFLICT, "outcome_unknown")),
+                Outcome::Conflict => Err(Failure(StatusCode::CONFLICT, "request_id_conflict")),
+            })
+        })
+        .await?
 }
 
 #[derive(Deserialize)]
@@ -181,7 +273,7 @@ async fn dashboard(
     State(service): State<Service>,
     Query(filter): Query<Filter>,
     headers: HeaderMap,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Failure> {
     let (data, etag) = service.read(Read::Dashboard(filter.repo)).await?;
     // generated_at and heartbeat fields can differ even with equal content.
     let tag = format!("W/\"{}\"", etag.unwrap());
@@ -210,7 +302,7 @@ fn json(data: Bytes) -> Response {
 async fn issue(
     State(service): State<Service>,
     Path(id): Path<String>,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Failure> {
     Ok(json(service.read(Read::Issue(id)).await?.0))
 }
 
@@ -223,37 +315,46 @@ struct History {
 async fn history(
     State(service): State<Service>,
     Query(filter): Query<History>,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Failure> {
     Ok(json(service.read(Read::Activity(filter.issue)).await?.0))
 }
 
 async fn events(
     State(service): State<Service>,
-    Extension(Deadline(deadline)): Extension<Deadline>,
-) -> Result<Response, StatusCode> {
+    Extension(Access(session)): Extension<Access>,
+) -> Result<Response, Failure> {
     // Subscribe before taking the baseline. A watch receiver coalesces slow
     // consumers to the latest token. Every connection starts with a full
     // resync, including reconnects with unknown or pre-restart Last-Event-ID.
     let rx = service.changes.subscribe();
     service.read(Read::Subscribe).await?;
-    let stream = stream::unfold((rx, true), move |(mut rx, first)| async move {
-        if !first {
-            let changed = match deadline {
-                Some(end) => tokio::time::timeout_at(end, rx.changed()).await.ok()?,
-                None => rx.changed().await,
-            };
-            changed.ok()?;
-        }
-        if deadline.is_some_and(|end| end <= tokio::time::Instant::now()) {
-            return None;
-        }
-        let etag = rx.borrow_and_update().clone()?;
-        let event = Event::default()
-            .event(if first { "resync" } else { "invalidate" })
-            .id(&etag)
-            .data(etag);
-        Some((Ok::<_, Infallible>(event), (rx, false)))
-    });
+    let stream = stream::unfold(
+        (rx, true, service, session),
+        |(mut rx, first, service, session)| async move {
+            if !first {
+                if let Some(session) = &session {
+                    tokio::select! {
+                        _ = session.ended() => return None,
+                        result = rx.changed() => result.ok()?,
+                    }
+                } else {
+                    rx.changed().await.ok()?;
+                }
+            }
+            if let Some(session) = &session {
+                service.validate(session).await.ok()?;
+                if !session.active() {
+                    return None;
+                }
+            }
+            let etag = rx.borrow_and_update().clone()?;
+            let event = Event::default()
+                .event(if first { "resync" } else { "invalidate" })
+                .id(&etag)
+                .data(etag);
+            Some((Ok::<_, Infallible>(event), (rx, false, service, session)))
+        },
+    );
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response())

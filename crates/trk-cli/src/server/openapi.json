@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "trk local reads",
-    "version": "1.0.0",
-    "description": "Use a session bearer on the exact paired origin. On the private Unix socket (Host: localhost), filesystem access authenticates instead. IDs are exact case-sensitive strings. Responses are data, never trusted markup."
+    "title": "trk local API",
+    "version": "1.1.0",
+    "description": "Use a bearer from this home on its private Unix socket (Host: localhost, no Origin) or exact paired loopback origin (Origin required for writes). Socket reads without credentials use filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
   },
   "security": [{"session": []}],
   "paths": {
@@ -16,12 +16,41 @@
       }
     },
     "/api/v1/session": {
+      "get": {
+        "operationId": "identity",
+        "responses": {"200": {"description": "Authenticated principal", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Principal"}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      },
+      "delete": {
+        "operationId": "logout",
+        "responses": {"204": {"description": "Session revoked"}, "default": {"$ref": "#/components/responses/Error"}}
+      },
       "post": {
-        "operationId": "exchange", "summary": "Loopback only: exchange a code from the exact browser Origin", "security": [],
+        "operationId": "exchange", "summary": "Exchange one pairing code on the socket or exact browser Origin", "security": [],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}, "additionalProperties": false}}}},
         "responses": {
           "200": {"description": "One-hour bearer", "content": {"application/json": {"schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string"}}}}}},
           "401": {"description": "Invalid, used or expired code"}, "403": {"description": "Invalid host or origin"}
+        }
+      }
+    },
+    "/api/v1/agent-sessions/{id}": {
+      "delete": {
+        "operationId": "revokeDelegation", "summary": "Human only: revoke by delegation request ID",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {"204": {"description": "Grant absent or revoked"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/v1/operations": {
+      "post": {
+        "operationId": "execute", "summary": "Submit one operation, retry with the same UUIDv4 and authenticated principal",
+        "parameters": [{"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Operation"}}}},
+        "responses": {
+          "200": {"description": "Committed result. A delegation bearer is delivered only once.", "content": {"application/json": {"schema": {"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false, "properties": {
+            "seq": {"type": "integer"}, "lease_until": {"type": ["string", "null"]}, "name": {"type": "string"}, "token": {"type": "string"}
+          }}}}},
+          "409": {"description": "request_id_conflict, state conflict, or outcome_unknown (do not replay; revoke the delegation by request ID)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
         }
       }
     },
@@ -68,7 +97,19 @@
   },
   "components": {
     "securitySchemes": {"session": {"type": "http", "scheme": "bearer"}},
+    "responses": {"Error": {"description": "400/422 invalid input, 401 unauthenticated, 403 denied, 404 not found, 503 busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}},
     "schemas": {
+      "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}}}},
+      "Principal": {"type": "object", "required": ["kind"], "properties": {
+        "kind": {"enum": ["reader", "human", "managed"]}, "actor": {"type": "string"}, "role": {"type": "string"},
+        "issue": {"type": "string"}, "repository": {"type": ["string", "null"]}, "run_id": {"type": "string"}, "generation": {"type": "integer"}, "claim": {"type": "integer"}
+      }},
+      "Operation": {"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false, "properties": {
+        "note": {"type": "object", "required": ["issue", "body"], "additionalProperties": false, "properties": {"issue": {"type": "string"}, "body": {"type": "string"}, "amends": {"type": ["integer", "null"]}}},
+        "renew": {"description": "Only the claimant; managed roles are limited to the assigned issue", "type": "object", "required": ["issue"], "additionalProperties": false, "properties": {"issue": {"type": "string"}}},
+        "create_epic": {"description": "Human only", "type": "object", "required": ["name", "description"], "additionalProperties": false, "properties": {"name": {"type": "string"}, "description": {"type": "string"}}},
+        "delegate": {"description": "Human only: grant a one-hour session for a started run with an active claim", "type": "object", "required": ["run_id", "generation"], "additionalProperties": false, "properties": {"run_id": {"type": "string"}, "generation": {"type": "integer"}}}
+      }},
       "Events": {"type": "array", "items": {
         "type": "object", "required": ["seq", "actor", "at", "op", "payload"],
         "properties": {"seq": {"type": "integer"}, "issue_id": {"type": ["string", "null"]}, "actor": {"type": "string"}, "at": {"type": "string"}, "op": {"type": "string"}, "payload": {}}

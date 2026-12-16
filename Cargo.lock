@@ -2405,8 +2405,10 @@ dependencies = [
 name = "trk-app"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "trk-core",
+ "uuid",
 ]
 
 [[package]]

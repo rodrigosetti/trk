@@ -6,6 +6,8 @@ const local = { credentials: 'omit', redirect: 'error', mode: 'same-origin' } as
 export async function pair(code: string): Promise<string> {
   const response = await fetch('/api/v1/session', {
     ...local, method: 'POST', headers: { 'Content-Type': 'application/json' },
+    // WebKit sends Origin: null on this POST if it inherits the page's no-referrer policy.
+    referrerPolicy: 'same-origin',
     body: JSON.stringify({ code: code.trim() }),
   });
   if (!response.ok) throw new Error('Pairing failed');
