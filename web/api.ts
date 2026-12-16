@@ -1,6 +1,6 @@
 import type { Catalog, Detail, Preview, Receipt, Snapshot } from './model';
 
-// Credentials exist only in this page. Never follow an API redirect or send cookies.
+// Never follow an API redirect or send cookies.
 const local = { credentials: 'omit', redirect: 'error', mode: 'same-origin' } as const;
 // WebKit sends Origin: null on POST if it inherits the page's no-referrer policy.
 const localPost = { ...local, method: 'POST', referrerPolicy: 'same-origin' } as const;

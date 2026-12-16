@@ -381,11 +381,13 @@ The second response is private. Open its exact `origin` and paste the
 one-use `code` within 60 seconds to open the live web console. Don't log
 the response or put secrets in links. Socket access trusts the same OS
 user, not an actor name. Post `{"code":"…"}` as JSON to `/api/v1/session`
-on that socket or from the exact browser origin. Keep the returned `token`
-in memory and send `Authorization: Bearer …` on the same home socket or
-paired origin, including streaming `fetch` requests. Don't put it in a
-command line, URL, prompt, preview, environment file or log. No cookies,
-redirects or CORS. Treat issue text, links, logs and events as untrusted data.
+on that socket or from the exact browser origin. Send the returned `token` as
+`Authorization: Bearer …` on the same home socket or paired origin, including
+streaming `fetch` requests. API clients should keep it in memory. The dashboard
+keeps only the bearer, not the pairing code, in origin- and tab-scoped session
+storage for reloads. Don't put either secret in a command line, URL, prompt,
+preview, environment file or log. No cookies, redirects or CORS. Treat issue
+text, links, logs and events as untrusted data.
 
 **Trust boundary:** anyone with this OS account's socket access can pair as
 the owner. This protects against unrelated web sites and other OS accounts,

@@ -8,7 +8,9 @@
 
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
-  let token = $state('');
+  const sessionKey = 'trk.dashboard.bearer';
+  let token = $state(rememberedBearer());
+  let identityVerified = false;
   let actor = $state('');
   let editor = $state.raw<Action>();
   let refresh = $state(0);
@@ -46,6 +48,22 @@
     return value === 'none' || (value.startsWith(':') && names.includes(value.slice(1)));
   }
 
+  function rememberedBearer() {
+    try {
+      return sessionStorage.getItem(sessionKey) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  function rememberBearer(bearer: string) {
+    // Storage can be blocked by browser policy. Pairing still works in memory.
+    try {
+      if (bearer) sessionStorage.setItem(sessionKey, bearer);
+      else sessionStorage.removeItem(sessionKey);
+    } catch {}
+  }
+
   async function connect(event: SubmitEvent) {
     event.preventDefault();
     pairing = true;
@@ -61,6 +79,8 @@
         return;
       }
       actor = identity;
+      identityVerified = true;
+      rememberBearer(bearer);
       token = bearer;
     } catch {
       error = `Pairing failed. Run ${pairCommand} for a fresh code.`;
@@ -70,6 +90,8 @@
   }
 
   function expire() {
+    identityVerified = false;
+    rememberBearer('');
     token = '';
     snapshot = undefined;
     error = `Session ended. Run ${pairCommand} to pair again.`;
@@ -100,13 +122,19 @@
     status = 'Connecting';
     async function subscribe() {
       try {
+        if (!identityVerified) {
+          const principal = await identify(session);
+          if (controller.signal.aborted) return;
+          actor = principal.kind === 'human' ? principal.actor : '';
+          identityVerified = true;
+        }
         await follow(session, controller.signal, data => {
           snapshot = data;
           status = 'Live';
           delay = 500;
         });
       } catch (e) {
-        if (e === 401) return expire();
+        if (!controller.signal.aborted && e === 401) return expire();
       }
       if (!controller.signal.aborted) {
         status = 'Disconnected · retrying';
