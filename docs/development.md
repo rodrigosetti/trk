@@ -43,6 +43,8 @@ the file first. For the release trial, extract the native archive, then run
 installed (or set `CHROME` to a Chromium executable). The trial uses a
 private tracker and browser, with Git but no Node or desktop opener on the
 candidate's PATH. Inspect `target/console-{wide,small}.png` before release.
+To check pairing in WebKit too, install it with `npx playwright-core install webkit`
+and rerun `npm run smoke -- /absolute/path/to/extracted/trk --webkit`.
 No Node toolchain is needed to build the Rust package or run it.
 
 ### Dependency checks

@@ -5,9 +5,10 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const binary = resolve(process.argv[2]);
+const engine = process.argv.includes('--webkit') ? webkit : chromium;
 const target = resolve('../target');
 mkdirSync(target, { recursive: true });
 const root = mkdtempSync(target + '/console-');
@@ -59,8 +60,10 @@ try {
   assert(tty.stdout.includes(url) && tty.stdout.includes('Could not open browser'));
   const second = code(tty.stdout);
   assert(second !== secret);
-  browser = await chromium.launch({
-    ...(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' }),
+  browser = await engine.launch({
+    ...(engine === chromium
+      ? (process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' })
+      : {}),
     env: { HOME: root, TMPDIR: root, PATH: '/usr/bin:/bin' },
   });
   const context = await browser.newContext({ viewport: { width: 1200, height: 840 } });
@@ -73,10 +76,15 @@ try {
   page.on('dialog', dialog => { errors.push(dialog.message()); void dialog.dismiss(); });
   const pair = async value => {
     await page.getByLabel('Pairing code').fill(value);
-    await page.getByRole('button', { name: 'Open dashboard' }).click();
+    const [response] = await Promise.all([
+      page.waitForResponse(response => response.url() === url + 'api/v1/session'),
+      page.getByRole('button', { name: 'Open dashboard' }).click(),
+    ]);
+    assert.equal(response.status(), 200, `${engine.name()} pairing POST failed`);
     await page.getByText('Live', { exact: true }).waitFor();
   };
-  await page.goto(url);
+  const document = await page.goto(url);
+  assert.equal(await document.headerValue('referrer-policy'), 'no-referrer');
   await pair(secret);
   assert.deepEqual(await page.locator('section h2').allTextContents(),
     ['Needs you 0', 'In flight 1', 'Waiting 0', 'Ready 1', 'Blocked 1']);
@@ -135,7 +143,7 @@ try {
   assert.deepEqual(after.workers, before.workers);
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
-  console.log(`PASS Chrome ${browser.version()}: packaged install, PTY fallback, pairing, CLI sync, reconnect, keyboard, filters, deep link, escaping, narrow layout, unchanged storage and automation`);
+  console.log(`PASS ${engine.name()} ${browser.version()}: packaged install, PTY fallback, pairing, CLI sync, reconnect, keyboard, filters, deep link, escaping, narrow layout, unchanged storage and automation`);
 } finally {
   await browser?.close();
   if (server && server.exitCode === null && server.signalCode === null) {
