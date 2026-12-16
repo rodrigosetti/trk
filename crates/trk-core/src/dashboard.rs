@@ -217,6 +217,8 @@ pub struct Dashboard {
     pub issues: Vec<DashIssue>,
     /// All members of each epic, including closed issues, independent of UI filters.
     pub epic_totals: BTreeMap<String, usize>,
+    /// Epic names by repository ID (or "none"), including closed issue membership.
+    pub epics_by_repository: BTreeMap<String, Vec<String>>,
     /// Project-approved tag names and their literal instruction text.
     pub tags: BTreeMap<String, String>,
     #[serde(rename = "queue_runner")]
@@ -243,6 +245,7 @@ impl Dashboard {
             repositories,
             issues,
             epic_totals,
+            epics_by_repository,
             tags,
             check_runner,
             queue,
@@ -362,6 +365,7 @@ impl Dashboard {
                 repositories,
                 issues,
                 epic_totals,
+                epics_by_repository,
                 tags,
                 runner,
                 queue,
@@ -1082,14 +1086,28 @@ impl Ctx<'_> {
             })?
             .collect::<std::result::Result<_, _>>()?;
 
-        let mut st = self
-            .conn
-            .prepare("SELECT epic, count(*) FROM issue WHERE epic IS NOT NULL GROUP BY epic")?;
-        let epic_totals = st
-            .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
-            })?
-            .collect::<std::result::Result<BTreeMap<_, _>, _>>()?;
+        let mut st = self.conn.prepare(
+            "SELECT COALESCE(repository_id, 'none'), epic, count(*)
+             FROM issue WHERE epic IS NOT NULL
+             GROUP BY repository_id, epic ORDER BY epic",
+        )?;
+        let memberships = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? as usize,
+            ))
+        })?;
+        let mut epic_totals = BTreeMap::new();
+        let mut epics_by_repository = BTreeMap::<_, Vec<_>>::new();
+        for membership in memberships {
+            let (repository, epic, count) = membership?;
+            *epic_totals.entry(epic.clone()).or_default() += count;
+            epics_by_repository
+                .entry(repository)
+                .or_default()
+                .push(epic);
+        }
 
         let mut dashboard = Dashboard {
             etag: String::new(),
@@ -1100,6 +1118,7 @@ impl Ctx<'_> {
             repositories: inventory,
             issues: out,
             epic_totals,
+            epics_by_repository,
             tags: self.opts.tags.clone(),
             queue: self.queue_with_runner(schedule.runner.clone())?,
             workers: Vec::new(),

@@ -50,8 +50,10 @@ extension, agent launcher or internet connection is needed.
    stdout; keep stderr private. Never paste the code into a URL or logs.
    Run the same command in another terminal for a fresh code after reload,
    expiry (one hour) or opening an issue link in a new tab.
-4. Look for **Live**. Expand queue and worker health, combine repository
-   and epic filters, press `/` to search or `j`/`k` to move and Enter to
+4. Look for **Live**. Expand queue and worker health, or combine repository
+   and epic filters. A repository scope lists only epics with issues in that
+   scope (including closed issues); changing scope clears an epic that no
+   longer applies. Press `/` to search or `j`/`k` to move and Enter to
    inspect an issue. Esc returns. Issue URLs include the selection, not
    authorization. Notes and history follow CLI changes; a disconnected
    view retries and resyncs. After server restart use its new address.

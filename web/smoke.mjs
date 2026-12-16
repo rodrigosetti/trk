@@ -19,6 +19,10 @@ const env = {
 const options = { env, cwd: root, encoding: 'utf8', timeout: 8000 };
 const cli = (...args) => JSON.parse(execFileSync(binary, ['--json', ...args], options)).data;
 const create = (title, ...args) => cli('create', title, '--field', 'question=Which route?', '--field', 'scope=Compare routes.', ...args).id;
+const close = id => {
+  cli('claim', id);
+  cli('close', id);
+};
 const code = text => {
   const match = text.match(/One-use pairing code \(60s\): ([0-9a-f]{32})/);
   assert(match, 'missing one-time code');
@@ -29,17 +33,25 @@ try {
   mkdirSync(env.PATH);
   assert(cli('install').db_created);
   cli('epic', 'create', 'routing');
+  cli('epic', 'create', 'independent');
+  cli('epic', 'create', 'retired');
   const first = create('Select a route', '--epic', 'routing');
+  close(create('Independent survey', '--epic', 'independent'));
   const busy = create('Check tides');
   cli('claim', busy);
   const unsafe = '<img src=x onerror=alert(1)> & "untrusted"';
   cli('note', first, unsafe);
   cli('link', first, 'https://example.org/map', '-l', 'Map');
   symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), env.PATH + '/git');
-  execFileSync('git', ['init', '-q', '-b', 'main', 'harbor'], options);
-  execFileSync('git', ['-C', 'harbor', '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-qm', 'Initial'], options);
-  const blocked = cli('create', 'Publish crossing', '--repo', 'harbor', '--blocked-by', first,
+  for (const repo of ['harbor', 'inland']) {
+    execFileSync('git', ['init', '-q', '-b', 'main', repo], options);
+    execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-qm', 'Initial'], options);
+  }
+  const scoped = (title, repo, ...args) => cli('create', title, '--repo', repo, ...args,
     '--field', 'scope=Publish times', '--field', 'acceptance_criteria=Verified route');
+  const blocked = scoped('Publish crossing', 'harbor', '--epic', 'routing', '--blocked-by', first);
+  close(scoped('Historic crossing', 'harbor', '--epic', 'retired').id);
+  const inland = scoped('Check inland roads', 'inland', '-p', 'P3');
   const before = cli('dashboard');
   const db = readFileSync(tracker + '/trk.db');
   const config = readFileSync(tracker + '/config.toml');
@@ -79,7 +91,7 @@ try {
   await page.goto(url);
   await pair(secret);
   assert.deepEqual(await page.locator('section h2').allTextContents(),
-    ['Needs you 0', 'In flight 1', 'Waiting 0', 'Ready 1', 'Blocked 1']);
+    ['Needs you 0', 'In flight 1', 'Waiting 0', 'Ready 2', 'Blocked 1']);
   await page.locator('.health').getByText('stopped', { exact: true }).waitFor();
   assert.deepEqual(readFileSync(tracker + '/trk.db'), db);
   assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
@@ -97,12 +109,40 @@ try {
   assert((await aside.locator('.eyebrow').innerText()).startsWith('#' + first + ' '));
   assert.equal(deep, url + '#issue=' + first);
   await page.keyboard.press('Escape');
-  await page.getByLabel('Epic').selectOption({ label: 'routing' });
-  await page.locator('section.running .row').waitFor({ state: 'hidden' });
-  assert.equal(await page.locator('.row').count(), 1);
-  await page.getByLabel('Epic').selectOption('');
-  await page.getByLabel('Repository').selectOption(blocked.repository.id);
-  await page.locator('section.ready .row').waitFor({ state: 'hidden' });
+  const repoFilter = page.getByLabel('Repository');
+  const epicFilter = page.getByLabel('Epic');
+  const allRows = page.locator('.row');
+  const issueRow = id => page.locator(`.row[data-id="${id}"]`);
+  const assertEpics = (names, value) => page.waitForFunction(({ names, value }) => {
+    const select = document.querySelector('select[aria-label="Epic"]');
+    return select.value === value &&
+      JSON.stringify(Array.from(select.options, option => option.value)) ===
+      JSON.stringify(['', 'none', ...names.map(name => ':' + name)]);
+  }, { names, value });
+  const allEpics = ['independent', 'retired', 'routing'];
+  await assertEpics(allEpics, '');
+  await epicFilter.selectOption(':routing');
+  await repoFilter.selectOption(blocked.repository.id);
+  await assertEpics(['retired', 'routing'], ':routing');
+  await issueRow(blocked.id).waitFor();
+  assert.equal(await allRows.count(), 1);
+  const search = page.getByLabel('Find issue');
+  await search.fill('no visible rows');
+  await issueRow(blocked.id).waitFor({ state: 'hidden' });
+  await assertEpics(['retired', 'routing'], ':routing');
+  await search.clear();
+  await repoFilter.selectOption('none');
+  await assertEpics(['independent', 'routing'], ':routing');
+  await issueRow(first).waitFor();
+  assert.equal(await allRows.count(), 1);
+  await repoFilter.selectOption(inland.repository.id);
+  await assertEpics([], '');
+  await issueRow(inland.id).waitFor();
+  assert(!new URLSearchParams(new URL(page.url()).hash.slice(1)).has('epic'));
+  await repoFilter.selectOption('');
+  await assertEpics(allEpics, '');
+  await repoFilter.selectOption(blocked.repository.id);
+  await assertEpics(['retired', 'routing'], '');
   await page.locator('.blocked .row').click();
   await aside.getByRole('link', { name: /Select a route/ }).click();
   await aside.getByText(unsafe, { exact: true }).waitFor();
@@ -127,7 +167,7 @@ try {
   assert(await fits());
   await page.screenshot({ path: target + '/console-small.png' });
   await page.getByRole('link', { name: /Back to work/ }).click();
-  await page.locator('.ready .row').waitFor();
+  await issueRow(first).waitFor();
   assert(await fits());
   assert.deepEqual(errors, []);
   assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) && !r.includes(secret) && !r.includes(second))));

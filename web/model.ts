@@ -38,6 +38,7 @@ export interface Snapshot {
   issues: Row[];
   repositories: Repository[];
   epic_totals: Record<string, number>;
+  epics_by_repository: Record<string, string[]>;
   queue: {
     status: string; enabled: boolean; last_failure: unknown;
     runner: { busy: boolean; current_issue_id: string | null; next_pass_at: string | null } | null;

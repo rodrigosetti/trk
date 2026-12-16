@@ -82,13 +82,15 @@
         "properties": {"content": {"type": "object"}, "description": {"type": "string"}, "notes": {"type": "array", "items": {"type": "object"}}, "deps": {"type": "object"}, "events": {"$ref": "#/components/schemas/Events"}, "links": {"type": "array", "items": {"type": "object"}}, "claims": {"type": "array"}, "runs": {"type": "array"}}
       }]},
       "Dashboard": {
-        "type": "object", "required": ["etag", "generated_at", "issues", "counts", "repositories", "activity", "queue", "workers"],
+        "type": "object", "required": ["etag", "generated_at", "issues", "counts", "repositories", "epic_totals", "epics_by_repository", "activity", "queue", "workers"],
         "properties": {
           "etag": {"type": "string"}, "generated_at": {"type": "string"}, "counts": {"type": "object"},
           "issues": {"type": "array", "items": {"allOf": [{"$ref": "#/components/schemas/Issue"}, {"type": "object", "properties": {
             "group": {"enum": ["attention", "running", "waiting", "ready", "blocked"]}, "blocked_by": {"type": "array", "items": {"$ref": "#/components/schemas/Issue"}}, "blocks": {"type": "array", "items": {"$ref": "#/components/schemas/Issue"}}
           }}]}},
           "repositories": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "primary_root": {"type": "string"}}}},
+          "epic_totals": {"type": "object", "additionalProperties": {"type": "integer"}},
+          "epics_by_repository": {"type": "object", "description": "Epic names by repository ID (or 'none' for independent work), including closed issues", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
           "activity": {"$ref": "#/components/schemas/Events"}, "queue": {"type": "object"}, "workers": {"type": "array", "items": {"type": "object"}}
         }
       }

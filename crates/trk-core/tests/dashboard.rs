@@ -28,6 +28,66 @@ fn row<'a>(dashboard: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
+fn dashboard_epic_membership_includes_closed_and_independent_issues() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    let checkout = |name: &str| Checkout {
+        primary_root: dir.path().join(name).display().to_string(),
+        git_common_dir: dir.path().join(name).join(".git").display().to_string(),
+        git_identity: format!("device:inode:{name}"),
+    };
+    let harbor = checkout("harbor");
+    let inland = checkout("inland");
+    store
+        .write(HUMAN, false, |c| {
+            for epic in ["shared", "closed-only", "independent"] {
+                c.create_epic(epic, "")?;
+            }
+            for (id, repository, epic) in [
+                ("00001", Some(harbor.clone()), Some("shared")),
+                ("00002", Some(harbor.clone()), Some("shared")),
+                ("00003", Some(harbor.clone()), Some("closed-only")),
+                ("00004", None, Some("shared")),
+                ("00005", None, Some("independent")),
+                ("00006", Some(inland.clone()), None),
+            ] {
+                c.create(NewIssue {
+                    id: Some(id.into()),
+                    title: format!("Issue {id}"),
+                    repository,
+                    epic: epic.map(str::to_owned),
+                    ..Default::default()
+                })?;
+            }
+            c.close("00003", "done", None, false)?;
+            Ok(())
+        })
+        .unwrap();
+    let dashboard = snapshot(&store);
+    let harbor_id = row(&dashboard, "00001")["repository"]["id"]
+        .as_str()
+        .unwrap();
+    let inland_id = row(&dashboard, "00006")["repository"]["id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        dashboard["epic_totals"],
+        json!({"shared": 3, "closed-only": 1, "independent": 1})
+    );
+    let scopes = &dashboard["epics_by_repository"];
+    assert_eq!(scopes[harbor_id], json!(["closed-only", "shared"]));
+    assert_eq!(scopes["none"], json!(["independent", "shared"]));
+    assert_eq!(scopes.get(inland_id), None);
+    assert!(
+        !dashboard["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["id"] == "00003")
+    );
+}
+
+#[test]
 fn dashboard_repository_contract_and_reassociation_etag() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::install(

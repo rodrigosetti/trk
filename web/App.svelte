@@ -16,8 +16,12 @@
   let route = $state.raw(new URLSearchParams(location.hash.slice(1)));
   const selected = $derived(route.get('issue'));
   const repo = $derived(route.get('repo') ?? '');
-  const epic = $derived(route.get('epic') ?? '');
-  const epics = $derived(Object.keys(snapshot?.epic_totals ?? {}).sort());
+  const allEpics = $derived(Object.keys(snapshot?.epic_totals ?? {}).sort());
+  const epics = $derived(epicsIn(repo));
+  const epic = $derived.by(() => {
+    const requested = route.get('epic') ?? '';
+    return validEpic(requested, epics) ? requested : '';
+  });
   const rows = $derived.by(() => {
     const text = search.trim().toLowerCase().replace(/^#/, '');
     return snapshot?.issues.filter(row =>
@@ -25,6 +29,14 @@
       (!epic || (row.epic ? `:${row.epic}` : 'none') === epic) &&
       (!text || row.id.includes(text) || row.title.toLowerCase().includes(text))) ?? [];
   });
+
+  function epicsIn(scope: string) {
+    return scope ? snapshot?.epics_by_repository[scope] ?? [] : allEpics;
+  }
+
+  function validEpic(value: string, names: string[]) {
+    return value === 'none' || (value.startsWith(':') && names.includes(value.slice(1)));
+  }
 
   async function connect(event: SubmitEvent) {
     event.preventDefault();
@@ -81,6 +93,7 @@
     const params = new URLSearchParams(route);
     if (value) params.set(key, value);
     else params.delete(key);
+    if (key === 'repo' && !validEpic(epic, epicsIn(value))) params.delete('epic');
     params.delete('issue');
     location.hash = params.toString();
   }
@@ -168,7 +181,7 @@
           </select>
           <select aria-label="Epic" value={epic} onchange={e => setFilter('epic', e.currentTarget.value)}>
             <option value="">All epics</option><option value="none">No epic</option>
-            {#each epics as name}<option value={':' + name}>{name}</option>{/each}
+            {#each epics as name (name)}<option value={':' + name}>{name}</option>{/each}
           </select>
           <input type="search" aria-label="Find issue" placeholder="Find issue  /" bind:this={filter} bind:value={search} />
         </div>
