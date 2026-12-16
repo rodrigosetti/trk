@@ -53,8 +53,8 @@ send_delay = 0
 "#;
 
 const HANDLER: &str = r#"#!/bin/sh
-cat > request.json
 printf 'called\n' >> calls
+cat > request.json
 case "$(cat mode)" in
  timeout) sleep 5 ;;
  overflow) yes x | head -c 17000 ; exit 0 ;;
@@ -464,22 +464,38 @@ fn attention_and_invalid_or_failed_handlers_cannot_become_successful_observation
         );
         f.accept();
         let wait = f.wait_id();
-        assert_eq!(f.run()["result"], "woken", "{mode}");
+        let run = f.run();
+        assert_eq!(run["result"], "woken", "{mode}: {run:#}");
         let result = f.result(&wait);
         if mode == "attention" {
             assert_eq!(
-                result["evidence"]["observation"]["outcome"],
-                "needs_attention"
+                result["evidence"]["observation"]["outcome"], "needs_attention",
+                "{mode}: {result:#}"
             );
         } else {
             assert_eq!(
                 result["evidence"]["kind"], "runner_error",
                 "{mode}: {result:#}"
             );
-            assert!(result["evidence"].get("observation").is_none());
+            assert!(
+                result["evidence"].get("observation").is_none(),
+                "{mode}: {result:#}"
+            );
         }
-        assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
-        assert_eq!(f.calls(), "called\n");
+        assert_eq!(f.ok(&["show", &f.id])["state"], "claimed", "{mode}");
+        let calls = f.calls();
+        if mode == "timeout" {
+            assert_eq!(result["evidence"]["error"]["code"], "timeout", "{result:#}");
+            assert_eq!(run["timed_out"], true, "{mode}: {run:#}");
+            assert_eq!(result["wake"]["status"], "delivered", "{mode}: {result:#}");
+            // The deadline may expire before the handler gets CPU time. Any
+            // recorded invocation must still be unique.
+            if !calls.is_empty() {
+                assert_eq!(calls, "called\n", "{mode}");
+            }
+        } else {
+            assert_eq!(calls, "called\n", "{mode}");
+        }
     }
 }
 
