@@ -27,6 +27,7 @@ use crate::env::Env;
 
 mod automation;
 mod sessions;
+pub(super) mod terminal;
 
 enum Read {
     Dashboard(Option<String>),

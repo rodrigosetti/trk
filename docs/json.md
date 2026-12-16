@@ -569,6 +569,63 @@ Other `session-actions` take one of these keys:
   wait; only a human can replace a wait. Replacement creates a new identity;
   previous observations remain evidence for their original wait.
 
+### Terminal stream (`trk.terminal.v1`)
+
+Paired human browsers only, on the local HTTP or authorized private HTTPS
+dashboard. Requires a registered local Rex shell (qualified with Rex 1.0.1,
+API 31, `rex.data.terminal.v1`); no Rex.app focus or Remote Control. This is
+interactive access to the existing process, **including its retained history**.
+Treat all output as untrusted terminal bytes, never HTML or browser actions.
+
+1. POST `/api/v1/terminal/availability` with the usual bearer and just
+   `{"issue":"04kq7","run_id":"…","generation":1}` from the current attempt.
+   `{"available":true}` is advisory. No ticket, reservation or attachment.
+2. Open `/api/v1/terminal` on the same host (`ws` for HTTP, `wss` for HTTPS),
+   offering only `trk.terminal.v1`. No query, URL credentials or Authorization
+   header. Within 3 seconds send one text JSON object (≤1024 bytes) with the
+   same three fields **and** `token` (the current pairing session token).
+   The upgrade alone grants no access. Never log frames or save the token.
+3. Wait for the first binary message: a complete GHOSTSNP v1 (≤16 MiB).
+   Initialize a fresh compatible decoder. Later binary messages are raw VT;
+   feed them in order, including across split UTF-8 and escape sequences.
+   Apply interleaved text JSON in that same order:
+   - `{"size":[cols,rows,cell_width_px,cell_height_px],"mine":true}` reports
+     actual dimensions (zero pixel values mean unknown) and geometry ownership.
+   - `{"theme":{…}}` replaces defaults: nullable `foreground`, `background`,
+     `cursor` (RRGGBB, optional `#`), `palette` (array of `index=color`) and
+     `scheme` (`light` or `dark`).
+   - `{"exit":0}` reports child exit, followed by close.
+
+Send text JSON only, ≤32 KiB encoded per frame and message. No extra fields.
+
+- `{"key":{"key":"key_a","text":"a","unshifted_codepoint":97}}` accepts
+  optional boolean `shift`, `ctrl`, `alt` and `action` (`press` by default,
+  `repeat` or `release`). Use `key_a`…`key_z`, `digit_0`…`digit_9`, `space`,
+  `backquote`, `backslash`, `bracket_left`, `bracket_right`, `comma`, `equal`,
+  `minus`, `period`, `quote`, `semicolon`, `slash` or `unidentified` (e.g.
+  committed IME text). Up to 64 UTF-8 bytes of non-control text; unshifted
+  Unicode scalar or zero. For Ctrl+C use `key_c`, `ctrl:true`, empty text, 99.
+  For `arrow_up/down/left/right`, `backspace`, `enter`, `escape`, `tab`,
+  `delete`, `end`, `home`, `insert`, `page_down`, `page_up`, `f1`…`f25`,
+  use empty text and zero. Keys go directly to the pane, not Lua shortcuts.
+- `{"paste":"…"}` sends one nonempty paste (≤16 KiB UTF-8, no NUL).
+- `{"resize":{"cols":100,"rows":32}}` explicitly takes **only this block's**
+  geometry and requests 2–500 columns × 2–250 rows. Send on deliberate
+  activation, not background refresh. Trust `size`, not the requested value.
+  `"release"` gives up geometry. Ownership never gates typing.
+- `"detach"` or close disconnects without closing the block or changing the
+  claim or wait. Running and waiting attempts are eligible. A session transfer
+  ends an open stream; a fresh attach resolves the same block in its new session.
+
+Eight concurrent upgrades/streams/probes per server, no replay queue. Allow
+3 seconds for Rex attachment, 10 for snapshot, 3 per live operation or output
+batch. Authority and placement are checked on traffic and every second idle.
+Close codes: 1000 detached/exit, 4400 invalid frame, 4401 expired/revoked or
+invalid token, 4403 forbidden, 4406 incompatible stream, 4408 timeout, 4409
+unavailable/stale. Upgrade failures, oversized frames and transport failures
+may disconnect without a code. **Never retry input or reconnect automatically**;
+delivery may be uncertain. On explicit reopen discard all decoder state.
+
 ### Automation controls
 
 Expand **Queue** on either paired dashboard. A human session is required

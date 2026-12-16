@@ -12,9 +12,11 @@ path = "src/main.rs"
 [dependencies]
 trk-core.workspace = true
 trk-app.workspace = true
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio-tungstenite = "=0.29.0"
+percent-encoding = "=2.3.2"
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "signal", "process"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 trk-agent.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

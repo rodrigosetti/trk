@@ -132,6 +132,22 @@
         }}}}, "default": {"$ref": "#/components/responses/Error"}}
       }
     },
+    "/api/v1/terminal/availability": {
+      "post": {
+        "operationId": "terminalAvailability", "summary": "Paired human browser only. Check the current attempt and local Rex without attaching.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunTarget"}}}},
+        "responses": {"200": {"description": "Advisory only; the stream checks again", "content": {"application/json": {"schema": {
+          "type": "object", "required": ["available"], "properties": {"available": {"type": "boolean"}}
+        }}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/v1/terminal": {
+      "get": {
+        "operationId": "terminalStream", "security": [],
+        "summary": "Same-origin trk.terminal.v1 WebSocket. Authenticate with paired human token and RunTarget in first text frame only. See docs/json.md.",
+        "responses": {"101": {"description": "After authentication: GHOSTSNP v1 then ordered VT and JSON controls. Never replay input."}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
     "/api/v1/session-actions": {
       "post": {
         "operationId": "sessionAction", "summary": "Human only except managed wait on the assigned issue. No chat reporting or replacement launches.",

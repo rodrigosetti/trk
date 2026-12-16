@@ -12,7 +12,7 @@ mod automation;
 #[path = "issues.rs"]
 mod issues;
 #[path = "sessions.rs"]
-mod sessions;
+pub(super) mod sessions;
 
 const SOCKET: &str = "http://localhost";
 const AGENT: &str = "agent:omp:managed";

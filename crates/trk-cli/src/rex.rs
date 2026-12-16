@@ -47,7 +47,7 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::new(Code::ConfigInvalid, message)
 }
 
-fn local_endpoint(server: &str) -> Result<()> {
+pub(crate) fn local_endpoint(server: &str) -> Result<()> {
     let path = server.strip_prefix("unix://").ok_or_else(|| {
         invalid("Rex requires an explicit local unix:///absolute/path.sock server; remote hosts and implicit selection are unsupported")
     })?;
@@ -412,6 +412,10 @@ fn resolve_block(rex: &Rex<'_>, block: &str) -> Result<Option<(String, String)>>
         "target.resolve",
         &json!({"kinds": ["block"], "queries": [block]}),
     )?;
+    resolved_block(&reply, block)
+}
+
+pub(crate) fn resolved_block(reply: &Value, block: &str) -> Result<Option<(String, String)>> {
     let results = reply["results"]
         .as_array()
         .filter(|results| results.len() == 1)
@@ -736,7 +740,7 @@ pub(crate) fn bind_worker(
     Ok(target)
 }
 
-fn registered(record: &RexRun) -> Option<String> {
+pub(crate) fn registered(record: &RexRun) -> Option<String> {
     record
         .block_id
         .as_deref()

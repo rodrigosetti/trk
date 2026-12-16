@@ -110,30 +110,7 @@ impl Action {
             } => (issue, run_id, *generation),
             _ => return Err(bad_args("not a session target")),
         };
-        let claim = c.session_claim(issue)?.ok_or_else(denied)?;
-        if claim.run_id.as_ref() != Some(run_id) || claim.authority_generation != Some(generation) {
-            return Err(denied());
-        }
-        let record = c.run_record(run_id)?;
-        if record.issue_id != *issue
-            || record.actor != claim.actor
-            || record.ended_at.is_some()
-            || record.authority_generation != generation
-            || record.terminal != claim.terminal
-            || record.launcher != claim.launcher
-            || record.omp.is_some()
-            || c.host_managed(run_id)?
-            || record.harness.as_deref() == Some("pi-host")
-        {
-            return Err(denied());
-        }
-        if claim.released_at.is_some() {
-            if record.phase != "waiting" || claim.release_reason.as_deref() != Some("waiting") {
-                return Err(denied());
-            }
-        } else if c.managed(run_id, generation)?.claim != claim.id {
-            return Err(denied());
-        }
+        let (claim, _) = current(c, issue, run_id, generation)?;
         if let Self::Resume { wait_id, .. } = self
             && (claim.released_at.is_none()
                 || !c
@@ -214,4 +191,38 @@ impl Action {
     pub fn binding<'a>(&'a self, principal: &'a Principal) -> impl Serialize + 'a {
         ("v1/session-actions", principal, self)
     }
+}
+
+/// Check an exact active or waiting attempt, without probing or dispatching.
+pub fn current(
+    c: &Ctx,
+    issue: &str,
+    run_id: &str,
+    generation: i64,
+) -> Result<(Claim, trk_core::run::RunRecord)> {
+    let claim = c.session_claim(issue)?.ok_or_else(denied)?;
+    if claim.run_id.as_deref() != Some(run_id) || claim.authority_generation != Some(generation) {
+        return Err(denied());
+    }
+    let record = c.run_record(run_id)?;
+    if record.issue_id != issue
+        || record.actor != claim.actor
+        || record.ended_at.is_some()
+        || record.authority_generation != generation
+        || record.terminal != claim.terminal
+        || record.launcher != claim.launcher
+        || record.omp.is_some()
+        || c.host_managed(run_id)?
+        || record.harness.as_deref() == Some("pi-host")
+    {
+        return Err(denied());
+    }
+    if claim.released_at.is_some() {
+        if record.phase != "waiting" || claim.release_reason.as_deref() != Some("waiting") {
+            return Err(denied());
+        }
+    } else if c.managed(run_id, generation)?.claim != claim.id {
+        return Err(denied());
+    }
+    Ok((claim, record))
 }

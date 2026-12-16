@@ -154,6 +154,7 @@ fn same_operator_separate_origins_and_credentials() {
         200,
     );
     let operator = operator["token"].as_str().unwrap();
+    writes::sessions::terminal::remote(&target, HOST, ORIGIN, operator, &origin);
     pair(session().args(["-H", &from]), secret, 401);
     assert_eq!(
         request(&mut session(), operator, 200),

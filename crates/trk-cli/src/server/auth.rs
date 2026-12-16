@@ -149,6 +149,14 @@ impl Auth {
         }
     }
 
+    pub(super) fn operator(&self, token: &str) -> Result<Arc<Session>, StatusCode> {
+        let session = self.credentials.lock().unwrap().resolve(token)?;
+        match session.principal {
+            Principal::Human { .. } => Ok(session),
+            _ => Err(StatusCode::FORBIDDEN),
+        }
+    }
+
     pub fn delegate(&self, principal: trk_core::operation::Managed, id: Uuid) -> String {
         self.credentials
             .lock()
@@ -267,6 +275,19 @@ pub(super) async fn guard(
         return Err(StatusCode::FORBIDDEN);
     }
     let authorization = single(headers, "authorization")?;
+    // Browser WebSockets cannot set Authorization. Only this upgrade may
+    // authenticate in its first frame, before any target is looked up.
+    if browser && path == super::reads::terminal::PATH {
+        if req.method() != Method::GET
+            || origin != Some(&auth.origin)
+            || req.uri().query().is_some()
+            || authorization.is_some()
+            || single(headers, "sec-websocket-protocol")? != Some(super::reads::terminal::PROTOCOL)
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return Ok(next.run(req).await);
+    }
     // Only the OS user's private socket may establish CLI attribution.
     // An ordinary paired bearer (including a delegated agent) never works.
     if !browser
@@ -382,6 +403,27 @@ mod tests {
     fn expired_session_is_not_a_credential() {
         let mut credentials = Credentials::default();
         let token = credentials.issue(Principal::Reader, None, Duration::ZERO);
+        assert!(matches!(
+            credentials.resolve(&token),
+            Err(StatusCode::UNAUTHORIZED)
+        ));
+    }
+
+    #[tokio::test]
+    async fn paired_human_expiry_interrupts_streams_without_another_request() {
+        let mut credentials = Credentials::default();
+        let token = credentials.issue(
+            Principal::Human {
+                actor: "human:fixture@example.org".into(),
+            },
+            None,
+            Duration::from_millis(20),
+        );
+        let session = credentials.sessions[&token].clone();
+        tokio::time::timeout(Duration::from_secs(1), session.ended())
+            .await
+            .unwrap();
+        assert!(!session.active());
         assert!(matches!(
             credentials.resolve(&token),
             Err(StatusCode::UNAUTHORIZED)

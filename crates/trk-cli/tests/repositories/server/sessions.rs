@@ -2,6 +2,9 @@
 use super::issues::post;
 use super::*;
 
+#[path = "terminal.rs"]
+pub(in crate::server) mod terminal;
+
 const ISSUE: &str = "00001";
 pub(super) const TARGET: &str = "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const CALLER: &str = "block:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -216,6 +219,7 @@ fn readers_cannot_probe_launchers_or_submit_session_actions() {
     let (_server, origin) = serve(&e);
     let reader = exchange(&e, &origin, &origin, &code(&e, &origin), 200);
     let reader = reader["token"].as_str().unwrap();
+    terminal::reader(&e, &origin, reader);
     assert_eq!(
         request(&mut curl(&e, &origin, "session"), reader, 200)["kind"],
         "reader"

@@ -246,7 +246,7 @@ fn serve(
                     let auth = Auth::new(host, mode, paired, service, hello.instance.clone());
                     hello.origin = auth.origin.clone();
                     let (private, api) = routes(&auth, reads, hello, stop.clone());
-                    let browser = assets().merge(api);
+                    let browser = assets().merge(api).merge(reads::terminal::router(auth.clone()));
                     if let Some(console) = console {
                         console.open(auth.pairing())?;
                         eprintln!("Serving this home until Ctrl-C.");
