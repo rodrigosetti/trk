@@ -11,7 +11,7 @@
       "post": {
         "operationId": "bootstrap", "summary": "Private socket only: request a one-use code valid for 60 seconds", "security": [],
         "responses": {"200": {"description": "Pairing instructions", "content": {"application/json": {"schema": {
-          "type": "object", "required": ["origin", "code"], "properties": {"origin": {"type": "string", "format": "uri"}, "code": {"type": "string"}}
+          "type": "object", "required": ["origin", "code"], "properties": {"origin": {"type": "string", "format": "uri"}, "code": {"type": "string"}, "console": {"type": "integer", "description": "Embedded dashboard generation; absent on snapshot-only servers"}}
         }}}}}
       }
     },

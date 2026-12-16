@@ -24,6 +24,29 @@ dashboard/detail envelopes and a note submitted through the dashboard. Keep this
 consumer test in step with JSON schema changes; fabricated envelopes alone cannot
 detect a stale embedded mod version.
 
+### Web console
+
+Cargo embeds the checked-in HTML, CSS and compiled Svelte/TypeScript
+module. To regenerate the module from the lockfile and verify an exact
+byte match, use Node 24 or later:
+
+```sh
+cd web
+npm ci --ignore-scripts
+npm run build
+npm run check
+```
+
+Commit `console.js` with its sources. CI runs `check` without regenerating
+the file first. For the release trial, extract the native archive, then run
+`npm run smoke -- /absolute/path/to/extracted/trk` from `web` with Chrome
+installed (or set `CHROME` to a Chromium executable). The trial uses a
+private tracker and browser, with Git but no Node or desktop opener on the
+candidate's PATH. Inspect `target/console-{wide,small}.png` before release.
+No Node toolchain is needed to build the Rust package or run it.
+
+### Dependency checks
+
 Separate CI jobs check formatting with stable Rust and scan all dependency
 features against RustSec advisories. To run the dependency check locally:
 

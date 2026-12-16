@@ -1,4 +1,4 @@
-//! `trk dashboard`: a live installation-wide overview in the terminal.
+//! `trk dashboard --terminal`: the legacy interactive overview.
 //!
 //! The view is `trk_core::dashboard`'s snapshot, re-read when the database
 //! changes. Quick writes (note, close, reopen, priority) go through the
@@ -43,7 +43,7 @@ use trk_app::{POLL, REFRESH, snapshot};
 const STATUS_TTL: Duration = Duration::from_secs(8);
 
 /// Hand a link to the desktop's opener. Links are http(s) only (core checks).
-fn open_url(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::Child> {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -55,7 +55,6 @@ fn open_url(url: &str) -> std::io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(drop)
 }
 
 impl trk_app::Observations for Env {
@@ -266,7 +265,7 @@ impl App<'_> {
 
     fn open_link(&mut self, url: &str) {
         match open_url(url) {
-            Ok(()) => self.say(format!("opened {url}")),
+            Ok(_) => self.say(format!("opened {url}")),
             Err(e) => self.fail(format!("cannot open {url}: {e}")),
         }
     }

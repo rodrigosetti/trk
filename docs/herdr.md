@@ -1,5 +1,8 @@
 # Herdr panel
 
+The Herdr dashboard is deprecated. Prefer the [web dashboard](install-upgrade.md#try-the-web-dashboard)
+for live inspection. The panel remains available during the transition.
+
 In the [Herdr](https://herdr.dev) app, the dashboard is also a native panel: a Herdr mod (from
 [`herdr/mods/trk/`](https://github.com/rodrigosetti/trk/blob/main/herdr/mods/trk/main.js), embedded in the binary). It reads
 `trk dashboard --json`, the snapshot the terminal dashboard draws, and every button runs `trk`

@@ -1,6 +1,7 @@
 /target
 /book
 /dist
+/web/node_modules
 /scripts/__pycache__
 *.db
 *.db-wal

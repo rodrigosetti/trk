@@ -12,7 +12,11 @@ An issue can belong to one checkout or none. Both kinds share a dependency
 graph, a dashboard and a serialized waiting queue. `trk run` can claim ready
 work and launch an agent in the workspace its workflow requires.
 
-[![Dashboard tour: independent work and a Harbor checkout](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
+`trk dashboard` opens the [live local web console](docs/install-upgrade.md#try-the-web-dashboard).
+Paste the one-use code from the terminal. Use `--no-open` for a headless URL
+or `--terminal` for the deprecated dashboard shown below.
+
+[![Terminal tour: independent work and a Harbor checkout](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
 
 [Complete tour and local playback](docs/dashboard-tour.md) ·
 [Offline player](docs/media/dashboard/index.html) · [Asciicast](docs/media/dashboard/tour.cast)
@@ -110,7 +114,7 @@ branch name; write `#04kq7` for a mention in prose.
 trk dep add 04kq7 --blocks 8md2x
 trk show 8md2x                         # same issue from any directory
 trk ready --repo .                     # excludes the blocked change
-trk dashboard                          # B filters repositories; c starts independent
+trk dashboard                          # read-only browser; Ctrl-C stops the first server
 ```
 
 A filter never hides a blocker from readiness checks. `trk edit ID` preserves
@@ -195,8 +199,8 @@ or browse the chapter sources below.
 - [Launcher profiles](docs/launchers.md)
 - [Configuration, harnesses, and templates](docs/configuration.md)
 - [Schema-2 authoring](docs/config-schema-2.md) and [standard compute](docs/standard-compute.md)
-- [Dashboard tour](docs/dashboard-tour.md)
-- [Herdr dashboard](docs/herdr.md)
+- [Web dashboard](docs/install-upgrade.md#try-the-web-dashboard)
+- Legacy dashboards: [Terminal tour](docs/dashboard-tour.md) · [Herdr](docs/herdr.md)
 - [Cleanup](docs/cleanup.md)
 - [Development and implementation notes](docs/development.md)
 - [Design and state machine](docs/design.md)

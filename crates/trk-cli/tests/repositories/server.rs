@@ -202,6 +202,53 @@ fn exchange(e: &Fixture, origin: &str, from: &str, code: &str, expected: u16) ->
 }
 
 #[test]
+fn headless_dashboard_reuses_the_home_without_putting_credentials_in_urls() {
+    let e = Fixture::new();
+    let repo = e.init("console", "main");
+    let created = e.create(&repo, ".", "Show here", &[]);
+    let (_server, origin) = serve(&e);
+    let out = e
+        .command(env!("CARGO_BIN_EXE_trk"), &repo)
+        .args(["dashboard", "--no-open", "--repo", "."])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        format!(
+            "{origin}/#repo={}",
+            created["repository"]["id"].as_str().unwrap()
+        )
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let code = stderr
+        .trim()
+        .strip_prefix("One-use pairing code (60s): ")
+        .unwrap();
+    exchange(&e, &origin, &origin, code, 200);
+    exchange(&e, &origin, &origin, code, 401);
+}
+
+#[test]
+fn web_launch_refuses_old_storage_without_migration_or_server_start() {
+    let e = Fixture::new();
+    let db = e.root.join("tracker/trk.db");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .pragma_update(None, "user_version", 29)
+        .unwrap();
+    let before = fs::read(&db).unwrap();
+    let out = e
+        .command(env!("CARGO_BIN_EXE_trk"), &e.root)
+        .args(["dashboard", "--no-open"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(fs::read(&db).unwrap(), before);
+    assert!(!e.root.join("tracker/server").exists());
+}
+
+#[test]
 fn pairing_is_single_use_same_origin_and_home_bound() {
     let e = Fixture::new();
     let (mut server, origin) = serve(&e);

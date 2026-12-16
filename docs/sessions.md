@@ -21,7 +21,8 @@ trk run --limit 3                     # start up to three ready sessions once
 trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run # preview the ordered batch
 trk sessions                          # active and waiting sessions, terminal presence
 trk runs 04kq7 --json                 # retained attempts and diagnostics
-trk dashboard                         # live overview; ? lists the keys
+trk dashboard                         # live web console; paste the one-use terminal code
+trk dashboard --terminal              # deprecated TUI; ? lists the keys
 trk attach 04kq7                      # human: open the active or eligible waiting terminal
 trk attach 04kq7 --run "$run_id" --json # human: open a specific retained attempt
 trk send 04kq7 "Wrap up and finish"    # deliver a message, not a claim
@@ -75,7 +76,11 @@ as Cmd-click or Ctrl-click may instead invoke the terminal's own URL detection,
 which cannot reliably resolve labeled or truncated chips. Lowercase `l` still opens
 the selected issue's first link without a mouse. In Herdr the links are clickable.
 
-`trk dashboard` opens all repositories and unassociated issues, regardless of
+For the default [web console](install-upgrade.md#try-the-web-dashboard),
+use the browser filters and issue links. The terminal shortcuts below
+apply only to the deprecated TUI.
+
+`trk dashboard --terminal` opens all repositories and unassociated issues, regardless of
 the current directory. `--repo PATH` starts with a checkout filter. Press `B`
 to choose all work, **No repository**, or a checkout; combine with `/` and `T`
 and clear with Esc. The repository column shows a short name or distinguishing

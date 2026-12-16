@@ -1,0 +1,17 @@
+{
+  "name": "trk-console",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "svelte-check --tsconfig ./tsconfig.json && node build.mjs --check",
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.0",
+    "svelte": "5.61.1",
+    "svelte-check": "4.8.1",
+    "typescript": "5.9.3"
+  }
+}

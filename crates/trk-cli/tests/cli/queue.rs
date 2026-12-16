@@ -1571,7 +1571,7 @@ impl DashboardTerminal {
         }
         command
             .env("TERM", "xterm-256color")
-            .arg("dashboard")
+            .args(["dashboard", "--terminal"])
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
             .stderr(slave);

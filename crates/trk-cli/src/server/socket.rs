@@ -61,6 +61,29 @@ impl Socket {
         listener.set_nonblocking(true)?;
         Ok((guard, listener))
     }
+
+    /// Only after bind validated the private directory and found another owner.
+    /// The lock is acquired before listen, so a concurrent start may be mid-bind.
+    pub fn connect(home: &Path) -> Result<UnixStream> {
+        use std::time::{Duration, Instant};
+
+        let cwd = std::env::current_dir()?;
+        std::env::set_current_dir(home.join("server"))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let stream = loop {
+            match UnixStream::connect("api.sock") {
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                result => break result,
+            }
+        };
+        std::env::set_current_dir(cwd)?;
+        stream
+    }
 }
 
 fn bind_local(path: &Path, uid: u32) -> Result<UnixListener> {

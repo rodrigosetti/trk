@@ -565,19 +565,24 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ServerCmd,
     },
-    /// Live overview: what needs you, sessions, waiting queue, ready and blocked work
+    /// Open the live, read-only web dashboard for this installation
     #[command(
         visible_alias = "dash",
-        after_help = "Opens a full-screen view that follows the database. Press ? for the keys.\n\
-        B filters repositories; c starts on No repository regardless of filters.\n\
-        S starts the queue; X stops it with confirmation; L follows its log.\n\
-        Without a terminal, or with --json, it prints the same snapshot once.\n\
+        after_help = "Paste the one-use code in the browser. The first terminal serves until Ctrl-C.\n\
+        Use --no-open for a local URL without a desktop, or --terminal for the deprecated TUI.\n\
+        With --json or redirected stdout (unless --no-open), print a snapshot instead.\n\
         With --json --wait-change ETAG, waits for changed content (empty ETAG returns immediately)."
     )]
     Dashboard {
         /// Filter issues to this checkout; omission shows all repositories and unassociated work
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
+        /// Print the local URL without opening a browser; pairing code goes to stderr
+        #[arg(long, conflicts_with_all = ["terminal", "json"])]
+        no_open: bool,
+        /// Use the deprecated interactive terminal dashboard until web parity
+        #[arg(long)]
+        terminal: bool,
         /// Revive an enabled queue with no live runner or supervisor (human only)
         #[arg(long)]
         revive_queue: bool,
@@ -644,7 +649,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TagCmd,
     },
-    /// The dashboard as a panel in the Herdr app
+    /// Deprecated Herdr dashboard panel; prefer `trk dashboard`
     #[command(
         after_help = "`trk herdr install` installs the dashboard and companion mods and the trk layout without activating it.\n\
         Activate: herdr-app do layout.switch --name trk; revert: --name main.\n\
@@ -979,7 +984,9 @@ fn main() {
             Some("jsonl") => Format::Jsonl,
             Some(_) => Format::Pretty,
             None => {
-                if std::io::stdout().is_terminal() {
+                if std::io::stdout().is_terminal()
+                    || matches!(cli.cmd, Cmd::Dashboard { no_open: true, .. })
+                {
                     Format::Pretty
                 } else {
                     Format::Json

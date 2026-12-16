@@ -139,7 +139,7 @@ class Capture:
         self.command("printf '\\033[2J\\033[H%s\\n' " + shlex.quote(title), 2)
 
     def dashboard(self):
-        self.command('trk dashboard')
+        self.command('trk dashboard --terminal')
         self.expect('All repositories')
 
     def find(self, term):

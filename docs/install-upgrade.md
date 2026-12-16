@@ -24,6 +24,51 @@ migrated by a newer one.
 See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) for release changes and the
 [release steps](development.md#releasing-trk) for version and tag details.
 
+### Try the web dashboard
+
+**Minimum:** a build with `dashboard --no-open` and console generation 1
+(local API v1), using the current per-user SQLite **30** home and JSON schema
+12. Check `--version` against the candidate revision and `dashboard --help`
+for `--terminal`; older 0.1.0 builds are not equivalent. Use a current
+desktop browser. The executable includes the UI; no Node, separate frontend,
+extension, agent launcher or internet connection is needed.
+
+1. Keep your coordinating CLI and `PATH` unchanged. Unpack the matching
+   archive separately and set `candidate` to the **absolute path** of its
+   `trk`. For a clean trial, use a subshell, set `HOME` to a new private
+   directory and `TRK_HOME="$HOME/.trk"`, export both and run
+   `"$candidate" install` once. For an existing compatible installation
+   use its normal environment **without** install, upgrade or import.
+2. In a terminal run `"$candidate" dashboard` (optionally `--repo PATH`).
+   The first invocation serves in the foreground; leave it running.
+   Later invocations reuse this home's server and exit. If a snapshot-only
+   server is running, stop that foreground process before trying again.
+3. Verify the printed `http://127.0.0.1:PORT/` address in the browser.
+   Paste the **separate one-use code** within 60 seconds. On a machine
+   without a desktop opener, use `"$candidate" dashboard --no-open` and
+   open the printed URL manually on that machine. Only the URL goes to
+   stdout; keep stderr private. Never paste the code into a URL or logs.
+   Run the same command in another terminal for a fresh code after reload,
+   expiry (one hour) or opening an issue link in a new tab.
+4. Look for **Live**. Expand queue and worker health, combine repository
+   and epic filters, press `/` to search or `j`/`k` to move and Enter to
+   inspect an issue. Esc returns. Issue URLs include the selection, not
+   authorization. Notes and history follow CLI changes; a disconnected
+   view retries and resyncs. After server restart use its new address.
+5. **Rollback:** close the tab and interrupt the foreground owner with
+   Ctrl-C. Use `"$candidate" dashboard --terminal` for the deprecated
+   interactive controls or return to the original CLI. No data conversion,
+   queue revival, worker activation or settings change is needed. The web
+   view is read-only; make changes with the CLI. Terminal and Herdr
+   dashboards are deprecated during the transition, not removed.
+
+**Readiness evidence:** the [packaged browser trial](development.md#web-console)
+passed on macOS arm64 with Chrome 158 at 1200×840 and 340×680. It covered
+a clean install, missing opener, pairing, live CLI writes, offline resync,
+issue links, keyboard navigation, untrusted text and unchanged storage and
+automation on launch. Repeat it for the archive you plan to ship. This
+does not authorize a live binary replacement.
+
 ### Installation
 
 If this machine already runs project trackers, **do not run the replacement

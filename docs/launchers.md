@@ -219,7 +219,7 @@ This avoids native paste-burst heuristics swallowing Enter; it is not a timing
 guess or a harness-setting override. Success means launcher delivery only, not
 harness acknowledgement, conversation identity or completion.
 
-An explicitly opened interactive `trk dashboard` labels its Rex pane without
+An explicitly opened `trk dashboard --terminal` labels its Rex pane without
 changing shell titles or session names. A single-pane tab is also named
 `Dashboard` when the other panes can be verified inside the tracker home;
 mixed or unknown sessions use `trk · All repositories`. Explicit Rex pane/tab labels

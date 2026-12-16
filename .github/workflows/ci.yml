@@ -60,5 +60,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
+      - name: Check embedded web console
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run check
       - name: Test Herdr mod
         run: node --experimental-vm-modules --test herdr/mods/*/*.test.mjs

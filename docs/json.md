@@ -9,6 +9,9 @@ view of the same command result, not a separate query.
 This chapter covers ordinary CLI command results, not every invocation with
 `--json`. These paths do not produce the success envelope:
 
+- `trk dashboard --no-open` opts into the [web console](install-upgrade.md#try-the-web-dashboard)
+  even with redirected stdout. It prints a local URL, not JSON. Omit it
+  for JSON snapshots or long polling.
 - `trk graph` writes raw SVG to stdout, or writes the image to `-o PATH`
   with empty stdout. Graph rendering diagnostics go to stderr.
 - `trk queue run --watch` prints human-readable progress lines as conditions
@@ -375,7 +378,7 @@ curl --unix-socket server/api.sock -X POST http://localhost/api/v1/bootstrap
 ```
 
 The second response is private. Open its exact `origin` and paste the
-one-use `code` within 60 seconds to read a dashboard snapshot. Don't log
+one-use `code` within 60 seconds to open the live web console. Don't log
 the response or put secrets in links. Socket access trusts the same OS
 user, not an actor name. On loopback the browser posts `{"code":"…"}`
 as JSON to `/api/v1/session` from that origin. Use the returned `token`

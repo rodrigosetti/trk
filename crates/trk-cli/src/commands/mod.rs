@@ -25,7 +25,7 @@ use trk_core::repository::Checkout;
 use trk_core::view::With;
 
 use crate::env::Env;
-use crate::render::{Out, Renderer};
+use crate::render::{Format, Out, Renderer};
 use crate::{Cmd, Global, HerdrCmd, ImportCmd, QueueCmd, check, dashboard, gc, herdr_ui, run};
 
 /// A value given as text, `@file`, or `@-` for stdin.
@@ -160,7 +160,14 @@ pub(super) fn dispatch(
     let env = if matches!(
         cmd,
         Cmd::Queue { .. } | Cmd::Wait { .. } | Cmd::Gates { .. } | Cmd::Server { .. }
-    ) {
+    ) || (matches!(
+        cmd,
+        Cmd::Dashboard {
+            terminal: false,
+            ..
+        }
+    ) && r.format == Format::Pretty)
+    {
         Env::installation(g)?
     } else if readonly {
         Env::new_readonly(g)?
@@ -339,6 +346,8 @@ pub(super) fn dispatch(
         } => crate::server::run(env, r),
         Cmd::Dashboard {
             repo,
+            terminal,
+            no_open,
             wait_change,
             timeout,
             revive_queue,
@@ -349,13 +358,20 @@ pub(super) fn dispatch(
             if timeout.is_some() && wait_change.is_none() {
                 return Err(bad_args("--timeout requires --wait-change"));
             }
+            if no_open && r.format != Format::Pretty {
+                return Err(bad_args("--no-open requires pretty output"));
+            }
+            let checkout = repo.as_deref().map(Checkout::discover).transpose()?;
+            if !terminal && r.format == Format::Pretty {
+                if revive_queue {
+                    check::lifecycle::revive(&env)?;
+                }
+                return crate::server::dashboard(env, r, checkout.as_ref(), no_open);
+            }
             dashboard::dashboard(
                 &env,
-                repo.as_deref()
-                    .map(Checkout::discover)
-                    .transpose()?
-                    .as_ref(),
-                g.json || g.format.as_deref().is_some_and(|f| f != "pretty"),
+                checkout.as_ref(),
+                r.format != Format::Pretty,
                 wait_change.as_deref(),
                 timeout.as_deref(),
                 revive_queue,

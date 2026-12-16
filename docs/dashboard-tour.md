@@ -1,5 +1,8 @@
 # Dashboard tour
 
+This recording shows the deprecated terminal UI. Use `trk dashboard --terminal`
+to follow along; `trk dashboard` now opens the [web console](install-upgrade.md#try-the-web-dashboard).
+
 [Play the Harbor tour](media/dashboard/index.html) · [Download the asciicast](media/dashboard/tour.cast)
 
 A passenger notice needs a reliable source for tide times. The research belongs

@@ -7,7 +7,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -33,6 +33,15 @@ impl Auth {
             credentials: Default::default(),
         }
     }
+
+    pub(super) fn pairing(&self) -> Pairing {
+        let mut credentials = self.credentials.lock().unwrap();
+        Pairing {
+            origin: self.origin.clone(),
+            code: issue(&mut credentials.codes, Duration::from_secs(60)),
+            console: 1,
+        }
+    }
 }
 
 fn issue(tokens: &mut HashMap<String, Instant>, ttl: Duration) -> String {
@@ -43,12 +52,17 @@ fn issue(tokens: &mut HashMap<String, Instant>, ttl: Duration) -> String {
     token
 }
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct Pairing {
+    pub origin: String,
+    pub code: String,
+    pub console: u8,
+}
+
 /// Only routed on the user-private socket. Never print a pairing URL or cookie:
 /// cookies for 127.0.0.1 would also go to unrelated services on other ports.
-pub(super) async fn bootstrap(State(auth): State<Auth>) -> Json<Value> {
-    let mut credentials = auth.credentials.lock().unwrap();
-    let code = issue(&mut credentials.codes, Duration::from_secs(60));
-    Json(json!({"origin": auth.origin, "code": code}))
+pub(super) async fn bootstrap(State(auth): State<Auth>) -> Json<Pairing> {
+    Json(auth.pairing())
 }
 
 #[derive(Deserialize)]
@@ -108,7 +122,7 @@ pub(super) async fn guard(
             return Err(StatusCode::FORBIDDEN);
         }
         match req.uri().path() {
-            "/" | "/pair.js" => None,
+            "/" | "/console.js" | "/console.css" => None,
             "/api/v1/session" if origin.is_some() && req.uri().query().is_none() => None,
             "/api/v1/session" => return Err(StatusCode::FORBIDDEN),
             _ => {
@@ -141,7 +155,7 @@ pub(super) async fn headers(req: Request, next: Next) -> Response {
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    headers.insert(header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'".parse().unwrap());
+    headers.insert(header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'".parse().unwrap());
     headers.insert(
         "cross-origin-resource-policy",
         "same-origin".parse().unwrap(),
