@@ -6,6 +6,7 @@
   import Editor from './Editor.svelte';
   import Issue from './Issue.svelte';
   import SessionEditor from './SessionEditor.svelte';
+  import Automation from './Automation.svelte';
 
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
@@ -23,6 +24,7 @@
   let pairing = $state(false);
   let error = $state('');
   let snapshot = $state.raw<Snapshot>();
+  let automationOpen = $state(false);
   let status = $state('Connecting');
   let online = $state(navigator.onLine);
   let search = $state('');
@@ -183,6 +185,7 @@
 
   function keys(event: KeyboardEvent) {
     if (editing || !snapshot || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target instanceof Element && event.target.closest('.health')) return;
     if (event.key === 'Escape') {
       if (selected) location.hash = issueLink(route, route.has('run') ? selected : null);
       else { search = ''; filter?.blur(); }
@@ -234,10 +237,13 @@
   {#if !token}
     {#if !editing}{@render pairForm()}{/if}
   {:else if snapshot}
-    <details class="health">
+    <details class="health" bind:open={automationOpen}>
       <summary>Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
         {#each snapshot.workers as worker}<span>{worker.worker.split(':').pop()} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'}</span>{/each}
       </summary>
+      {#if automationOpen && actor}
+        <Automation {token} {actor} {snapshot} {route} {expire} />
+      {:else if !actor}
       <p>Queue {snapshot.queue.enabled ? 'enabled' : 'disabled'} · {snapshot.queue.status}
         {#if snapshot.queue.runner?.current_issue_id}· checking <a href={issueLink(route, snapshot.queue.runner.current_issue_id)}>#{snapshot.queue.runner.current_issue_id}</a>{/if}
         {#if snapshot.queue.runner?.next_pass_at}· next pass {timestamp(snapshot.queue.runner.next_pass_at)}{/if}
@@ -246,6 +252,7 @@
       {#each snapshot.workers as worker}
         <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots<br>{worker.next_action}</p>
       {:else}<p>No workers configured.</p>{/each}
+      {/if}
     </details>
     {#if tailnet}
       <div class="identity">{actor ? `Tailnet · Full dashboard access as ${actor}` : 'Tailnet · Read only · no human identity configured'}</div>

@@ -652,7 +652,7 @@ pub(crate) fn validate_worker_destination(server: &str, target: &RexTarget) -> R
     validate_destination(&rex, target, &host, &instance)
 }
 
-fn profile_key(
+pub(crate) fn profile_key(
     env: &crate::env::Env,
     repository: Option<&str>,
     launcher: &crate::launcher::Launcher,

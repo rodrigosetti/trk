@@ -1,4 +1,4 @@
-import type { Catalog, Destination, Detail, Gates, Preview, Receipt, RunPreview, Runs, SessionReceipt, Snapshot } from './model';
+import type { Automation, Catalog, Destination, Detail, Gates, Preview, Receipt, RunPreview, Runs, SessionReceipt, Snapshot } from './model';
 
 // Never follow an API redirect or send cookies.
 const local = { credentials: 'omit', redirect: 'error', mode: 'same-origin' } as const;
@@ -78,6 +78,19 @@ export async function gates(id: string, token: string): Promise<Gates> {
 
 export function runPreview(token: string, issue: string, destination?: Destination) {
   return post<RunPreview>('run-preview', token, JSON.stringify({ issue, destination }));
+}
+
+export async function automation(token: string, signal: AbortSignal): Promise<Automation> {
+  return (await read('automation', token, signal)).json();
+}
+
+export async function supervisorLog(token: string): Promise<string> {
+  const response = await read('automation/log', token, AbortSignal.timeout(15000));
+  return (await response.json()).text;
+}
+
+export function control(token: string, body: string, key: string) {
+  return post<{ outcome: string }>('automation/actions', token, body, key);
 }
 
 export function sessionAction(token: string, request: { body: string; key: string }) {

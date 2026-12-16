@@ -19,7 +19,8 @@ interface Result {
   finished_at: string;
   evidence: {
     kind: 'observation';
-    observation: { outcome: string; summary: string; primary_link?: Link; facts: Record<string, Fact> };
+    observation: { outcome: string; summary: string; primary_link?: Link; facts: Record<string, Fact>;
+      receipt?: { bindings: Record<string, unknown>; evidence: Record<string, Fact>; attestations: string[] } };
   } | { kind: 'runner_error'; error: { code: string; diagnostic: { text: string } } };
 }
 interface Issue extends Edge {
@@ -37,6 +38,35 @@ export interface Row extends Issue {
   session: { run_id?: string; actor: string; agent: string | null; alive: boolean | null } | null;
 }
 interface Activity { seq: number; issue_id: string | null; op: string; at: string; actor: string; payload: unknown }
+export interface Failure {
+  at: string; message: string; next_retry_at: string | null; consecutive_failures: number;
+  exit: number | null; signal: number | null;
+}
+interface Intent {
+  enabled: boolean; set_by: string | null; set_at: string | null; status: string; last_failure: Failure | null;
+}
+export interface Worker extends Intent {
+  worker: string; repository: string | null; revision: string; query: string | null; intent: string;
+  slots: number | null; available: number; last_dispatch: string | null;
+  owners: { issue: string; run_id: string; actor: string; phase: string; state: string }[];
+  selection: { decision: string; issues: string[]; error: { message: string } | null };
+  rex_profiles: string[]; destination: { profile: string | null; session_id: string } | null;
+}
+export interface Automation {
+  revision: string; pause: string; no_gc: boolean;
+  queue: Intent & {
+    runner: { pid: number; host: string | null; next_pass_at: string | null; last_pass_finished_at: string | null;
+      current_issue_id: string | null; current_started_at: string | null } | null;
+    supervisor: { pid: number; host: string } | null;
+  };
+  workers: Worker[];
+  schedule: { issue: string; title: string; wait_id: string; gate: string; phase: string; position: number | null;
+    next_run_at: string | null; started_at: string | null; eta_at: string | null; interval_seconds: number; timeout_ms: number }[];
+  attempts: { issue: string; gate: string; wait_id: string; attempt_id: string; started_at: string;
+    result: { result_id: string; finished_at: string; evidence: Result['evidence'];
+      disposition: { disposition: string; detail: string } | null; wake: { status: string; detail: string } | null } | null }[];
+}
+
 export interface Snapshot {
   issues: Row[];
   repositories: Repository[];

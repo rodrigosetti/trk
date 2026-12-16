@@ -3,10 +3,10 @@ use super::issues::post;
 use super::*;
 
 const ISSUE: &str = "00001";
-const TARGET: &str = "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+pub(super) const TARGET: &str = "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const CALLER: &str = "block:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let e = Fixture::installed(&["install", "--minimal"]);
     let config = trk_core::seed::BUNDLE_CONFIG
         .replace("{{COMPOSITION}}", "local")
@@ -90,7 +90,7 @@ esac
     e
 }
 
-fn server(e: &Fixture) -> (Process, String) {
+pub(super) fn server(e: &Fixture) -> (Process, String) {
     let mut server = Process(
         e.cli(&e.root)
             .args(["server", "run"])

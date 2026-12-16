@@ -9,6 +9,7 @@ use crate::env::Env;
 use crate::render::Out;
 use crate::run::{self, RunArgs};
 
+pub(crate) mod console;
 mod scope;
 use scope::Scope;
 pub(crate) use scope::original_slots;
@@ -567,6 +568,34 @@ fn selection(
     })
 }
 
+fn states(
+    configured: bool,
+    setting: &trk_core::worker::WorkerSetting,
+    queue: &trk_core::dashboard::QueueState,
+) -> (&'static str, &'static str) {
+    if !configured {
+        return ("unconfigured", "unconfigured");
+    }
+    if !setting.enabled {
+        return (
+            if setting.set_at.is_some() {
+                "paused"
+            } else {
+                "configured"
+            },
+            "disabled",
+        );
+    }
+    let status = if queue.supervisor.is_none() {
+        "down"
+    } else if retry_pending(setting) {
+        "backoff"
+    } else {
+        "running"
+    };
+    ("enabled", status)
+}
+
 pub(crate) fn snapshot(
     env: &Env,
     c: &trk_core::Ctx<'_>,
@@ -628,13 +657,7 @@ fn fleet(
             Ok((owner, selected)) => selection(selected, c, owner, local, available),
             Err(error) => WorkerSelection { decision: "unavailable".into(), issues: vec![], error: Some(error.to_json()) },
         };
-        let intent = if worker.is_none() { "unconfigured" }
-            else if setting.enabled { "enabled" }
-            else if setting.set_at.is_some() { "paused" } else { "configured" };
-        let status = if worker.is_none() { "unconfigured" }
-            else if !setting.enabled { "disabled" }
-            else if queue.supervisor.is_none() { "down" }
-            else if retry_pending(&setting) { "backoff" } else { "running" };
+        let (intent, status) = states(worker.is_some(), &setting, queue);
         let next_action = if attempts.iter().any(|attempt| attempt["phase"] != "started") {
             "Inspect retained attempt diagnostics and the launcher before releasing or retrying an uncertain launch.".into()
         } else if let Some(action) = attempts.iter()

@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 use super::*;
 
+#[path = "automation.rs"]
+mod automation;
 #[path = "issues.rs"]
 mod issues;
 #[path = "sessions.rs"]

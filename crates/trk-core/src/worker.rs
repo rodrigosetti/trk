@@ -37,8 +37,13 @@ pub struct WorkerStatus {
     pub selection: WorkerSelection,
     pub attempts: Vec<Value>,
     pub supervisor: Option<crate::queue::QueueSupervisor>,
+    #[serde(skip_serializing_if = "empty_path")]
     pub log_path: std::path::PathBuf,
     pub next_action: String,
+}
+
+fn empty_path(path: &std::path::Path) -> bool {
+    path.as_os_str().is_empty()
 }
 
 #[derive(Debug, Clone, Serialize)]

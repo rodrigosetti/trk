@@ -295,6 +295,12 @@ timetable = "Verify the published timetable."
   assert(await fits());
   await exerciseWrites(page, blocked.repository);
   await exerciseSession(page, first);
+  assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
+  const after = cli('dashboard');
+  assert.deepEqual(after.workers, before.workers);
+  assert.deepEqual(after.queue, before.queue);
+  assert.deepEqual(after.condition_runs, []);
+  await exerciseAutomation(page, config);
 
   const unpaired = await context.newPage();
   await unpaired.goto(url);
@@ -313,15 +319,10 @@ timetable = "Verify the published timetable."
   assert.equal(await page.getByRole('alert').count(), 0, 'rejected bearer must not be retried');
   await unpaired.close();
   assert.equal(exchanges, 1);
-  assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
   assert.deepEqual(errors, []);
   assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) && !r.includes(secret) && !r.includes(second))));
-  const after = cli('dashboard');
-  assert.deepEqual(after.workers, before.workers);
-  assert.deepEqual(after.queue, before.queue);
-  assert.deepEqual(after.condition_runs, []);
   const scope = `${tailnet ? 'isolated HTTPS' : 'local'} creation, lost-response replay, stale edit, checkout catalog, triage, human history, isolated launch, exact session, delivery, focus, replace wait and resume`;
-  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, reload, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, unchanged automation`);
+  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, reload, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, read-only preview and independent automation controls`);
 } finally {
   await browser?.close();
   proxy?.close();
@@ -331,6 +332,57 @@ timetable = "Verify the published timetable."
     await stopped;
   }
   rmSync(root, { recursive: true, force: true });
+}
+
+async function exerciseAutomation(page, config) {
+  // Only this new, empty epic is eligible. Never run a harness or a gate.
+  cli('epic', 'create', 'automation-preview');
+  const file = tracker + '/config.toml';
+  writeFileSync(file, config + "\n[workers.preview]\nquery='epic=automation-preview'\nslots=1\n");
+  const health = page.locator('.health');
+  await health.locator('> summary').click();
+  const panel = health.locator('.automation');
+  const button = name => page.getByRole('button', { name, exact: true });
+  const apply = async (name, expected = 200) => {
+    const [response] = await Promise.all([
+      page.waitForResponse('**/api/v1/automation/actions'),
+      button('Confirm ' + name.toLowerCase()).click(),
+    ]);
+    assert.equal(response.status(), expected, name);
+    assert(!(await response.text()).includes('queue.log'));
+  };
+  await panel.getByText('disabled · stopped').waitFor();
+  await panel.getByText('no_match').waitFor();
+  await button('Start worker').click();
+  await button('Cancel').click();
+  assert.equal(cli('dashboard').workers[0].enabled, false);
+  await button('Start queue').click();
+  assert.equal(cli('dashboard').queue.enabled, false);
+  writeFileSync(file, readFileSync(file, 'utf8') + '\n# changed after review\n');
+  await apply('Start queue', 409);
+  await health.getByText(/Automation changed/).waitFor();
+  assert.equal(cli('dashboard').queue.enabled, false);
+  await Promise.all([page.waitForResponse('**/api/v1/automation'), button('Refresh automation').click()]);
+  await button('Start queue').click();
+  await apply('Start queue');
+  await panel.getByText('enabled · running').first().waitFor();
+  assert.equal(cli('dashboard').workers[0].enabled, false);
+  await button('Start worker').click();
+  await apply('Start worker');
+  await button('Pause worker').waitFor();
+  assert(cli('dashboard').queue.enabled);
+  await button('Stop queue').click();
+  await apply('Stop queue');
+  await panel.getByText('disabled · stopped').waitFor();
+  const state = cli('dashboard');
+  assert(!state.queue.enabled && state.workers[0].enabled);
+  await button('Pause worker').click();
+  await apply('Pause worker');
+  await panel.getByText('paused · disabled').waitFor();
+  assert(!cli('dashboard').workers[0].enabled);
+  await button('Supervisor log').click();
+  await health.getByText(/latest 32 KiB/).waitFor();
+  await page.screenshot({ path: target + '/console-automation.png' });
 }
 
 async function exerciseWrites(page, repository) {

@@ -336,6 +336,11 @@ pub(crate) fn stop(env: &Env) -> Result<Out> {
     let _control = control(env)?;
     let mut store = env.store()?;
     store.write(actor, false, |c| c.set_queue_enabled(false))?;
+    stop_disabled(&mut store, actor)
+}
+
+/// Caller holds the lifecycle lock and has committed disabled queue intent.
+pub(crate) fn stop_disabled(store: &mut trk_core::Store, actor: &str) -> Result<Out> {
     let watches = store.read(None, |c| c.queue_watchers())?;
     let (local, remote): (Vec<_>, Vec<_>) = watches
         .into_iter()

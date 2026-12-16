@@ -528,6 +528,35 @@ Other `session-actions` take one of these keys:
   wait; only a human can replace a wait. Replacement creates a new identity;
   previous observations remain evidence for their original wait.
 
+### Automation controls
+
+Expand **Queue** on either paired dashboard. A human session is required
+for these endpoints, even over the private socket. Opening the panel, reading
+the log and previewing selections never start a supervisor or reserve work.
+
+- `GET /api/v1/automation` returns queue intent, runner and supervisor
+  liveness, saved pause and cleanup policy, the serial schedule, the latest
+  20 gate attempts (including unfinished reservations, observations, receipts,
+  disposition and delivery), and workers across known checkouts. Owners retain
+  capacity while waiting. The selection preview uses the current query, view
+  order and remaining capacity; it is not a launch promise.
+- `GET /api/v1/automation/log` returns `text`, the last 32 KiB of shared
+  supervisor output. No path or command input is accepted.
+- `POST /api/v1/automation/actions` requires `Idempotency-Key` and a reviewed
+  body such as `{"confirmed":true,"revision":"…","control":{"start_queue":{}}}`.
+  Use the top-level revision for `start_queue` or `stop_queue`, or the
+  worker's own revision and exact `worker` key for `start_worker`,
+  `pause_worker` or `bind_worker`. Binding also requires the selected Rex
+  `profile` and a full `session_id` on its configured server. Pause first.
+  Binding never starts admissions and start never borrows a caller pane.
+
+Queue start uses the saved watcher options. Stop leaves workers enabled;
+pausing a worker never stops its sessions or the queue. `enabled` confirms
+intent, not runner readiness. Check `remote` or `timeout` stop outcomes
+against current liveness. Refresh and review stale operations. After a lost
+response retry only the same request and key; on `outcome_unknown` inspect
+the latest state and log before taking further action.
+
 ### Reads
 
 Authenticated GETs return JSON directly, without the CLI envelope:
@@ -535,7 +564,7 @@ Authenticated GETs return JSON directly, without the CLI envelope:
 | Path | Response |
 | --- | --- |
 | `/api/v1/openapi.json` | OpenAPI 3.1 contract |
-| `/api/v1/dashboard` | Same snapshot as `dashboard --json`; optional `?repo=` takes a recorded repository **ID**, not a path. Send the returned weak `ETag` in `If-None-Match` for a 304 on unchanged content. |
+| `/api/v1/dashboard` | `dashboard --json` snapshot without worker log paths; optional `?repo=` takes a recorded repository **ID**, not a path. Send the returned weak `ETag` in `If-None-Match` for a 304 on unchanged content. |
 | `/api/v1/issues/{id}` | Exact string ID; issue including opaque `revision`, dependencies, notes, events, claims and runs |
 | `/api/v1/sessions` | Active and waiting session diagnostics |
 | `/api/v1/issues/{id}/runs` | Durable attempts, `can_wait` and current `run_id`, `generation` and optional `wait_id` |

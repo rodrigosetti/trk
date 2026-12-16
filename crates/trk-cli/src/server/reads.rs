@@ -25,6 +25,7 @@ use uuid::Uuid;
 use super::auth::{Access, Auth, Failure, Session, single};
 use crate::env::Env;
 
+mod automation;
 mod sessions;
 
 enum Read {
@@ -76,6 +77,7 @@ pub(super) fn router(env: Env, store: Store) -> (Router, Service, impl FnOnce())
     };
     let service = Service { requests, changes };
     let router = sessions::router()
+        .merge(automation::router())
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/issues/{id}", get(issue))
         .route("/api/v1/events", get(events))
@@ -140,6 +142,7 @@ impl Reader {
             Read::Dashboard(None) => {
                 let (dash, encoded) = self.current()?;
                 if encoded.is_none() {
+                    automation::hide_log_paths(dash);
                     *encoded = Some(encode(dash)?);
                 }
                 return Ok((encoded.as_ref().unwrap().clone(), Some(dash.etag.clone())));
@@ -147,7 +150,8 @@ impl Reader {
             Read::Dashboard(Some(repo)) => {
                 // Only accept recorded repository IDs, never paths or Git arguments.
                 let repository = self.store.read(None, |c| c.repository(&repo))?;
-                let dash = snapshot(&self.store, &self.env, Some(&repository.checkout))?;
+                let mut dash = snapshot(&self.store, &self.env, Some(&repository.checkout))?;
+                automation::hide_log_paths(&mut dash);
                 return Ok((encode(&dash)?, Some(dash.etag)));
             }
             Read::Issue(id) => encode(&self.store.read(None, |c| inspect(c, &id))?)?,

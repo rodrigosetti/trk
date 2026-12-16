@@ -1,4 +1,4 @@
-//! Foreground local API or isolated tailnet console. No automation lifecycle actions.
+//! Foreground API and paired dashboards. Startup never changes automation intent.
 
 mod auth;
 mod console;

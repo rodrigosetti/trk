@@ -59,6 +59,19 @@ dt { margin: .5em 0 0; color: var(--muted); }
 .health { padding: 1rem 0; font-size: .93rem; border-bottom: 1px solid var(--line); margin-bottom: 1.4rem; }
 .health summary span { display: inline-block; margin-left: 1em; color: var(--muted); }
 .health strong { color: var(--teal); }
+.automation { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); gap: 1rem; margin-top: .9rem; }
+.automation article { min-width: 0; background: white; border: 1px solid var(--line); border-radius: 10px; padding: 1rem; }
+.automation h3 { margin-top: 0; }
+.automation .module { padding: .8rem 0; border-top: 1px solid var(--line); }
+.automation .module:last-child { padding-bottom: 0; }
+.automation .module p { margin-bottom: .4rem; }
+.automation .warning { color: var(--amber); }
+.automation button { padding: .42rem .65rem; }
+.automation .relation { margin: .3rem 0; }
+.automation pre { max-height: 18rem; overflow: auto; }
+.automation details { margin: .55rem 0; }
+.automation small { display: block; color: var(--muted); }
+.automation .pill { font-weight: 600; border-radius: 4px; background: #eff5f2; padding: .15em .4em; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
 .heading, .actions, .relation { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .heading { gap: .5rem 1rem; }
