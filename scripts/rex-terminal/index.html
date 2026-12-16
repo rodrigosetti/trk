@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Rex terminal trial</title>
+<style>
+  body { background:#202731; color:#f7fafc; font:15px system-ui; margin:20px }
+  pre { font:16px/20px Menlo,monospace; width:fit-content; padding:12px; font-variant-ligatures:none }
+  pre:focus { outline:2px solid #67c3db }
+  button, input { font:inherit; padding:5px 9px; margin-right:8px }
+  #cursor { background:#ffe572; color:black }
+</style>
+<input type="password" aria-label="Trial secret" autocomplete="off">
+<button id="attach">Attach</button><button id="detach">Disconnect</button>
+<button id="take">Take 96×32</button><button id="request">Request 80×24</button>
+<button id="small">Take 80×24</button>
+<p><output id="state">Offline</output> · <output id="size"></output> <output id="owner"></output></p>
+<pre tabindex="0"></pre>
+<script type="module" src="/view.js"></script>
