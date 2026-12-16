@@ -457,7 +457,8 @@ fn install(
     let created = !env.loc.home.db.is_file();
     trk_core::Store::install(&env.loc.home.db, env.store_opts()?)?;
     if created {
-        std::fs::File::create_new(dir.join(env::HOME_VERSION))?.write_all(b"1\n")?;
+        std::fs::File::create_new(dir.join(env::HOME_VERSION))?
+            .write_all(env::HOME_FORMAT.as_bytes())?;
     }
     let skill = skill::install(&user_home, &env.user.skill)?;
     if record_source {

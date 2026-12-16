@@ -16,6 +16,7 @@ use crate::schema2::Schema2;
 pub const DIR_NAME: &str = ".trk";
 pub const DB_NAME: &str = trk_core::context::DB_NAME;
 pub const HOME_VERSION: &str = "home-version";
+pub const HOME_FORMAT: &str = "1\n";
 
 pub struct Env {
     pub loc: Location,
@@ -246,7 +247,7 @@ pub(crate) fn tracker_home() -> Result<TrackerHome> {
 fn installed(home: &TrackerHome) -> bool {
     home.db.is_file()
         && home.dir.join("config.toml").is_file()
-        && std::fs::read(home.dir.join(HOME_VERSION)).is_ok_and(|v| v == b"1\n")
+        && std::fs::read(home.dir.join(HOME_VERSION)).is_ok_and(|v| v == HOME_FORMAT.as_bytes())
 }
 
 /// Ledger and completion reads need neither Git discovery nor catalog policy.
@@ -264,6 +265,11 @@ pub(crate) fn read_installation() -> Result<Store> {
 }
 
 fn not_installed(home: &TrackerHome) -> Error {
+    if std::fs::read(home.dir.join(HOME_VERSION)).is_ok_and(|v| v != HOME_FORMAT.as_bytes()) {
+        return Error::new(Code::NotInstalled,
+            format!("unsupported installation version at {} (expected {})", home.dir.display(), HOME_FORMAT.trim_end()))
+            .with_hint("Check TRK_HOME. Use the original matching binary to run `trk server stop` and `trk backup /path/to/copy.db`; preserve the entire home before previewing `trk upgrade --json`. Never edit home-version.");
+    }
     Error::new(
         Code::NotInstalled,
         format!("no supported user installation at {}", home.dir.display()),

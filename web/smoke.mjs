@@ -140,7 +140,11 @@ timetable = "Verify the published timetable."
       readFileSync('../crates/trk-cli/tests/repositories/server/tailscale.sh'), { mode: 0o700 });
   }
   server = spawn(binary, ['dashboard', '--no-open', ...flags], { env, cwd: root });
-  const line = stream => once(createInterface({ input: stream }), 'line', { signal: AbortSignal.timeout(8000) }).then(([value]) => value);
+  const line = async stream => {
+    const lines = createInterface({ input: stream, signal: AbortSignal.timeout(8000) });
+    for await (const value of lines) return value;
+    throw new Error('Dashboard exited or timed out before reporting readiness');
+  };
   const [url, pairing] = await Promise.all([line(server.stdout), line(server.stderr)]);
   if (tailnet) {
     assert.equal(url, 'https://phone.fixture.ts.net:8444/');
@@ -326,7 +330,9 @@ timetable = "Verify the published timetable."
 } finally {
   await browser?.close();
   proxy?.close();
-  if (server && server.exitCode === null && server.signalCode === null) {
+  if (server && !tailnet) {
+    assert.equal(cli('server', 'stop').running, false);
+  } else if (server && server.exitCode === null && server.signalCode === null) {
     const stopped = once(server, 'exit');
     server.kill('SIGTERM');
     await stopped;

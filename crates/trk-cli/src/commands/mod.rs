@@ -117,6 +117,16 @@ pub(super) fn dispatch(
             candidate.as_deref(),
         );
     }
+    // Diagnosis and shutdown must work even with broken config or storage.
+    match cmd {
+        Cmd::Server {
+            cmd: crate::ServerCmd::Logs,
+        } => return crate::server::logs(),
+        Cmd::Server {
+            cmd: crate::ServerCmd::Stop,
+        } => return crate::server::stop(),
+        _ => {}
+    }
     // The mod is machine-wide: installing and removing it need no project.
     let cmd = match cmd {
         Cmd::Herdr {
@@ -179,7 +189,15 @@ pub(super) fn dispatch(
     if !readonly {
         // This dispatch is called only by main, before source SQLite connections.
         // Runtime configuration reloads must not take these process-wide file locks.
-        show_snapshot::check_upgrade(&env.loc.home.db)?;
+        show_snapshot::check_upgrade(&env.loc.home.db).map_err(|error| {
+            if matches!(cmd, Cmd::Server { .. } | Cmd::Dashboard { .. })
+                && matches!(error.code(), trk_core::Code::UnsupportedDatabase | trk_core::Code::NewerDatabase)
+            {
+                error.with_hint("Check TRK_HOME. Use the matching binary to run `trk server stop` and `trk backup /path/to/copy.db`; preserve the entire home. For project storage use `trk import plan --help` offline. Do not downgrade or edit the schema.")
+            } else {
+                error
+            }
+        })?;
     }
     match cmd {
         Cmd::Install { .. } | Cmd::Upgrade { .. } | Cmd::Graph(_) | Cmd::Import { .. } => {
@@ -341,9 +359,7 @@ pub(super) fn dispatch(
         Cmd::Worker { repo, cmd } => crate::worker::command(&env, repo.as_deref(), cmd),
         Cmd::Sessions => run::sessions(&env),
         Cmd::Runs { id } => run::history(&env, &id),
-        Cmd::Server {
-            cmd: crate::ServerCmd::Run,
-        } => crate::server::run(env, r),
+        Cmd::Server { cmd } => crate::server::command(env, r, cmd),
         Cmd::Dashboard {
             repo,
             terminal,

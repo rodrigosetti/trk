@@ -1,12 +1,17 @@
-//! Foreground API and paired dashboards. Startup never changes automation intent.
+//! Per-installation API and paired dashboards. Service lifetime is independent
+//! of queue and worker intent.
 
 mod auth;
+mod client;
 mod console;
+mod log;
 mod reads;
 mod socket;
 mod tailscale;
 
 use std::io::Write;
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -17,14 +22,30 @@ use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{Notify, watch};
 use trk_app::operations::Principal;
 use trk_core::repository::Checkout;
 use trk_core::{Result, Store};
 
+use crate::ServerCmd;
 use crate::env::Env;
 use crate::render::{Out, Renderer};
 use auth::Auth;
+use client::{Client, Hello};
 use console::Console;
+use log::{Event, Log};
+
+const CALLER_VARS: &[&str] = &[
+    "REX_BLOCK",
+    "REX_CLIENT",
+    "REX_SERVER",
+    "TRK_HERDR_SPACE",
+    "TRK_ACTOR",
+    "TRK_RUN_ID",
+    "HC_TERMINAL_ID",
+    "TRK_AUTHORITY_GENERATION",
+    "TRK_NOW",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -50,6 +71,16 @@ impl Mode {
         }
     }
 
+    fn valid_origin(self, origin: &str) -> bool {
+        match self {
+            Self::Local => origin
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|s| s.parse::<u16>().ok())
+                .is_some_and(|port| port != 0),
+            Self::Tailscale => tailscale::valid_origin(origin),
+        }
+    }
+
     fn tailnet_actor(self, paired: &Principal) -> Option<&str> {
         match (self, paired) {
             (Self::Tailscale, Principal::Human { actor }) => Some(actor),
@@ -72,25 +103,79 @@ pub(super) fn dashboard(
         Mode::Local
     };
     let console = Console::new(&store, checkout, no_open, mode)?;
-    match socket::Socket::bind(&env.loc.home.dir, mode) {
-        Ok(listener) => serve(env, store, renderer, listener, Some(console)),
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            let paired = Principal::paired(env.user.user.email.as_deref());
-            console.reuse(&env.loc.home.dir, mode.tailnet_actor(&paired))?;
-            Ok(Out::Silent(Value::Null))
+    if tailscale {
+        match socket::Socket::bind(&env.loc.home.dir, mode) {
+            Ok(listener) => return serve(env, store, renderer, listener, Some(console)),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(e) => return Err(e.into()),
         }
-        Err(e) => Err(e.into()),
     }
+    drop(store);
+    let client = Client::ensure(&env, mode)?;
+    let pairing = client.pairing()?;
+    let paired = Principal::paired(env.user.user.email.as_deref());
+    if pairing.tailnet_actor.as_deref() != mode.tailnet_actor(&paired) {
+        return Err(trk_core::Error::new(
+            trk_core::Code::InvalidState,
+            "unexpected dashboard principal; stop the foreground server and pair again",
+        ));
+    }
+    console.open(pairing)?;
+    Ok(Out::Silent(Value::Null))
 }
 
-pub(super) fn run(env: Env, renderer: &Renderer) -> Result<Out> {
-    let listener = socket::Socket::bind(&env.loc.home.dir, Mode::Local)?;
-    let store = Store::open_read_only(&env.loc.home.db, env.installation_opts()?)?;
-    serve(env, store, renderer, listener, None)
+pub(super) fn logs() -> Result<Out> {
+    log::tail(&crate::env::tracker_home()?.dir)
+}
+
+pub(super) fn stop() -> Result<Out> {
+    Client::stop(&crate::env::tracker_home()?)?;
+    Ok(Out::Text("Server stopped".into(), json!({"running":false})))
+}
+
+pub(super) fn command(env: Env, renderer: &Renderer, cmd: ServerCmd) -> Result<Out> {
+    let home = &env.loc.home;
+    let store = Store::open_read_only(&home.db, env.installation_opts()?)?;
+    let client = match cmd {
+        ServerCmd::Run => {
+            let listener = socket::Socket::bind(&home.dir, Mode::Local)?;
+            return serve(env, store, renderer, listener, None);
+        }
+        ServerCmd::Start => Some(Client::ensure(&env, Mode::Local)?),
+        ServerCmd::Status => Client::status(&env)?,
+        ServerCmd::Stop | ServerCmd::Logs => unreachable!(),
+    };
+    let (queue, workers) = store.read(None, |c| Ok((c.queue()?, c.worker_settings()?)))?;
+    let enabled = workers.iter().filter(|w| w.enabled).count();
+    let origin = client.as_ref().map(|c| c.hello.origin.as_str());
+    let status = serde_json::to_value(queue.status)?;
+    let text = format!(
+        "Server: {}\nQueue: {} ({})\nWorkers enabled: {enabled}",
+        origin.unwrap_or("stopped"),
+        status.as_str().unwrap(),
+        if queue.setting.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+    Ok(Out::Text(
+        text,
+        json!({
+            "running": client.is_some(), "origin": origin, "socket": home.dir.join("server/api.sock"),
+            "binary": env!("TRK_VERSION"), "protocol": client::PROTOCOL,
+            "installation": crate::env::HOME_FORMAT.trim_end(), "storage": trk_core::store::schema_version(),
+            "automation": {"queue": {"enabled":queue.setting.enabled,"status":status}, "workers_enabled":enabled}
+        }),
+    ))
+}
+
+async fn stopping(mut shutdown: watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|stop| *stop).await;
 }
 
 fn serve(
-    env: Env,
+    mut env: Env,
     store: Store,
     renderer: &Renderer,
     (socket, local): (socket::Socket, std::os::unix::net::UnixListener),
@@ -104,21 +189,25 @@ fn serve(
     // authority. Clear these once, including for configured launcher children.
     // SAFETY: both foreground entry points are single-threaded until scope.spawn
     // below. This process serves until exit; it never returns to CLI dispatch.
-    for key in [
-        "REX_BLOCK",
-        "REX_CLIENT",
-        "REX_SERVER",
-        "TRK_HERDR_SPACE",
-        "TRK_ACTOR",
-        "TRK_RUN_ID",
-        "HC_TERMINAL_ID",
-        "TRK_AUTHORITY_GENERATION",
-        "TRK_NOW",
-    ] {
+    env.actor = None;
+    for key in CALLER_VARS {
         unsafe { std::env::remove_var(key) };
     }
-    let (reads, service, serve_requests) = reads::router(env, store);
-    std::thread::scope(|scope| {
+    let mut hello = Hello::new(&env, mode)?;
+    let log = if mode == Mode::Local {
+        let log = Log::open(socket.path.parent().unwrap())?;
+        log.record(Event::Starting)?;
+        Some(log)
+    } else {
+        None
+    };
+    let (drain, shutdown_rx) = watch::channel(false);
+    let (reads, service, serve_requests) = reads::router(env, store, shutdown_rx.clone());
+    // Retain the owner lock until both the HTTP runtime and any executing
+    // store job have finished. A client disconnect cannot cancel a commit.
+    let result = std::thread::scope(|scope| {
+        let path = &socket.path;
+        let log = log.as_ref();
         let network = scope.spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -129,11 +218,13 @@ fn serve(
                     let mut terminate = signal(SignalKind::terminate())?;
                     let mut interrupt = signal(SignalKind::interrupt())?;
                     let mut hangup = signal(SignalKind::hangup())?;
+                    let stop = Arc::new(Notify::new());
                     let shutdown = async {
                         tokio::select! {
                             _ = terminate.recv() => (),
                             _ = interrupt.recv() => (),
                             _ = hangup.recv() => (),
+                            _ = stop.notified() => (),
                         }
                     };
                     tokio::pin!(shutdown);
@@ -149,40 +240,67 @@ fn serve(
                         Some(serve) => serve.host.clone(),
                         None => addr.to_string(),
                     };
-                    let auth = Auth::new(host, mode, paired, service);
-                    let (private, api) = routes(&auth, reads);
+                    let auth = Auth::new(host, mode, paired, service, hello.instance.clone());
+                    hello.origin = auth.origin.clone();
+                    let (private, api) = routes(&auth, reads, hello, stop.clone());
                     let browser = assets().merge(api);
                     if let Some(console) = console {
                         console.open(auth.pairing())?;
                         eprintln!("Serving this home until Ctrl-C.");
                     } else {
+                        if let Some(log) = log { log.record(Event::Ready)?; }
                         renderer.emit(Out::Text(
-                            format!("{}\nPrivate socket: {}", auth.origin, socket.path.display()),
-                            json!({"origin":auth.origin, "socket":socket.path}),
+                            format!("{}\nPrivate socket: {}", auth.origin, path.display()),
+                            json!({"origin":auth.origin, "socket":path}),
                         ));
                         std::io::stdout().flush()?;
                     }
+                    let servers = async {
+                        tokio::try_join!(
+                            axum::serve(local, secure(private, auth.clone(), false))
+                                .with_graceful_shutdown(stopping(shutdown_rx.clone())).into_future(),
+                            axum::serve(tcp, secure(browser, auth, true))
+                                .with_graceful_shutdown(stopping(shutdown_rx)).into_future()
+                        )
+                    };
+                    tokio::pin!(servers);
                     tokio::select! {
-                        result = axum::serve(local, secure(private, auth.clone(), false)) => result?,
-                        result = axum::serve(tcp, secure(browser, auth, true)) => result?,
+                        result = &mut servers => { result?; }
                         e = async {
                             match &mut exposure {
                                 Some(serve) => serve.watch().await,
                                 None => std::future::pending().await,
                             }
                         } => return Err(e),
-                        _ = shutdown => (),
+                        _ = shutdown => {
+                            drain.send_replace(true);
+                            // End streams immediately; don't let incomplete requests
+                            // or a client that stopped reading pin the service forever.
+                            if let Ok(result) = tokio::time::timeout(Duration::from_secs(2), servers).await {
+                                result?;
+                            }
+                        },
                     }
                     Ok(Out::Silent(Value::Null))
                 })
         });
         serve_requests();
         network.join().expect("HTTP thread panicked")
-    })
+    });
+    if let Some(log) = log {
+        log.record(if result.is_ok() {
+            Event::Stopped
+        } else {
+            Event::Failed
+        })?;
+    }
+    result
 }
 
-fn routes(auth: &Auth, reads: Router) -> (Router, Router) {
+fn routes(auth: &Auth, reads: Router, hello: Hello, stop: Arc<Notify>) -> (Router, Router) {
+    let instance = hello.instance.clone();
     let bootstrap = Router::new()
+        .route("/api/v1/server", get(axum::Json(hello)))
         .route("/api/v1/bootstrap", post(auth::bootstrap))
         .with_state(auth.clone());
     // Both origins serve exactly the same authenticated browser API. Only
@@ -201,7 +319,16 @@ fn routes(auth: &Auth, reads: Router) -> (Router, Router) {
         .with_state(auth.clone())
         .merge(reads);
     let private = match auth.mode {
-        Mode::Local => bootstrap.merge(api.clone()),
+        Mode::Local => bootstrap.merge(api.clone()).route(
+            "/api/v1/server/stop",
+            post(async move |body: axum::body::Bytes| {
+                if !body.is_empty() {
+                    return Err(axum::http::StatusCode::BAD_REQUEST);
+                }
+                stop.notify_one();
+                Ok(axum::Json(instance))
+            }),
+        ),
         Mode::Tailscale => bootstrap,
     };
     (private, api)

@@ -10,7 +10,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use trk_app::issues::{Catalog, IssueChange, Preview, Selection, inspect};
@@ -42,9 +42,14 @@ type Job = Box<dyn FnOnce(&mut Reader) + Send>;
 pub(super) struct Service {
     requests: mpsc::SyncSender<Job>,
     changes: watch::Sender<Option<String>>,
+    shutdown: watch::Receiver<bool>,
 }
 
-pub(super) fn router(env: Env, store: Store) -> (Router, Service, impl FnOnce()) {
+pub(super) fn router(
+    env: Env,
+    store: Store,
+    shutdown: watch::Receiver<bool>,
+) -> (Router, Service, impl FnOnce()) {
     // SQLite and launcher probes are blocking. One owner, one data_version
     // cursor and one liveness sweep, independent of the number of streams.
     let (requests, incoming) = mpsc::sync_channel::<Job>(64);
@@ -75,7 +80,11 @@ pub(super) fn router(env: Env, store: Store) -> (Router, Service, impl FnOnce())
             }
         }
     };
-    let service = Service { requests, changes };
+    let service = Service {
+        requests,
+        changes,
+        shutdown,
+    };
     let router = sessions::router()
         .merge(automation::router())
         .route("/api/v1/dashboard", get(dashboard))
@@ -398,6 +407,7 @@ async fn events(
     // resync, including reconnects with unknown or pre-restart Last-Event-ID.
     let rx = service.changes.subscribe();
     service.read(Read::Subscribe).await?;
+    let shutdown = super::stopping(service.shutdown.clone());
     let stream = stream::unfold(
         (rx, true, service, session),
         |(mut rx, first, service, session)| async move {
@@ -425,7 +435,7 @@ async fn events(
             Some((Ok::<_, Infallible>(event), (rx, false, service, session)))
         },
     );
-    Ok(Sse::new(stream)
+    Ok(Sse::new(stream.take_until(shutdown))
         .keep_alive(KeepAlive::default())
         .into_response())
 }

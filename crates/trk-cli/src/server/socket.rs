@@ -1,12 +1,96 @@
-//! Serialize discovery and stale recovery on the private directory itself.
-
-use std::fs::{self, DirBuilder, File, Permissions};
-use std::io::{ErrorKind, Result};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+//! The directory lock belongs to the listener, never to a PID file. Clients
+//! serialize demand launch separately so a dying starter cannot strand a lock.
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::io::{Error, ErrorKind, Result};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use super::Mode;
+
+fn owned(meta: &fs::Metadata) -> bool {
+    // SAFETY: geteuid takes no arguments and always succeeds.
+    meta.uid() == unsafe { libc::geteuid() }
+}
+
+pub(super) fn directory(home: &Path, mode: Mode, create: bool) -> Result<PathBuf> {
+    let parent = fs::metadata(home)?;
+    if !owned(&parent) || parent.mode() & 0o022 != 0 {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "TRK_HOME must be owned by this user and not writable by others",
+        ));
+    }
+    let dir = home.join(mode.directory());
+    if create {
+        match DirBuilder::new().mode(0o700).create(&dir) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+    }
+    let meta = fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() || !owned(&meta) || meta.mode() & 0o777 != 0o700 {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "server directory must be private (0700) and owned by this user",
+        ));
+    }
+    Ok(dir)
+}
+
+pub(super) fn private_file(path: &Path, append: bool) -> Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .append(append)
+        .create(append)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || !owned(&meta) || meta.nlink() != 1 || meta.mode() & 0o777 != 0o600 {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "expected a private server file (0600)",
+        ));
+    }
+    Ok(file)
+}
+
+// Only during single-threaded CLI startup. Even an ordinary absolute TRK_HOME
+// can exceed Darwin's sun_path limit. Restore cwd on every error path.
+fn relative<T>(dir: &Path, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let cwd = std::env::current_dir()?;
+    std::env::set_current_dir(dir)?;
+    let result = f(Path::new("api.sock"));
+    std::env::set_current_dir(cwd)?;
+    result
+}
+
+pub(super) fn locked(dir: &Path) -> Result<bool> {
+    match File::open(dir)?.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn check_socket(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_socket() || !owned(&meta) || meta.mode() & 0o600 != 0o600 {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "refusing to use an inaccessible or unexpected server socket",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn connect(dir: &Path) -> Result<UnixStream> {
+    relative(dir, |path| {
+        check_socket(path)?;
+        UnixStream::connect(path)
+    })
+}
 
 pub(super) struct Socket {
     pub path: PathBuf,
@@ -15,43 +99,33 @@ pub(super) struct Socket {
 }
 
 impl Socket {
-    /// Called during single-threaded startup. Bind relative to the directory:
-    /// even an ordinary absolute TRK_HOME can exceed Darwin's sun_path limit.
     pub fn bind(home: &Path, mode: Mode) -> Result<(Self, UnixListener)> {
-        // SAFETY: geteuid takes no arguments and always succeeds.
-        let uid = unsafe { libc::geteuid() };
-        let parent = fs::metadata(home)?;
-        if parent.uid() != uid || parent.mode() & 0o022 != 0 {
-            return Err(std::io::Error::new(
-                ErrorKind::PermissionDenied,
-                "TRK_HOME must be owned by this user and not writable by others",
-            ));
-        }
-        let dir = home.join(mode.directory());
-        match DirBuilder::new().mode(0o700).create(&dir) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            result => result?,
-        }
-        let meta = fs::symlink_metadata(&dir)?;
-        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
-            return Err(std::io::Error::new(
-                ErrorKind::PermissionDenied,
-                "server directory must be private (0700) and owned by this user",
-            ));
-        }
+        let dir = directory(home, mode, true)?;
         let lock = File::open(&dir)?;
         lock.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => std::io::Error::new(
+            TryLockError::WouldBlock => Error::new(
                 ErrorKind::AddrInUse,
                 "trk server already running for this home",
             ),
-            std::fs::TryLockError::Error(e) => e,
+            TryLockError::Error(e) => e,
         })?;
-        let cwd = std::env::current_dir()?;
-        std::env::set_current_dir(&dir)?;
-        let result = bind_local(Path::new("api.sock"), uid);
-        std::env::set_current_dir(cwd)?;
-        let listener = result?;
+        let listener = relative(&dir, |path| {
+            match check_socket(path) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+                Ok(()) => match UnixStream::connect(path) {
+                    Err(e) if e.kind() == ErrorKind::ConnectionRefused => fs::remove_file(path)?,
+                    Err(e) => return Err(e),
+                    Ok(_) => {
+                        return Err(Error::new(
+                            ErrorKind::AddrInUse,
+                            "server socket already in use",
+                        ));
+                    }
+                },
+            }
+            UnixListener::bind(path)
+        })?;
         let path = dir.join("api.sock");
         let inode = fs::symlink_metadata(&path)?.ino();
         let guard = Self {
@@ -63,55 +137,6 @@ impl Socket {
         listener.set_nonblocking(true)?;
         Ok((guard, listener))
     }
-
-    /// Only after bind validated the private directory and found another owner.
-    /// The lock is acquired before listen, so a concurrent start may be mid-bind.
-    pub fn connect(home: &Path, mode: Mode) -> Result<UnixStream> {
-        use std::time::{Duration, Instant};
-
-        let cwd = std::env::current_dir()?;
-        std::env::set_current_dir(home.join(mode.directory()))?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let stream = loop {
-            match UnixStream::connect("api.sock") {
-                Err(e)
-                    if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
-                        && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                result => break result,
-            }
-        };
-        std::env::set_current_dir(cwd)?;
-        stream
-    }
-}
-
-fn bind_local(path: &Path, uid: u32) -> Result<UnixListener> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-        Ok(meta) => {
-            if !meta.file_type().is_socket() || meta.uid() != uid || meta.mode() & 0o600 != 0o600 {
-                return Err(std::io::Error::new(
-                    ErrorKind::PermissionDenied,
-                    "refusing to replace an inaccessible or unexpected server socket",
-                ));
-            }
-            match UnixStream::connect(path) {
-                Err(e) if e.kind() == ErrorKind::ConnectionRefused => fs::remove_file(path)?,
-                Err(e) => return Err(e),
-                Ok(_) => {
-                    return Err(std::io::Error::new(
-                        ErrorKind::AddrInUse,
-                        "server socket already in use",
-                    ));
-                }
-            }
-        }
-    }
-    UnixListener::bind(path)
 }
 
 impl Drop for Socket {

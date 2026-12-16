@@ -119,7 +119,8 @@ branch name; write `#04kq7` for a mention in prose.
 trk dep add 04kq7 --blocks 8md2x
 trk show 8md2x                         # same issue from any directory
 trk ready --repo .                     # excludes the blocked change
-trk dashboard                          # local browser; Ctrl-C stops the first server
+trk dashboard                          # local browser; starts the server on demand
+trk server stop                        # stop this home's local server
 ```
 
 A filter never hides a blocker from readiness checks. `trk edit ID` preserves

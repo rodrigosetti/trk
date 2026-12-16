@@ -1,0 +1,286 @@
+use super::*;
+use std::io::Write;
+use std::os::unix::net::UnixListener;
+
+// Don't leave a detached owner behind even on an assertion failure.
+struct Cleanup<'a>(&'a Fixture);
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.cli(&self.0.root).args(["server", "stop"]).output();
+    }
+}
+
+#[test]
+fn cold_dashboard_and_concurrent_starters_share_one_neutral_owner() {
+    let e = writes::setup();
+    let _cleanup = Cleanup(&e);
+    let offline = e.trk(&e.root, &["server", "status"]);
+    assert_eq!(offline["running"], false);
+    assert_eq!(
+        offline["automation"]["queue"],
+        json!({"enabled":false,"status":"stopped"})
+    );
+    assert_eq!(e.trk(&e.root, &["server", "logs"]), json!([]));
+    assert!(!e.root.join("tracker/server").exists());
+    let children = (0..8)
+        .map(|i| {
+            let mut cmd = e.command(env!("CARGO_BIN_EXE_trk"), &e.root);
+            if i % 2 == 0 {
+                cmd.args(["dashboard", "--no-open"]);
+            } else {
+                cmd.args(["server", "start", "--json"]);
+            }
+            cmd.env("TRK_HOME", "tracker")
+                .env("TRK_ACTOR", "agent:omp:caller")
+                .env("TRK_RUN_ID", "caller-run")
+                .env("TRK_AUTHORITY_GENERATION", "99")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let outputs = children
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect::<Vec<_>>();
+    let status = e.trk(&e.root, &["server", "status"]);
+    assert_eq!(status["automation"], offline["automation"]);
+    let origin = status["origin"].as_str().unwrap();
+    for (i, out) in outputs.into_iter().enumerate() {
+        assert!(out.status.success(), "{out:?}");
+        if i % 2 == 0 {
+            assert_eq!(
+                String::from_utf8(out.stdout).unwrap().trim(),
+                format!("{origin}/")
+            );
+            assert!(
+                !String::from_utf8(out.stderr)
+                    .unwrap()
+                    .contains("One-use pairing code")
+            );
+        } else {
+            assert_eq!(data(out), status);
+        }
+    }
+    let secret = code(&e, origin);
+    let session = exchange(&e, origin, origin, &secret, 200);
+    let token = session["token"].as_str().unwrap();
+    let principal = writes::request(&mut curl(&e, origin, "session"), token, 200);
+    assert_eq!(principal["actor"], writes::OWNER);
+    let log = e.root.join("tracker/server/server.log");
+    assert_eq!(fs::metadata(&log).unwrap().mode() & 0o777, 0o600);
+    let raw = fs::read_to_string(&log).unwrap();
+    for value in [&secret[..], token, "caller-run", "agent:omp:caller"] {
+        assert!(!raw.contains(value));
+    }
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&log).unwrap(),
+        "Authorization: Bearer {token}\n{{\"code\":\"{secret}\"}}"
+    )
+    .unwrap();
+    assert_eq!(e.trk(&e.root, &["server", "stop"])["running"], false);
+    let logs = e.trk(&e.root, &["server", "logs"]);
+    assert!(!logs.to_string().contains(token) && !logs.to_string().contains(&secret));
+    assert_eq!(
+        logs.as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["event"])
+            .collect::<Vec<_>>(),
+        ["starting", "ready", "stopped"]
+    );
+    assert_eq!(e.trk(&e.root, &["server", "status"]), offline);
+}
+
+#[test]
+fn interrupted_start_and_stale_socket_after_reboot_are_recoverable() {
+    let e = Fixture::new();
+    let _cleanup = Cleanup(&e);
+    let dir = e.root.join("tracker/server");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let log = dir.join("server.log");
+    let target = e.root.join("private");
+    fs::write(&target, "do not disclose").unwrap();
+    symlink(&target, &log).unwrap();
+    // Failure after bind, before readiness: neither overwrite nor echo the target.
+    let failed = e.fail(&["server", "start"], "invalid_state");
+    assert!(failed["hint"].as_str().unwrap().contains("trk server run"));
+    assert!(!dir.join("api.sock").exists());
+    assert!(
+        !e.fail(&["server", "logs"], "internal")
+            .to_string()
+            .contains("do not disclose")
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "do not disclose");
+    fs::remove_file(log).unwrap();
+    let (mut server, _) = serve(&e);
+    let old = local(&e, "server");
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    assert_eq!(e.trk(&e.root, &["server", "status"])["running"], false);
+    assert!(dir.join("api.sock").exists());
+    let out = e
+        .command(env!("CARGO_BIN_EXE_trk"), &e.root)
+        .args(["dashboard", "--no-open"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let new = local(&e, "server");
+    assert_ne!(old["instance"], new["instance"]);
+    response(
+        curl(&e, "http://localhost", "server/stop").args([
+            "-X",
+            "POST",
+            "-H",
+            &format!("If-Match: {}", old["instance"]),
+        ]),
+        412,
+    );
+    assert_eq!(local(&e, "server"), new);
+}
+
+#[test]
+fn stop_drains_active_stream_and_stays_private_after_config_change() {
+    let e = writes::setup();
+    let (mut server, origin) = serve(&e);
+    let session = exchange(&e, &origin, &origin, &code(&e, &origin), 200);
+    let token = session["token"].as_str().unwrap();
+    let mut stream = Stream::subscribe(&e, &origin, &format!("Authorization: Bearer {token}"), "");
+    stream.event("resync");
+    let owner = local(&e, "server");
+    writes::request(
+        curl(&e, &origin, "server/stop").args([
+            "-X",
+            "POST",
+            "-H",
+            &format!("Origin: {origin}"),
+            "-H",
+            &format!("If-Match: {}", owner["instance"]),
+        ]),
+        token,
+        404,
+    );
+    response(
+        curl(&e, "http://localhost", "server/stop").args(["-X", "POST"]),
+        412,
+    );
+    let config = e.root.join("tracker/config.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("owner@example.org", "new@example.org"),
+    )
+    .unwrap();
+    assert!(
+        e.fail(&["server", "start"], "invalid_state")["hint"]
+            .as_str()
+            .unwrap()
+            .contains("trk server stop")
+    );
+    fs::write(config, "broken = [").unwrap();
+    assert_eq!(e.trk(&e.root, &["server", "stop"])["running"], false);
+    assert!(server.0.wait().unwrap().success());
+    assert!(stream.1.0.wait().unwrap().success());
+    assert!(!e.root.join("tracker/server/api.sock").exists());
+    assert_eq!(e.trk(&e.root, &["server", "stop"])["running"], false);
+}
+
+#[test]
+fn mismatches_never_receive_a_stop_or_disclose_peer_content() {
+    let e = Fixture::new();
+    let (mut server, _) = serve(&e);
+    let actual = local(&e, "server");
+    e.trk(&e.root, &["server", "stop"]);
+    assert!(server.0.wait().unwrap().success());
+    let dir = e.root.join("tracker/server");
+    // Bind through a short test-only alias even in a deep worktree on Darwin.
+    let alias = tempfile::tempdir_in(".").unwrap();
+    symlink(&dir, alias.path().join("s")).unwrap();
+    let socket = alias
+        .path()
+        .strip_prefix(std::env::current_dir().unwrap())
+        .unwrap_or(alias.path())
+        .join("s/api.sock");
+    let listener = UnixListener::bind(socket).unwrap();
+    let ino = fs::metadata(dir.join("api.sock")).unwrap().ino();
+    e.fail(&["server", "stop"], "invalid_state");
+    let (mut unknown, _) = listener.accept().unwrap();
+    assert_eq!(unknown.read(&mut [0]).unwrap(), 0);
+    let lock = fs::File::open(&dir).unwrap();
+    lock.try_lock().unwrap();
+    for (field, value) in [
+        ("binary", json!("secret-version")),
+        ("protocol", json!(99)),
+        ("installation", json!("99")),
+        ("storage", json!(999)),
+        ("home", json!([0, 0])),
+    ] {
+        let mut reply = actual.clone();
+        reply[field] = value;
+        let child = e
+            .cli(&e.root)
+            .args(["server", "stop"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        while !line.ends_with("\r\n\r\n") {
+            assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+        }
+        assert!(line.starts_with("GET /api/v1/server "));
+        write!(stream.get_mut(), "HTTP/1.0 200 OK\r\n\r\n{reply}").unwrap();
+        drop(stream);
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let error = envelope(&output);
+        assert_eq!(error["error"]["code"], "invalid_state");
+        assert!(
+            error["error"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("trk server stop")
+        );
+        assert!(!error.to_string().contains("secret-version"));
+    }
+    assert_eq!(fs::metadata(dir.join("api.sock")).unwrap().ino(), ino);
+}
+
+#[test]
+fn offline_maintenance_and_version_errors_do_not_boot_or_migrate() {
+    let e = Fixture::new();
+    let home = e.root.join("tracker");
+    let db = home.join("trk.db");
+    assert_eq!(e.trk(&e.root, &["whoami"])["home"], home.to_str().unwrap());
+    e.trk(&e.root, &["backup", "copy.db"]);
+    assert!(e.root.join("copy.db").is_file());
+    e.trk(&e.root, &["upgrade"]);
+    assert!(!home.join("server").exists());
+    fs::write(home.join("home-version"), "99\n").unwrap();
+    assert!(
+        e.fail(&["server", "start"], "not_installed")["hint"]
+            .as_str()
+            .unwrap()
+            .contains("trk backup")
+    );
+    assert_eq!(fs::read(home.join("home-version")).unwrap(), b"99\n");
+    fs::write(home.join("home-version"), "1\n").unwrap();
+    for (v, error) in [(29, "unsupported_database"), (999, "newer_database")] {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .pragma_update(None, "user_version", v)
+            .unwrap();
+        let before = fs::read(&db).unwrap();
+        for action in ["run", "start", "status"] {
+            let refusal = e.fail(&["server", action], error);
+            assert!(refusal["hint"].as_str().unwrap().contains("trk backup"));
+            assert_eq!(refusal["database_version"], v);
+        }
+        assert_eq!(fs::read(&db).unwrap(), before);
+        assert!(!home.join("server").exists());
+    }
+}

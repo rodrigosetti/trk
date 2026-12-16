@@ -361,10 +361,30 @@ trk show 04kq7 --json | jq '.data.derived'
 
 ## Local API
 
-`trk server run` runs in the foreground for the selected `TRK_HOME`. It
-prints the loopback origin and private socket path, not credentials. It
-doesn't install, upgrade, start automation or change how other commands
-work. Stop with Ctrl-C. One process owns each home; a second start fails.
+`trk server start` and the local web `trk dashboard` start or reuse one
+background process for the selected `TRK_HOME`. `trk server run` instead
+owns it in the foreground until Ctrl-C or `trk server stop`; a second
+foreground owner is refused. Start and status print the loopback origin
+and private socket path in JSON, never credentials. There is no login or
+boot service: after reboot start again or open the dashboard.
+
+`trk server status --json` reports `running` separately from
+`automation.queue.enabled`, observed `automation.queue.status` and
+`automation.workers_enabled` (persisted intent, not a liveness count).
+`trk server logs --json` shows lifecycle events from the last 32 KiB of
+`server/server.log`, not request bodies, headers or process stderr. Neither
+starts a service. Start and stop don't change automation, stop sessions,
+upgrade storage or install anything. Stop closes live streams and drains
+requests. If interrupted during a write, check its outcome before retrying.
+
+Before pairing, the CLI checks the private server's binary version, protocol,
+console generation, installation and database identities and versions, and
+configured user. Use the original binary's `trk server stop` (Ctrl-C for
+older foreground owners), then `trk dashboard` with the intended binary.
+If the owner is uncertain, don't kill a PID or delete files. Check
+`trk server status` and `trk server logs`. For incompatible storage see
+[offline recovery](install-upgrade.md#recovery--rollback).
+
 The home must be yours and not writable by other users. The server uses
 `server/api.sock` (0600) under a private directory (0700). It can recover
 a refused stale socket, but won't replace a live or inaccessible endpoint.
@@ -399,7 +419,7 @@ Use separate OS accounts and storage for mutually untrusted clients.
 
 [`trk dashboard --tailscale`](install-upgrade.md#private-https-with-tailscale)
 has a separate foreground owner, loopback backend and private pairing socket
-(`tailscale/api.sock`, bootstrap only). It serves the **same authenticated
+(`tailscale/api.sock`, compatibility and bootstrap only). It serves the **same authenticated
 browser API** as loopback, not the local socket. **Pairing can authorize
 code execution on the host.** Filters don't limit authority. Only the exact
 printed HTTPS authority is accepted; forwarded headers do not set the host,

@@ -1,0 +1,276 @@
+//! Private HTTP control plane. Never follow redirects, print peer-supplied
+//! diagnostics, or send a control request to a replacement instance.
+use std::fs::{self, TryLockError};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use trk_core::context::TrackerHome;
+use trk_core::{Code, Error, Result};
+use uuid::Uuid;
+
+use super::{Mode, auth::Pairing, socket};
+use crate::env::Env;
+
+pub(super) const PROTOCOL: u32 = 1;
+const TIMEOUT: Duration = Duration::from_secs(5);
+const RECOVERY: &str = "Use the binary that started this home to run `trk server stop` (or stop the foreground server with Ctrl-C), then run `trk server start` and `trk dashboard` with the same new binary and TRK_HOME. For Tailscale restart `trk dashboard --tailscale` instead.";
+
+fn incompatible(reason: &str) -> Error {
+    Error::new(
+        Code::InvalidState,
+        format!("incompatible trk server: {reason}"),
+    )
+    .with_hint(RECOVERY)
+}
+
+fn identity(path: &Path) -> Result<(u64, u64)> {
+    let meta = fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Hello {
+    binary: String,
+    protocol: u32,
+    installation: String,
+    storage: u32,
+    console: u8,
+    home: (u64, u64),
+    database: (u64, u64),
+    user: Option<String>,
+    pub instance: String,
+    pub origin: String,
+}
+
+impl Hello {
+    pub fn new(env: &Env, mode: Mode) -> Result<Self> {
+        let home = &env.loc.home;
+        Ok(Self {
+            binary: env!("TRK_VERSION").into(),
+            protocol: PROTOCOL,
+            installation: crate::env::HOME_FORMAT.trim_end().into(),
+            storage: trk_core::store::schema_version(),
+            console: mode.console_version(),
+            home: identity(&home.dir)?,
+            database: identity(&home.db)?,
+            user: env.user.user.email.clone(),
+            instance: Uuid::new_v4().to_string(),
+            origin: String::new(),
+        })
+    }
+
+    fn check(&self, home: &TrackerHome, mode: Mode, env: Option<&Env>) -> Result<()> {
+        if self.protocol != PROTOCOL || self.console != mode.console_version() {
+            return Err(incompatible("protocol or console generation differs"));
+        }
+        if self.binary != env!("TRK_VERSION") {
+            return Err(incompatible("binary version differs"));
+        }
+        if self.installation != crate::env::HOME_FORMAT.trim_end()
+            || self.home != identity(&home.dir)?
+        {
+            return Err(incompatible("installation version or home differs"));
+        }
+        if self.storage != trk_core::store::schema_version() {
+            return Err(incompatible("storage version differs"));
+        }
+        // Stop must remain possible after a configuration edit or storage failure.
+        if let Some(env) = env {
+            if self.database != identity(&home.db)? {
+                return Err(incompatible("database replaced"));
+            }
+            if self.user != env.user.user.email {
+                return Err(incompatible("configured user changed"));
+            }
+        }
+        if Uuid::try_parse(&self.instance).is_err() || !mode.valid_origin(&self.origin) {
+            return Err(incompatible("invalid instance or origin"));
+        }
+        Ok(())
+    }
+}
+
+// Small, close-delimited HTTP/1.0 responses on the validated home socket.
+fn request<T: DeserializeOwned>(
+    mut stream: UnixStream,
+    route: &str,
+    instance: Option<&str>,
+) -> Result<T> {
+    let deadline = Instant::now() + TIMEOUT;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    // Set both options before sending. Darwin can reject setsockopt once
+    // the peer has closed, even when the complete response is buffered.
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    let method = if instance.is_some() { "POST" } else { "GET" };
+    write!(
+        stream,
+        "{method} /api/v1/{route} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n"
+    )?;
+    if let Some(id) = instance {
+        write!(stream, "If-Match: \"{id}\"\r\n")?;
+    }
+    stream.write_all(b"\r\n")?;
+    let mut buf = [0; 8192];
+    let mut len = 0;
+    let invalid = || incompatible("unexpected or obsolete private API response");
+    loop {
+        if Instant::now() >= deadline || len == buf.len() {
+            return Err(invalid());
+        }
+        let n = stream.read(&mut buf[len..])?;
+        if n == 0 {
+            break;
+        }
+        len += n;
+    }
+    std::str::from_utf8(&buf[..len])
+        .ok()
+        .and_then(|response| response.split_once("\r\n\r\n"))
+        .filter(|(headers, _)| headers.starts_with("HTTP/1.0 200 "))
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .ok_or_else(invalid)
+}
+
+fn pause(deadline: Instant) -> Result<()> {
+    if Instant::now() >= deadline {
+        return Err(Error::new(Code::Busy, "server transition did not finish; ownership uncertain")
+            .with_hint("Inspect `trk server status` and `trk server logs`; do not signal a PID or remove the socket."));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    Ok(())
+}
+
+fn launch(home: &TrackerHome) -> Result<Child> {
+    let mut cmd = Command::new(std::env::current_exe()?);
+    crate::env::clear_git_context(&mut cmd);
+    for key in super::CALLER_VARS {
+        cmd.env_remove(key);
+    }
+    cmd.args(["server", "run"])
+        .current_dir(&home.dir)
+        .env("TRK_HOME", &home.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe. The detached owner must survive
+    // the command's terminal and process group, without inheriting its pipes.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(cmd.spawn()?)
+}
+
+pub(super) struct Client {
+    dir: std::path::PathBuf,
+    pub hello: Hello,
+    // Serialize start, pairing and stop through the final acknowledgement.
+    _transition: Option<fs::File>,
+}
+
+impl Client {
+    pub fn ensure(env: &Env, mode: Mode) -> Result<Self> {
+        Self::discover(&env.loc.home, mode, Some(env), mode == Mode::Local)?
+            .ok_or_else(|| incompatible("foreground owner exited"))
+    }
+
+    pub fn status(env: &Env) -> Result<Option<Self>> {
+        Self::discover(&env.loc.home, Mode::Local, Some(env), false)
+    }
+
+    fn discover(
+        home: &TrackerHome,
+        mode: Mode,
+        env: Option<&Env>,
+        start: bool,
+    ) -> Result<Option<Self>> {
+        let dir = match socket::directory(&home.dir, mode, start) {
+            Err(e) if !start && e.kind() == ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        let deadline = Instant::now() + TIMEOUT;
+        let transition = if start || env.is_none() {
+            let file = socket::private_file(&dir.join("start.lock"), true)?;
+            loop {
+                match file.try_lock() {
+                    Ok(()) => break Some(file),
+                    Err(TryLockError::WouldBlock) => pause(deadline)?,
+                    Err(TryLockError::Error(e)) => return Err(e.into()),
+                }
+            }
+        } else {
+            None
+        };
+        let mut child: Option<Child> = None;
+        loop {
+            match socket::connect(&dir) {
+                Ok(stream) => {
+                    if !socket::locked(&dir)? {
+                        return Err(incompatible("socket without an owner lock"));
+                    }
+                    let hello: Hello = request(stream, "server", None)?;
+                    hello.check(home, mode, env)?;
+                    return Ok(Some(Self {
+                        dir,
+                        hello,
+                        _transition: transition,
+                    }));
+                }
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {}
+                Err(e) => return Err(e.into()),
+            }
+            if let Some(child) = &mut child {
+                if child.try_wait()?.is_some() && !socket::locked(&dir)? {
+                    return Err(Error::new(Code::InvalidState, "background server exited during startup")
+                        .with_hint("Inspect `trk server logs`; run `trk server run` in a private terminal to diagnose startup."));
+                }
+            } else if !socket::locked(&dir)? {
+                if !start {
+                    return Ok(None);
+                }
+                child = Some(launch(home)?);
+            }
+            pause(deadline)?;
+        }
+    }
+
+    pub fn pairing(&self) -> Result<Pairing> {
+        let pairing: Pairing = request(
+            socket::connect(&self.dir)?,
+            "bootstrap",
+            Some(&self.hello.instance),
+        )?;
+        if pairing.origin != self.hello.origin || pairing.console != self.hello.console {
+            return Err(incompatible("pairing owner changed"));
+        }
+        Ok(pairing)
+    }
+
+    pub fn stop(home: &TrackerHome) -> Result<()> {
+        let Some(client) = Self::discover(home, Mode::Local, None, false)? else {
+            return Ok(());
+        };
+        let id = &client.hello.instance;
+        let receipt: String = request(socket::connect(&client.dir)?, "server/stop", Some(id))?;
+        if receipt != *id {
+            return Err(incompatible("shutdown owner changed"));
+        }
+        let deadline = Instant::now() + TIMEOUT;
+        while socket::locked(&client.dir)? {
+            pause(deadline)?;
+        }
+        Ok(())
+    }
+}

@@ -568,7 +568,7 @@ enum Cmd {
     /// Open the live web dashboard for this installation
     #[command(
         visible_alias = "dash",
-        after_help = "Paste the one-use code in the browser. The first terminal serves until Ctrl-C.\n\
+        after_help = "Paste the one-use code in the browser. Local starts on demand; stop with trk server stop.\n\
         Use --no-open to skip the browser, or --terminal for the deprecated TUI.\n\
         --tailscale pairs trusted devices with the same access as local. Repeat it to pair another device.\n\
         WARNING: With [user] email configured, pairing can authorize code execution on this host.\n\
@@ -683,6 +683,14 @@ enum Cmd {
 enum ServerCmd {
     /// Run in the foreground. Pair a browser via POST /api/v1/bootstrap on the private socket.
     Run,
+    /// Start or reuse this home's local server without enabling automation
+    Start,
+    /// Drain and stop only the compatible local server for this home
+    Stop,
+    /// Inspect availability and automation without starting anything
+    Status,
+    /// Show recent private lifecycle events, even while stopped
+    Logs,
 }
 
 #[derive(Subcommand)]
@@ -1048,7 +1056,9 @@ fn main() {
         &cli.cmd,
         Cmd::Queue {
             cmd: Some(QueueCmd::Log { .. })
-        } | Cmd::Server { .. }
+        } | Cmd::Server {
+            cmd: ServerCmd::Run
+        }
     );
     match commands::dispatch(&g, cli.cmd, completed, &r) {
         Ok(out) if !streaming => r.emit(out),

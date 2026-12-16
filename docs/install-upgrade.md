@@ -26,8 +26,8 @@ See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) 
 
 ### Try the web dashboard
 
-**For session controls:** use a build with `dashboard --no-open` and console generation 3
-(local API v1, OpenAPI document version 1.3), using the current per-user SQLite **30** home and JSON schema
+**For session controls:** use a build with `dashboard --no-open` and console generation 5
+(local API v1, OpenAPI document version 1.5), using the current per-user SQLite **30** home and JSON schema
 12. Check `--version` against the candidate revision and `dashboard --help`
 for `--terminal`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,
@@ -41,9 +41,10 @@ configured [launcher and harness](launchers.md).
    `"$candidate" install` once. For an existing compatible installation
    use its normal environment **without** install, upgrade or import.
 2. In a terminal run `"$candidate" dashboard` (optionally `--repo PATH`).
-   The first invocation serves in the foreground; leave it running.
-   Later invocations reuse this home's server and exit. If an older server
-   is running, stop that foreground process before trying again.
+   It starts the [local server](json.md#local-api) in the background if
+   needed, then exits. Inspect with `"$candidate" server status`. Stop
+   incompatible owners with their own binary's `server stop`, or Ctrl-C
+   in the original terminal for older foreground builds.
 3. Verify the printed `http://127.0.0.1:PORT/` address in the browser.
    Paste the **separate one-use code** within 60 seconds. On a machine
    without a desktop opener, use `"$candidate" dashboard --no-open` and
@@ -62,8 +63,8 @@ configured [launcher and harness](launchers.md).
    authorization. Notes and history follow CLI changes; a disconnected
    view retries and resyncs. After server restart use its new address.
 5. **Try writes in the disposable home first.** Check the paired identity.
-   If read-only, set `[user] email` in that home's `config.toml`, stop the
-   foreground server and start it again. The launching shell's actor is
+   If read-only, set `[user] email` in that home's `config.toml`, run
+   `"$candidate" server stop` and reopen. The launching shell's actor is
    not the browser user. Changes are real and can make work eligible for
    existing automation.
 6. Use **New issue** with a repository filter active. Leave the checkout
@@ -93,8 +94,8 @@ configured [launcher and harness](launchers.md).
    later run replaces it. Sending text never restores a claim. Use **Resume
    session** only to authorize the original live waiting agent to continue.
    [Session controls](json.md#session-controls) require a paired human operator.
-10. **Rollback:** close the tab and interrupt the foreground owner with
-   Ctrl-C. Use `"$candidate" dashboard --terminal` for the deprecated
+10. **Rollback:** close the tab and run `"$candidate" server stop` before
+   switching binaries. Use `"$candidate" dashboard --terminal` for the deprecated
    interactive controls or return to the original CLI. No data conversion,
    queue revival, worker activation or settings change is needed. This
    does not undo committed writes or stop already launched sessions.

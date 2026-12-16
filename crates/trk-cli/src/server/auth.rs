@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::Mode;
 use super::reads::Service;
 
-pub(super) const CONSOLE_VERSION: u8 = 4;
+pub(super) const CONSOLE_VERSION: u8 = 5;
 
 #[derive(Default)]
 struct Credentials {
@@ -102,12 +102,19 @@ pub(super) struct Auth {
     pub origin: String,
     pub service: Service,
     pub mode: Mode,
+    instance: String,
     paired: Principal,
     credentials: Arc<Mutex<Credentials>>,
 }
 
 impl Auth {
-    pub fn new(host: String, mode: Mode, paired: Principal, service: Service) -> Self {
+    pub fn new(
+        host: String,
+        mode: Mode,
+        paired: Principal,
+        service: Service,
+        instance: String,
+    ) -> Self {
         // Never derive the principal or scheme from client or proxy headers.
         let scheme = match mode {
             Mode::Local => "http",
@@ -117,6 +124,7 @@ impl Auth {
             origin: format!("{scheme}://{host}"),
             host,
             mode,
+            instance,
             paired,
             service,
             credentials: Default::default(),
@@ -257,8 +265,18 @@ pub(super) async fn guard(
         return Err(StatusCode::FORBIDDEN);
     }
     let authorization = single(headers, "authorization")?;
-    let pairing = req.method() == Method::POST
-        && (path == "/api/v1/session" || (!browser && path == "/api/v1/bootstrap"));
+    let stop = !browser && auth.mode == Mode::Local && path == "/api/v1/server/stop";
+    let bootstrap = !browser && path == "/api/v1/bootstrap";
+    let private_control = req.method() == Method::POST && (bootstrap || stop);
+    if private_control {
+        let expected = single(headers, "if-match")?;
+        if (stop || expected.is_some())
+            && expected != Some(format!("\"{}\"", auth.instance).as_str())
+        {
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
+    }
+    let pairing = private_control || (req.method() == Method::POST && path == "/api/v1/session");
     let asset = browser && !write && matches!(path, "/" | "/console.js" | "/console.css");
     if pairing && authorization.is_some() {
         return Err(StatusCode::FORBIDDEN);
