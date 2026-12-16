@@ -14,6 +14,7 @@ use tokio::time::Instant;
 use trk_app::operations::Principal;
 use uuid::Uuid;
 
+use super::Mode;
 use super::reads::Service;
 
 pub(super) const CONSOLE_VERSION: u8 = 2;
@@ -100,20 +101,22 @@ pub(super) struct Auth {
     pub host: String,
     pub origin: String,
     pub service: Service,
+    pub mode: Mode,
     paired: Principal,
     credentials: Arc<Mutex<Credentials>>,
 }
 
 impl Auth {
-    pub fn new(host: String, local: Option<Principal>, service: Service) -> Self {
+    pub fn new(host: String, mode: Mode, paired: Principal, service: Service) -> Self {
         // Never derive the principal or scheme from client or proxy headers.
-        let (scheme, paired) = match local {
-            Some(principal) => ("http", principal),
-            None => ("https", Principal::Reader),
+        let scheme = match mode {
+            Mode::Local => "http",
+            Mode::Tailscale => "https",
         };
         Self {
             origin: format!("{scheme}://{host}"),
             host,
+            mode,
             paired,
             service,
             credentials: Default::default(),
@@ -131,7 +134,8 @@ impl Auth {
         Pairing {
             origin: self.origin.clone(),
             code,
-            console: CONSOLE_VERSION,
+            console: self.mode.console_version(),
+            tailnet_actor: self.mode.tailnet_actor(&self.paired).map(str::to_owned),
         }
     }
 
@@ -148,6 +152,8 @@ pub(super) struct Pairing {
     pub origin: String,
     pub code: String,
     pub console: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailnet_actor: Option<String>,
 }
 
 /// Only routed on the user-private socket. Never print a pairing URL or cookie:

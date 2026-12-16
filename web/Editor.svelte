@@ -109,7 +109,7 @@
       }
       pending = undefined;
       review = undefined;
-      error = refusal ? explain(refusal) : 'Could not reach the local server. Try again.';
+      error = refusal ? explain(refusal) : 'Could not reach the dashboard server. Try again.';
       if (refusal?.message === 'stale_catalog') staleCatalog = true;
       if (refusal?.message === 'stale_issue' && issue) {
         try {

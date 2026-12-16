@@ -17,6 +17,7 @@ use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::signal::unix::{SignalKind, signal};
+use trk_app::operations::Principal;
 use trk_core::repository::Checkout;
 use trk_core::{Result, Store};
 
@@ -39,6 +40,22 @@ impl Mode {
             Self::Tailscale => "tailscale",
         }
     }
+
+    // Reserve the high bit for operator-capable Serve. A reader-only CLI
+    // must also refuse a code from a newer owner, not just vice versa.
+    fn console_version(self) -> u8 {
+        match self {
+            Self::Local => auth::CONSOLE_VERSION,
+            Self::Tailscale => auth::CONSOLE_VERSION | 0x80,
+        }
+    }
+
+    fn tailnet_actor(self, paired: &Principal) -> Option<&str> {
+        match (self, paired) {
+            (Self::Tailscale, Principal::Human { actor }) => Some(actor),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn dashboard(
@@ -58,7 +75,8 @@ pub(super) fn dashboard(
     match socket::Socket::bind(&env.loc.home.dir, mode) {
         Ok(listener) => serve(env, store, renderer, listener, Some(console)),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            console.reuse(&env.loc.home.dir)?;
+            let paired = Principal::paired(env.user.user.email.as_deref());
+            console.reuse(&env.loc.home.dir, mode.tailnet_actor(&paired))?;
             Ok(Out::Silent(Value::Null))
         }
         Err(e) => Err(e.into()),
@@ -81,9 +99,8 @@ fn serve(
     // The catalog's resource provider is thread-local. Keep store operations
     // here and run HTTP on its own thread; dropping the routers ends the loop.
     let mode = console.as_ref().map_or(Mode::Local, |c| c.mode);
-    let local_user = (mode == Mode::Local)
-        .then(|| trk_app::operations::Principal::paired(env.user.user.email.as_deref()));
-    let (reads, service, serve_requests) = reads::router(env, store, mode);
+    let paired = Principal::paired(env.user.user.email.as_deref());
+    let (reads, service, serve_requests) = reads::router(env, store);
     std::thread::scope(|scope| {
         let network = scope.spawn(move || {
             tokio::runtime::Builder::new_current_thread()
@@ -115,8 +132,8 @@ fn serve(
                         Some(serve) => serve.host.clone(),
                         None => addr.to_string(),
                     };
-                    let auth = Auth::new(host, local_user, service);
-                    let (private, api) = routes(mode, &auth, reads);
+                    let auth = Auth::new(host, mode, paired, service);
+                    let (private, api) = routes(&auth, reads);
                     let browser = assets().merge(api);
                     if let Some(console) = console {
                         console.open(auth.pairing())?;
@@ -147,29 +164,30 @@ fn serve(
     })
 }
 
-fn routes(mode: Mode, auth: &Auth, reads: Router) -> (Router, Router) {
+fn routes(auth: &Auth, reads: Router) -> (Router, Router) {
     let bootstrap = Router::new()
         .route("/api/v1/bootstrap", post(auth::bootstrap))
         .with_state(auth.clone());
-    let session = post(auth::exchange).get(auth::identity);
-    // The tailnet socket can only mint pairing codes. Neither it nor the
-    // Serve backend mounts the local operation or delegation handlers.
-    if mode == Mode::Tailscale {
-        let browser = Router::new()
-            .route("/api/v1/session", session)
-            .with_state(auth.clone())
-            .merge(reads);
-        return (bootstrap, browser);
-    }
+    // Both origins serve exactly the same authenticated browser API. Only
+    // the local private socket also supports direct API calls.
     let api = Router::new()
-        .route("/api/v1/session", session.delete(auth::logout))
+        .route(
+            "/api/v1/session",
+            post(auth::exchange)
+                .get(auth::identity)
+                .delete(auth::logout),
+        )
         .route("/api/v1/agent-sessions/{id}", delete(auth::revoke))
         .route("/api/v1/operations", post(reads::operation))
         .route("/api/v1/catalog", post(reads::catalog))
         .route("/api/v1/preview", post(reads::preview))
         .with_state(auth.clone())
         .merge(reads);
-    (bootstrap.merge(api.clone()), api)
+    let private = match auth.mode {
+        Mode::Local => bootstrap.merge(api.clone()),
+        Mode::Tailscale => bootstrap,
+    };
+    (private, api)
 }
 
 fn assets() -> Router {

@@ -570,7 +570,9 @@ enum Cmd {
         visible_alias = "dash",
         after_help = "Paste the one-use code in the browser. The first terminal serves until Ctrl-C.\n\
         Use --no-open to skip the browser, or --terminal for the deprecated TUI.\n\
-        Use --tailscale for private read-only HTTPS; repeat it to pair another device.\n\
+        --tailscale pairs trusted devices with the same access as local. Repeat it to pair another device.\n\
+        WARNING: With [user] email configured, pairing can authorize code execution on this host.\n\
+        Without it, pairing is read-only. Restrict tailnet access to trusted devices on TCP 8444.\n\
         With --json or redirected stdout (unless --no-open or --tailscale), print a snapshot instead.\n\
         With --json --wait-change ETAG, waits for changed content (empty ETAG returns immediately)."
     )]
@@ -578,7 +580,7 @@ enum Cmd {
         /// Filter issues to this checkout; omission shows all repositories and unassociated work
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
-        /// Serve read-only over private HTTPS via Tailscale Serve (port 8444)
+        /// Share the full dashboard over private HTTPS via Tailscale Serve (port 8444)
         #[arg(long, conflicts_with_all = ["terminal", "json", "revive_queue"])]
         tailscale: bool,
         /// Print the URL without opening a browser; show the code on a terminal only

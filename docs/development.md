@@ -48,8 +48,9 @@ before release. To check pairing and writes in WebKit too, install it with
 `npx playwright-core install webkit`
 and rerun `npm run smoke -- /absolute/path/to/extracted/trk --webkit`.
 For tailnet mode, run `npm run smoke -- /absolute/path/to/extracted/trk --tailscale`
-with Chrome and OpenSSL. It substitutes a private CLI fixture and a loopback
-TLS proxy. It doesn't use a real tailnet or verify device policy or issuance.
+with Chrome and OpenSSL. It runs the same operator and write scenarios
+through a private CLI fixture and a loopback TLS proxy. It doesn't use a
+real tailnet or verify device policy or certificate issuance.
 No Node toolchain is needed to build the Rust package or run it.
 
 ### Dependency checks

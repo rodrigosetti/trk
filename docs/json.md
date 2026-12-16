@@ -397,19 +397,21 @@ Use separate OS accounts and storage for mutually untrusted clients.
 
 [`trk dashboard --tailscale`](install-upgrade.md#private-https-with-tailscale)
 has a separate foreground owner, loopback backend and private pairing socket
-(`tailscale/api.sock`, bootstrap only). It never publishes the local API.
-Only the exact printed HTTPS authority is accepted; forwarded headers do
-not set the host, origin or principal. Use the separate code at that origin
-for `POST /api/v1/session`. The one-hour bearer identifies a `reader` at
-`GET /api/v1/session` and permits only dashboard, issue detail and event
-stream reads. Neither codes nor bearers cross between local and tailnet
-sessions. No remote bootstrap, catalog, preview, operations, delegation or
-revocation API.
+(`tailscale/api.sock`, bootstrap only). It serves the **same authenticated
+browser API** as loopback, not the local socket. **Pairing can authorize
+code execution on the host.** Filters don't limit authority. Only the exact
+printed HTTPS authority is accepted; forwarded headers do not set the host,
+origin or principal. Exchange the separate code at that origin with
+`POST /api/v1/session`. No browser bootstrap. Neither codes nor bearers
+cross between local and tailnet servers; revoke a managed grant on the
+server that issued it. Restart incompatible owners before pairing again.
 
 ### Sessions and writes
 
-`GET /api/v1/session` identifies the bearer. Local pairing gives the human in the
-home's `[user] email` at startup, or read-only access if unset. The daemon's
+`GET /api/v1/session` identifies the bearer. Both dashboards pair as the
+human in the home's `[user] email` at startup, or as a `reader` if unset.
+Human operations, confirmations and destination requirements are the same
+on both origins. A configuration change never upgrades a live session.
 `--as`, `TRK_ACTOR` and run environment do not identify callers. A session
 ends after one hour, on `DELETE /api/v1/session` or at shutdown. Re-pair
 after restarting. Socket reads still work without a bearer; writes never do.
