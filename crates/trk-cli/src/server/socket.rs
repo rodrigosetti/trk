@@ -6,6 +6,8 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt}
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
+use super::Mode;
+
 pub(super) struct Socket {
     pub path: PathBuf,
     inode: u64,
@@ -15,7 +17,7 @@ pub(super) struct Socket {
 impl Socket {
     /// Called during single-threaded startup. Bind relative to the directory:
     /// even an ordinary absolute TRK_HOME can exceed Darwin's sun_path limit.
-    pub fn bind(home: &Path) -> Result<(Self, UnixListener)> {
+    pub fn bind(home: &Path, mode: Mode) -> Result<(Self, UnixListener)> {
         // SAFETY: geteuid takes no arguments and always succeeds.
         let uid = unsafe { libc::geteuid() };
         let parent = fs::metadata(home)?;
@@ -25,7 +27,7 @@ impl Socket {
                 "TRK_HOME must be owned by this user and not writable by others",
             ));
         }
-        let dir = home.join("server");
+        let dir = home.join(mode.directory());
         match DirBuilder::new().mode(0o700).create(&dir) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             result => result?,
@@ -34,7 +36,7 @@ impl Socket {
         if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
             return Err(std::io::Error::new(
                 ErrorKind::PermissionDenied,
-                "TRK_HOME/server must be a private directory (0700) owned by this user",
+                "server directory must be private (0700) and owned by this user",
             ));
         }
         let lock = File::open(&dir)?;
@@ -64,11 +66,11 @@ impl Socket {
 
     /// Only after bind validated the private directory and found another owner.
     /// The lock is acquired before listen, so a concurrent start may be mid-bind.
-    pub fn connect(home: &Path) -> Result<UnixStream> {
+    pub fn connect(home: &Path, mode: Mode) -> Result<UnixStream> {
         use std::time::{Duration, Instant};
 
         let cwd = std::env::current_dir()?;
-        std::env::set_current_dir(home.join("server"))?;
+        std::env::set_current_dir(home.join(mode.directory()))?;
         let deadline = Instant::now() + Duration::from_secs(2);
         let stream = loop {
             match UnixStream::connect("api.sock") {

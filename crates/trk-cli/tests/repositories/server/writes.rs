@@ -11,7 +11,7 @@ const SOCKET: &str = "http://localhost";
 const AGENT: &str = "agent:omp:managed";
 const OWNER: &str = "human:owner@example.org";
 
-fn setup() -> Fixture {
+pub(super) fn setup() -> Fixture {
     let e = Fixture::new();
     fs::write(
         e.root.join("tracker/config.toml"),
@@ -64,7 +64,7 @@ fn human(e: &Fixture, origin: &str) -> String {
 }
 
 // Keep Authorization off process command lines and out of assertion diagnostics.
-fn request(cmd: &mut Command, token: &str, status: u16) -> Value {
+pub(super) fn request(cmd: &mut Command, token: &str, status: u16) -> Value {
     let mut child = cmd
         .args(["-H", "@-", "-w", "\n%{http_code}"])
         .stdin(Stdio::piped())

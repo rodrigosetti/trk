@@ -45,6 +45,17 @@ impl Session {
 pub(super) struct Access(pub Option<Arc<Session>>);
 
 impl Credentials {
+    fn exchange(&mut self, code: &str, principal: Principal) -> Result<String, StatusCode> {
+        if !self
+            .codes
+            .remove(code)
+            .is_some_and(|deadline| deadline > Instant::now())
+        {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        Ok(self.issue(principal, None, SESSION_TTL))
+    }
+
     fn issue(&mut self, principal: Principal, delegation: Option<Uuid>, ttl: Duration) -> String {
         self.sessions.retain(|_, session| session.active());
         let token = Uuid::new_v4().simple().to_string();
@@ -92,9 +103,14 @@ pub(super) struct Auth {
 }
 
 impl Auth {
-    pub fn new(host: String, paired: Principal, service: Service) -> Self {
+    pub fn new(host: String, local: Option<Principal>, service: Service) -> Self {
+        // Never derive the principal or scheme from client or proxy headers.
+        let (scheme, paired) = match local {
+            Some(principal) => ("http", principal),
+            None => ("https", Principal::Reader),
+        };
         Self {
-            origin: format!("http://{host}"),
+            origin: format!("{scheme}://{host}"),
             host,
             paired,
             service,
@@ -154,15 +170,11 @@ pub(super) async fn exchange(
     State(auth): State<Auth>,
     Json(body): Json<Exchange>,
 ) -> Result<Json<Value>, StatusCode> {
-    let mut credentials = auth.credentials.lock().unwrap();
-    if !credentials
-        .codes
-        .remove(&body.code)
-        .is_some_and(|deadline| deadline > Instant::now())
-    {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    let token = credentials.issue(auth.paired, None, SESSION_TTL);
+    let token = auth
+        .credentials
+        .lock()
+        .unwrap()
+        .exchange(&body.code, auth.paired)?;
     Ok(Json(json!({"token": token})))
 }
 
@@ -307,6 +319,16 @@ pub(super) async fn headers(req: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_pairing_cannot_start_a_session() {
+        let mut credentials = Credentials::default();
+        credentials.codes.insert("expired".into(), Instant::now());
+        assert_eq!(
+            credentials.exchange("expired", Principal::Reader),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+    }
 
     #[test]
     fn expired_session_is_not_a_credential() {

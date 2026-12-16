@@ -1,14 +1,19 @@
 // npm run smoke -- /absolute/path/to/unpacked/trk
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { createServer } from 'node:https';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, webkit } from 'playwright-core';
 
 const binary = resolve(process.argv[2]);
 const engine = process.argv.includes('--webkit') ? webkit : chromium;
+const tailnet = process.argv.includes('--tailscale');
+const flags = tailnet ? ['--tailscale'] : [];
 const target = resolve('../target');
 mkdirSync(target, { recursive: true });
 const root = mkdtempSync(target + '/console-');
@@ -29,7 +34,35 @@ const code = text => {
   assert(match, 'missing one-time code');
   return match[1];
 };
-let server, browser;
+let server, browser, proxy;
+const browserArgs = [];
+async function privateProxy() {
+  // Test only: terminate TLS on an ephemeral loopback port. Pin the throwaway
+  // certificate and resolve the fixture's name only inside this Chrome process.
+  const host = 'phone.fixture.ts.net';
+  const backend = readFileSync(root + '/target', 'utf8').trim();
+  assert.match(backend, /^http:\/\/127\.0\.0\.1:\d+$/);
+  execFileSync('openssl', ['req', '-newkey', 'rsa:2048', '-nodes', '-x509', '-days', '1',
+    '-subj', `/CN=${host}`, '-keyout', 'key.pem', '-out', 'cert.pem'],
+    { cwd: root, env: { HOME: root, PATH: process.env.PATH }, stdio: 'ignore' });
+  const cert = readFileSync(root + '/cert.pem');
+  const key = new X509Certificate(cert).publicKey.export({ format: 'der', type: 'spki' });
+  proxy = createServer({ cert, key: readFileSync(root + '/key.pem') }, (req, res) => {
+    const upstream = request(backend, { path: req.url, method: req.method, headers: {
+      ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host,
+    } }, response => {
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
+    upstream.on('error', () => res.destroy());
+    res.on('close', () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  browserArgs.push('--no-proxy-server', `--host-resolver-rules=MAP ${host} 127.0.0.1:${proxy.address().port}, MAP * ~NOTFOUND`,
+    `--ignore-certificate-errors-spki-list=${createHash('sha256').update(key).digest('base64')}`);
+}
 try {
   mkdirSync(env.PATH);
   assert(cli('install').db_created);
@@ -56,21 +89,29 @@ try {
   const before = cli('dashboard');
   const db = readFileSync(tracker + '/trk.db');
   const config = readFileSync(tracker + '/config.toml');
-  server = spawn(binary, ['dashboard', '--no-open'], { env, cwd: root });
+  if (tailnet) {
+    assert(engine === chromium, 'The isolated TLS fixture requires Chrome');
+    env.SERVE_FIXTURE = root;
+    writeFileSync(env.PATH + '/tailscale',
+      readFileSync('../crates/trk-cli/tests/repositories/server/tailscale.sh'), { mode: 0o700 });
+  }
+  server = spawn(binary, ['dashboard', '--no-open', ...flags], { env, cwd: root });
   const line = stream => once(createInterface({ input: stream }), 'line', { signal: AbortSignal.timeout(8000) }).then(([value]) => value);
   const [url, pairing] = await Promise.all([line(server.stdout), line(server.stderr)]);
-  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  if (tailnet) {
+    assert.equal(url, 'https://phone.fixture.ts.net:8444/');
+    await privateProxy();
+  } else assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
   assert(!pairing.includes('One-use pairing code'));
   // Redirected output must not receive credentials. Bootstrap on the private
   // socket, using a short relative path even for deep macOS worktrees.
   const { code: secret } = JSON.parse(execFileSync('/usr/bin/curl', [
-    '-q', '-fsS', '--noproxy', '*', '--unix-socket', 'server/api.sock',
+    '-q', '-fsS', '--noproxy', '*', '--unix-socket', tailnet ? 'tailscale/api.sock' : 'server/api.sock',
     '-X', 'POST', 'http://localhost/api/v1/bootstrap',
   ], { ...options, cwd: tracker }));
-  // A real PTY selects the bare command's interactive default. PATH contains
-  // only Git: no browser opener, Node runtime, queue supervisor or launcher.
-  const args = process.platform === 'darwin' ? ['-q', '/dev/null', binary, 'dashboard']
-    : ['-qec', '"$BINARY" dashboard', '/dev/null'];
+  // A real PTY exercises interactive reuse without a desktop opener.
+  const args = process.platform === 'darwin' ? ['-q', '/dev/null', binary, 'dashboard', ...flags]
+    : ['-qec', '"$BINARY" dashboard ' + flags.join(' '), '/dev/null'];
   const tty = spawnSync('/usr/bin/script', args, {
     ...options, env: { ...env, BINARY: binary }, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -79,6 +120,7 @@ try {
   const second = code(tty.stdout);
   assert(second !== secret);
   browser = await engine.launch({
+    args: browserArgs,
     ...(engine === chromium
       ? (process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' })
       : {}),
@@ -103,6 +145,10 @@ try {
   };
   const document = await page.goto(url);
   assert.equal(await document.headerValue('referrer-policy'), 'no-referrer');
+  if (tailnet) {
+    await page.getByText('Tailnet · read only').waitFor();
+    await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
+  }
   await pair(secret);
   assert.deepEqual(await page.locator('section h2').allTextContents(),
     ['Needs you 0', 'In flight 1', 'Waiting 0', 'Ready 2', 'Blocked 1']);
@@ -189,9 +235,10 @@ try {
   assert.deepEqual(after.workers, before.workers);
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
-  console.log(`PASS ${engine.name()} ${browser.version()}: packaged install, PTY fallback, pairing, CLI sync, reconnect, keyboard, filters, deep link, escaping, narrow layout, unchanged storage and automation`);
+  console.log(`PASS ${engine.name()} ${browser.version()} ${tailnet ? 'isolated HTTPS' : 'local'}: install, PTY fallback, pairing, CLI sync, reconnect, keyboard, filters, deep link, escaping, narrow layout, unchanged storage and automation`);
 } finally {
   await browser?.close();
+  proxy?.close();
   if (server && server.exitCode === null && server.signalCode === null) {
     const stopped = once(server, 'exit');
     server.kill('SIGTERM');

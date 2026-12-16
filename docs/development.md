@@ -45,6 +45,9 @@ private tracker and browser, with Git but no Node or desktop opener on the
 candidate's PATH. Inspect `target/console-{wide,small}.png` before release.
 To check pairing in WebKit too, install it with `npx playwright-core install webkit`
 and rerun `npm run smoke -- /absolute/path/to/extracted/trk --webkit`.
+For tailnet mode, run `npm run smoke -- /absolute/path/to/extracted/trk --tailscale`
+with Chrome and OpenSSL. It substitutes a private CLI fixture and a loopback
+TLS proxy. It doesn't use a real tailnet or verify device policy or issuance.
 No Node toolchain is needed to build the Rust package or run it.
 
 ### Dependency checks

@@ -73,6 +73,56 @@ issue links, keyboard navigation, untrusted text and unchanged storage and
 automation on launch. Repeat it for the archive you plan to ship. This
 does not authorize a live binary replacement.
 
+### Private HTTPS with Tailscale
+
+For a phone or laptop, use a build with `dashboard --tailscale`. The
+ordinary dashboard and `server run` stay local and don't need Tailscale.
+
+1. Sign both devices into Tailscale. Put a current `tailscale` CLI on
+   the tracker machine's `PATH`. Enable MagicDNS and HTTPS certificates
+   in the tailnet. Certificate issuance puts the machine's DNS name in
+   **public certificate transparency logs**, not the dashboard contents.
+2. Restrict tailnet grants or ACLs to trusted viewers and **TCP 8444** on
+   this machine. Check for broader rules, including a default allow-all
+   policy. Don't enable Funnel, forward this port or put another proxy
+   in front of trk. Reserve this HTTPS origin for trk; don't reuse an
+   origin where another app might have installed a service worker.
+3. In a private terminal on the tracker machine run
+   `trk dashboard --tailscale --no-open`. Leave it running. Without
+   `--no-open`, trk also tries to open the URL on that machine.
+   Open the **exact** printed `https://machine.tailnet.ts.net:8444/`
+   address in a current browser connected to the tailnet. Don't bypass
+   certificate warnings. Transfer the separate terminal code privately
+   and enter it within 60 seconds. Only the URL goes to stdout.
+4. For another device, a reload or expiry after one hour, repeat the
+   same command in another terminal. It reuses the running tailnet
+   dashboard and gives a new one-use code only on terminal stderr.
+   Local codes won't work. Look for **Live**, choose filters and open
+   issues as on the local dashboard.
+5. **Stop** with Ctrl-C in the first terminal. This ends remote sessions
+   and the foreground [Serve](https://tailscale.com/kb/1242/tailscale-serve)
+   proxy, independently of the local dashboard. After a crash or forced
+   kill check `tailscale serve status` and stop any surviving foreground
+   Serve process for that target before reusing the port. Don't reset
+   unrelated services.
+
+**Trust boundary:** Serve terminates TLS and forwards over loopback.
+Tailnet access isn't authentication to trk; anyone with network access
+and the code or bearer can read this **whole installation**, including
+issue text, notes, history and machine paths. `--repo` and other filters
+only change the view. No remote writes or delegation, even with a configured
+human. Trust the host, your OS account, the Tailscale operator and paired
+devices. Stopping access doesn't erase data already viewed or copied.
+
+**Troubleshooting:** check `tailscale status`, DNS resolution on the
+viewing device, HTTPS certificate eligibility and tailnet policy. If
+Serve is denied, ask the administrator to grant the necessary local
+Serve permissions; don't run trk as root. Check `tailscale serve status
+--json` for conflicting Serve or Funnel configuration on 8444 and stop
+the conflicting owner first. trk won't take over an existing route or
+fall back to public or plaintext access. If Serve exits, rerun the command
+and pair again. If no code appears, rerun without redirecting stderr.
+
 ### Installation
 
 If this machine already runs project trackers, **do not run the replacement
