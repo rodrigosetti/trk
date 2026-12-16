@@ -15,6 +15,7 @@ pub mod inbox;
 pub mod mentions;
 pub mod model;
 pub mod omp;
+pub mod operation;
 pub mod ops;
 pub mod provenance;
 pub mod query;

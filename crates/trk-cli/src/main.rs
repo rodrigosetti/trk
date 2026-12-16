@@ -560,7 +560,7 @@ enum Cmd {
         #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
     },
-    /// Serve read-only local HTTP and live updates for this installation
+    /// Serve the authenticated local API and live updates for this installation
     Server {
         #[command(subcommand)]
         cmd: ServerCmd,
@@ -577,7 +577,7 @@ enum Cmd {
         /// Filter issues to this checkout; omission shows all repositories and unassociated work
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
-        /// Print the local URL without opening a browser; pairing code goes to stderr
+        /// Print the local URL without opening a browser; show the code on a terminal only
         #[arg(long, conflicts_with_all = ["terminal", "json"])]
         no_open: bool,
         /// Use the deprecated interactive terminal dashboard until web parity

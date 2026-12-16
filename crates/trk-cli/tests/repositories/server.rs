@@ -4,6 +4,9 @@ use std::process::{Child, ChildStdout};
 
 use super::*;
 
+#[path = "server/writes.rs"]
+mod writes;
+
 struct Process(Child);
 
 impl Drop for Process {
@@ -221,12 +224,10 @@ fn headless_dashboard_reuses_the_home_without_putting_credentials_in_urls() {
         )
     );
     let stderr = String::from_utf8(out.stderr).unwrap();
-    let code = stderr
-        .trim()
-        .strip_prefix("One-use pairing code (60s): ")
-        .unwrap();
-    exchange(&e, &origin, &origin, code, 200);
-    exchange(&e, &origin, &origin, code, 401);
+    assert!(!stderr.contains("One-use pairing code"));
+    let fresh = code(&e, &origin);
+    exchange(&e, &origin, &origin, &fresh, 200);
+    exchange(&e, &origin, &origin, &fresh, 401);
 }
 
 #[test]

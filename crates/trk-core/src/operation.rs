@@ -1,0 +1,126 @@
+//! Local API operations share the tracker's write lock and commit record.
+
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::model::ActorId;
+use crate::{Code, Ctx, Error, Result, Store};
+
+/// An external action may only be dispatched by the first committer. There
+/// is deliberately no timeout or takeover of an uncertain reservation.
+pub enum Outcome<T> {
+    Recorded(Value),
+    Dispatch(T),
+    Uncertain,
+    Conflict,
+}
+
+impl Store {
+    /// Reauthorize after acquiring the lock, even for a cached result. Replays
+    /// do not sweep leases, renew claims, or run the mutation again.
+    pub fn operation<T>(
+        &mut self,
+        actor: &str,
+        id: Uuid,
+        binding: &impl Serialize,
+        authorize: impl FnOnce(&Ctx) -> Result<()>,
+        apply: impl FnOnce(&Ctx) -> Result<Outcome<T>>,
+    ) -> Result<Outcome<T>> {
+        let digest = Sha256::digest(serde_json::to_vec(binding)?);
+        let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        let ctx = Ctx {
+            conn: &tx,
+            actor: Some(ActorId::parse(actor)?),
+            opts: &self.opts,
+            now: self.now(),
+            launch_id: None,
+        };
+        authorize(&ctx)?;
+        // Additive, lazy extension of installation storage: read-only startup
+        // and existing v30 CLI clients require neither migration nor a sidecar.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS api_operation (
+                id BLOB PRIMARY KEY NOT NULL, binding BLOB NOT NULL, response TEXT
+             ) WITHOUT ROWID",
+        )?;
+        if let Some((saved, response)) = tx
+            .query_row(
+                "SELECT binding, response FROM api_operation WHERE id = ?1",
+                [id.as_bytes()],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+        {
+            return Ok(if saved != digest.as_slice() {
+                Outcome::Conflict
+            } else if let Some(response) = response {
+                Outcome::Recorded(serde_json::from_str(&response)?)
+            } else {
+                Outcome::Uncertain
+            });
+        }
+        ctx.ensure_actor(actor, None)?;
+        ctx.sweep_leases()?;
+        let result = apply(&ctx)?;
+        let response = match &result {
+            Outcome::Recorded(data) => Some(serde_json::to_string(data)?),
+            Outcome::Dispatch(_) => None,
+            Outcome::Conflict | Outcome::Uncertain => return Ok(result),
+        };
+        tx.execute(
+            "INSERT INTO api_operation(id, binding, response) VALUES (?1, ?2, ?3)",
+            params![id.as_bytes(), digest.as_slice(), response],
+        )?;
+        tx.commit()?;
+        Ok(result)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Managed {
+    pub actor: String,
+    pub run_id: String,
+    pub generation: i64,
+    pub claim: i64,
+    pub role: String,
+    pub issue: String,
+    pub repository: Option<String>,
+}
+
+impl Ctx<'_> {
+    /// Resolve from the current joined records, not a run label or an actor
+    /// supplied by a client. A waiting, provisional or expired claim cannot
+    /// issue credentials, even before the next lease sweep.
+    pub fn managed(&self, run_id: &str, generation: i64) -> Result<Managed> {
+        self.conn
+            .query_row(
+                "SELECT r.actor, r.id, r.authority_generation, c.id, c.agent, i.id, i.repository_id
+                 FROM run r JOIN run_session s ON s.run_id = r.id
+                 JOIN claim c ON c.id = r.current_claim AND c.run_id = r.id
+                 JOIN issue i ON i.id = r.issue_id AND i.id = c.issue_id
+                 JOIN actor a ON a.id = r.actor AND a.id = c.actor
+                 WHERE r.id = ?1 AND r.authority_generation = ?2 AND c.authority_generation = ?2
+                   AND r.ended_at IS NULL AND r.phase = 'started' AND s.revoked = 0
+                   AND i.state = 'claimed' AND i.repository_id IS r.repository_id
+                   AND c.released_at IS NULL AND c.lease_until COLLATE trk_timestamp > ?3
+                   AND a.kind = 'agent' AND length(trim(c.agent)) > 0",
+                params![run_id, generation, self.now.to_string()],
+                |r| {
+                    Ok(Managed {
+                        actor: r.get(0)?,
+                        run_id: r.get(1)?,
+                        generation: r.get(2)?,
+                        claim: r.get(3)?,
+                        role: r.get(4)?,
+                        issue: r.get(5)?,
+                        repository: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::new(Code::NotPermitted, "no current managed authority"))
+    }
+}

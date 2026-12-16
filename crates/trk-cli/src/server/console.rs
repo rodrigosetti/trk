@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -65,7 +65,11 @@ impl Console {
             url.push_str(&id);
         }
         writeln!(std::io::stdout(), "{url}")?;
-        eprintln!("One-use pairing code (60s): {}", pairing.code);
+        if std::io::stderr().is_terminal() {
+            eprintln!("One-use pairing code (60s): {}", pairing.code);
+        } else {
+            eprintln!("Run trk dashboard --no-open in a private terminal for a pairing code.");
+        }
         if !self.no_open {
             match crate::dashboard::open_url(&url) {
                 Ok(mut child) => {

@@ -48,7 +48,13 @@ try {
   const line = stream => once(createInterface({ input: stream }), 'line', { signal: AbortSignal.timeout(8000) }).then(([value]) => value);
   const [url, pairing] = await Promise.all([line(server.stdout), line(server.stderr)]);
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
-  const secret = code(pairing);
+  assert(!pairing.includes('One-use pairing code'));
+  // Redirected output must not receive credentials. Bootstrap on the private
+  // socket, using a short relative path even for deep macOS worktrees.
+  const { code: secret } = JSON.parse(execFileSync('/usr/bin/curl', [
+    '-q', '-fsS', '--noproxy', '*', '--unix-socket', 'server/api.sock',
+    '-X', 'POST', 'http://localhost/api/v1/bootstrap',
+  ], { ...options, cwd: tracker }));
   // A real PTY selects the bare command's interactive default. PATH contains
   // only Git: no browser opener, Node runtime, queue supervisor or launcher.
   const args = process.platform === 'darwin' ? ['-q', '/dev/null', binary, 'dashboard']
