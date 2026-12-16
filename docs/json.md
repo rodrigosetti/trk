@@ -403,11 +403,12 @@ not set the host, origin or principal. Use the separate code at that origin
 for `POST /api/v1/session`. The one-hour bearer identifies a `reader` at
 `GET /api/v1/session` and permits only dashboard, issue detail and event
 stream reads. Neither codes nor bearers cross between local and tailnet
-sessions. No remote bootstrap, operations, delegation or revocation API.
+sessions. No remote bootstrap, catalog, preview, operations, delegation or
+revocation API.
 
 ### Sessions and writes
 
-`GET /api/v1/session` identifies the bearer. Pairing gives the human in the
+`GET /api/v1/session` identifies the bearer. Local pairing gives the human in the
 home's `[user] email` at startup, or read-only access if unset. The daemon's
 `--as`, `TRK_ACTOR` and run environment do not identify callers. A session
 ends after one hour, on `DELETE /api/v1/session` or at shutdown. Re-pair

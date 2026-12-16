@@ -16,6 +16,8 @@ work and launch an agent in the workspace its workflow requires.
 Paste the one-use code from the terminal. With a configured user email you
 can file, edit and triage issues; otherwise the console is read-only.
 Use `--no-open` for a headless URL or `--terminal` for the deprecated dashboard shown below.
+For read-only access from a phone or laptop, see
+[`trk dashboard --tailscale`](docs/install-upgrade.md#private-https-with-tailscale).
 
 [![Terminal tour: independent work and a Harbor checkout](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
 

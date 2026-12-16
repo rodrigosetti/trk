@@ -177,7 +177,7 @@
 <main>
   {#snippet pairForm()}
     <form class="pair" onsubmit={connect} autocomplete="off">
-      <div class="eyebrow">Local · {editor ? 'Draft held in this tab' : 'Private session'}</div>
+      <div class="eyebrow">{tailnet ? 'Tailnet · read only' : editor ? 'Local · Draft held in this tab' : 'Local · Private session'}</div>
       <h1>Pair with trk</h1>
       <p>Paste the one-use code from your terminal within 60 seconds. Check that the address matches the printed URL.</p>
       <label>Pairing code <input type="password" required autocomplete="off" bind:value={code} /></label>
@@ -214,7 +214,7 @@
           {/if}
         </div>
         <div class="identity">
-          {actor ? `Writing as ${actor}` : 'Read only · no human identity configured'}
+          {actor ? `Writing as ${actor}` : tailnet ? 'Tailnet · read only' : 'Read only · no human identity configured'}
         </div>
         {#if notice}<p role="status">{notice}</p>{/if}
         <div class="filters">
@@ -269,7 +269,7 @@
         {/if}
       </aside>
     </div>
-  {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : 'Waiting for the local server. If it restarted, run trk dashboard again.'}</p>{/if}
+  {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : `Waiting for the server. If it restarted, run ${pairCommand} again.`}</p>{/if}
   {#if editor}
     <Editor action={editor} {token} {actor} {expire} {saved} {pairForm}
       repositories={snapshot?.repositories ?? []} cancel={() => editor = undefined} />

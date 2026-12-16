@@ -166,7 +166,13 @@ fn same_home_different_origins_credentials_and_permissions() {
         request(&mut remote(&e, &target, "issues/00001"), reader, 200)["title"],
         "Assigned"
     );
-    for path in ["bootstrap", "operations", "agent-sessions/00001"] {
+    for path in [
+        "bootstrap",
+        "catalog",
+        "preview",
+        "operations",
+        "agent-sessions/00001",
+    ] {
         let method = if path.starts_with("agent") {
             "DELETE"
         } else {

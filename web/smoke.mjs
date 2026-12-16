@@ -4,6 +4,8 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { createServer } from 'node:https';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, webkit } from 'playwright-core';
@@ -177,6 +179,10 @@ timetable = "Verify the published timetable."
   await page.keyboard.press('Enter');
   const aside = page.locator('aside');
   await aside.getByText(unsafe, { exact: true }).waitFor();
+  if (tailnet) {
+    await page.getByText('Tailnet · read only').waitFor();
+    assert.equal(await page.getByRole('button', { name: /New issue|New epic|Edit issue|Add note/ }).count(), 0);
+  }
   assert.equal(await aside.locator('img').count(), 0);
   assert.equal(await aside.getByRole('link', { name: /Map/ }).getAttribute('href'), 'https://example.org/map');
   await aside.locator('summary').first().click();
@@ -245,7 +251,7 @@ timetable = "Verify the published timetable."
   await page.getByRole('link', { name: /Back to work/ }).click();
   await issueRow(first).waitFor();
   assert(await fits());
-  await exerciseWrites(page, blocked.repository);
+  if (!tailnet) await exerciseWrites(page, blocked.repository);
   assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
   assert.deepEqual(errors, []);
   assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) && !r.includes(secret) && !r.includes(second))));
@@ -253,7 +259,9 @@ timetable = "Verify the published timetable."
   assert.deepEqual(after.workers, before.workers);
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
-  console.log(`PASS ${engine.name()} ${browser.version()}: packaged install, PTY fallback, pairing, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, read-only inspection, creation, lost-response replay, stale edit, checkout catalog, triage, human history, unchanged automation`);
+  const scope = tailnet ? 'isolated HTTPS, read-only controls'
+    : 'local creation, lost-response replay, stale edit, checkout catalog, triage, human history';
+  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, unchanged automation`);
 } finally {
   await browser?.close();
   proxy?.close();
