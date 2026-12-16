@@ -3,53 +3,126 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Extension, Path, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tokio::time::Instant;
+use trk_app::operations::Principal;
 use uuid::Uuid;
+
+use super::reads::Service;
 
 #[derive(Default)]
 struct Credentials {
     codes: HashMap<String, Instant>,
-    sessions: HashMap<String, Instant>,
+    sessions: HashMap<String, Arc<Session>>,
 }
+
+pub(super) struct Session {
+    pub principal: Principal,
+    delegation: Option<Uuid>,
+    deadline: Instant,
+    revoked: watch::Sender<bool>,
+}
+
+impl Session {
+    pub fn active(&self) -> bool {
+        Instant::now() < self.deadline && !*self.revoked.borrow()
+    }
+
+    pub async fn ended(&self) {
+        let mut revoked = self.revoked.subscribe();
+        let _ = tokio::time::timeout_at(self.deadline, revoked.wait_for(|value| *value)).await;
+    }
+}
+
+// A bare private socket is still sufficient for legacy reads, never writes.
+#[derive(Clone)]
+pub(super) struct Access(pub Option<Arc<Session>>);
+
+impl Credentials {
+    fn issue(&mut self, principal: Principal, delegation: Option<Uuid>, ttl: Duration) -> String {
+        self.sessions.retain(|_, session| session.active());
+        let token = Uuid::new_v4().simple().to_string();
+        self.sessions.insert(
+            token.clone(),
+            Arc::new(Session {
+                principal,
+                delegation,
+                deadline: Instant::now() + ttl,
+                revoked: watch::Sender::new(false),
+            }),
+        );
+        token
+    }
+
+    fn resolve(&self, token: &str) -> Result<Arc<Session>, StatusCode> {
+        self.sessions
+            .get(token)
+            .filter(|s| s.active())
+            .cloned()
+            .ok_or(StatusCode::UNAUTHORIZED)
+    }
+
+    fn revoke(&mut self, matches: impl Fn(&Arc<Session>) -> bool) {
+        self.sessions.retain(|_, session| {
+            if matches(session) {
+                session.revoked.send_replace(true);
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+const SESSION_TTL: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
 pub(super) struct Auth {
     pub host: String,
     pub origin: String,
+    pub service: Service,
+    paired: Principal,
     credentials: Arc<Mutex<Credentials>>,
 }
 
 impl Auth {
-    pub fn new(host: String) -> Self {
+    pub fn new(host: String, paired: Principal, service: Service) -> Self {
         Self {
             origin: format!("http://{host}"),
             host,
+            paired,
+            service,
             credentials: Default::default(),
         }
     }
 
     pub(super) fn pairing(&self) -> Pairing {
         let mut credentials = self.credentials.lock().unwrap();
+        let now = Instant::now();
+        credentials.codes.retain(|_, deadline| *deadline > now);
+        let code = Uuid::new_v4().simple().to_string();
+        credentials
+            .codes
+            .insert(code.clone(), now + Duration::from_secs(60));
         Pairing {
             origin: self.origin.clone(),
-            code: issue(&mut credentials.codes, Duration::from_secs(60)),
+            code,
             console: 1,
         }
     }
-}
 
-fn issue(tokens: &mut HashMap<String, Instant>, ttl: Duration) -> String {
-    let now = Instant::now();
-    tokens.retain(|_, deadline| *deadline > now);
-    let token = Uuid::new_v4().simple().to_string();
-    tokens.insert(token.clone(), now + ttl);
-    token
+    pub fn delegate(&self, principal: trk_core::operation::Managed, id: Uuid) -> String {
+        self.credentials
+            .lock()
+            .unwrap()
+            .issue(Principal::Managed(principal), Some(id), SESSION_TTL)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,8 +134,14 @@ pub(super) struct Pairing {
 
 /// Only routed on the user-private socket. Never print a pairing URL or cookie:
 /// cookies for 127.0.0.1 would also go to unrelated services on other ports.
-pub(super) async fn bootstrap(State(auth): State<Auth>) -> Json<Pairing> {
-    Json(auth.pairing())
+pub(super) async fn bootstrap(
+    State(auth): State<Auth>,
+    body: axum::body::Bytes,
+) -> Result<Json<Pairing>, StatusCode> {
+    if !body.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(Json(auth.pairing()))
 }
 
 #[derive(Deserialize)]
@@ -83,11 +162,47 @@ pub(super) async fn exchange(
     {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let token = issue(&mut credentials.sessions, Duration::from_secs(3600));
+    let token = credentials.issue(auth.paired, None, SESSION_TTL);
     Ok(Json(json!({"token": token})))
 }
 
-fn single<'a>(headers: &'a HeaderMap, key: &str) -> Result<Option<&'a str>, StatusCode> {
+pub(super) async fn identity(Extension(session): Extension<Arc<Session>>) -> Json<Value> {
+    Json(json!(session.principal))
+}
+
+pub(super) async fn logout(
+    State(auth): State<Auth>,
+    Extension(session): Extension<Arc<Session>>,
+) -> StatusCode {
+    auth.credentials
+        .lock()
+        .unwrap()
+        .revoke(|s| Arc::ptr_eq(s, &session));
+    StatusCode::NO_CONTENT
+}
+
+pub(super) async fn revoke(
+    State(auth): State<Auth>,
+    Extension(session): Extension<Arc<Session>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    if !matches!(session.principal, Principal::Human { .. }) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let id = Uuid::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
+    auth.service
+        .revoke(move || {
+            auth.credentials
+                .lock()
+                .unwrap()
+                .revoke(|s| s.delegation == Some(id));
+        })
+        .await
+        .map_err(|e| e.0)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) fn single<'a>(headers: &'a HeaderMap, key: &str) -> Result<Option<&'a str>, StatusCode> {
     let mut values = headers.get_all(key).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -98,59 +213,85 @@ fn single<'a>(headers: &'a HeaderMap, key: &str) -> Result<Option<&'a str>, Stat
         .transpose()
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Deadline(pub Option<Instant>);
-
-/// The two listeners have different trust roots. No forwarded headers, CORS,
-/// URL tokens, ambient CLI identity or browser-controlled actor selection.
+/// No forwarded authority, cookies, URL tokens, CORS or actor selection.
 pub(super) async fn guard(
-    State(browser): State<Option<Auth>>,
+    State((auth, browser)): State<(Auth, bool)>,
     mut req: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
     let headers = req.headers();
     let host = single(headers, "host")?;
     let origin = single(headers, "origin")?;
+    let write = !req.method().is_safe();
+    let path = req.uri().path();
     if req.uri().authority().is_some()
         || single(headers, "sec-fetch-site")?
-            .is_some_and(|site| !matches!(site, "none" | "same-origin"))
+            .is_some_and(|site| site != "same-origin" && (write || site != "none"))
+        || (write && req.uri().query().is_some())
+        || if browser {
+            host != Some(&auth.host) || (write || origin.is_some()) && origin != Some(&auth.origin)
+        } else {
+            host != Some("localhost") || origin.is_some()
+        }
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    let deadline = if let Some(auth) = browser {
-        if host != Some(&auth.host) || origin.is_some_and(|o| o != auth.origin) {
-            return Err(StatusCode::FORBIDDEN);
+    let authorization = single(headers, "authorization")?;
+    let pairing = req.method() == Method::POST
+        && (path == "/api/v1/session" || (!browser && path == "/api/v1/bootstrap"));
+    let asset = browser && !write && matches!(path, "/" | "/console.js" | "/console.css");
+    if pairing && authorization.is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let session = if pairing || asset {
+        None
+    } else if let Some(header) = authorization {
+        let token = header
+            .strip_prefix("Bearer ")
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let session = auth.credentials.lock().unwrap().resolve(token)?;
+        if !write {
+            auth.service.validate(&session).await?;
         }
-        match req.uri().path() {
-            "/" | "/console.js" | "/console.css" => None,
-            "/api/v1/session" if origin.is_some() && req.uri().query().is_none() => None,
-            "/api/v1/session" => return Err(StatusCode::FORBIDDEN),
-            _ => {
-                let bearer = single(headers, "authorization")?
-                    .and_then(|s| s.strip_prefix("Bearer "))
-                    .ok_or(StatusCode::UNAUTHORIZED)?;
-                let credentials = auth.credentials.lock().unwrap();
-                Some(
-                    *credentials
-                        .sessions
-                        .get(bearer)
-                        .filter(|deadline| **deadline > Instant::now())
-                        .ok_or(StatusCode::UNAUTHORIZED)?,
-                )
-            }
-        }
+        req.extensions_mut().insert(session.clone());
+        Some(session)
+    } else if browser || write || path == "/api/v1/session" {
+        return Err(StatusCode::UNAUTHORIZED);
     } else {
-        if host != Some("localhost") || origin.is_some() {
-            return Err(StatusCode::FORBIDDEN);
-        }
         None
     };
-    req.extensions_mut().insert(Deadline(deadline));
+    req.extensions_mut().insert(Access(session));
     Ok(next.run(req).await)
 }
 
+pub(super) struct Failure(pub StatusCode, pub &'static str);
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        (self.0, Extension(self.1)).into_response()
+    }
+}
+
 pub(super) async fn headers(req: Request, next: Next) -> Response {
-    let mut response = next.run(req).await.into_response();
+    let mut response = next.run(req).await;
+    let status = response.status();
+    if status.is_client_error() || status.is_server_error() {
+        // Extractor diagnostics may contain raw input, including a pairing
+        // code. Never forward them, SQL details, or launcher diagnostics.
+        let code = response
+            .extensions()
+            .get::<&'static str>()
+            .copied()
+            .unwrap_or(match status {
+                StatusCode::UNAUTHORIZED => "unauthenticated",
+                StatusCode::FORBIDDEN => "not_permitted",
+                StatusCode::NOT_FOUND => "not_found",
+                StatusCode::SERVICE_UNAVAILABLE => "busy",
+                s if s.is_client_error() => "bad_args",
+                _ => "internal",
+            });
+        response = (status, Json(json!({"error":{"code":code}}))).into_response();
+    }
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
@@ -161,4 +302,19 @@ pub(super) async fn headers(req: Request, next: Next) -> Response {
         "same-origin".parse().unwrap(),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_session_is_not_a_credential() {
+        let mut credentials = Credentials::default();
+        let token = credentials.issue(Principal::Reader, None, Duration::ZERO);
+        assert!(matches!(
+            credentials.resolve(&token),
+            Err(StatusCode::UNAUTHORIZED)
+        ));
+    }
 }

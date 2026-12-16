@@ -1,4 +1,6 @@
-//! Read operations shared by the command line and the local HTTP service.
+//! Application operations for the command line and local HTTP service.
+
+pub mod operations;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

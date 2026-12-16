@@ -47,7 +47,9 @@ extension, agent launcher or internet connection is needed.
    Paste the **separate one-use code** within 60 seconds. On a machine
    without a desktop opener, use `"$candidate" dashboard --no-open` and
    open the printed URL manually on that machine. Only the URL goes to
-   stdout; keep stderr private. Never paste the code into a URL or logs.
+   stdout. The code is shown only when stderr is a terminal. Don't log
+   terminal output or paste the code into a URL. A paired page can use
+   the [local write API](json.md#local-api) as the configured home user.
    Run the same command in another terminal for a fresh code after reload,
    expiry (one hour) or opening an issue link in a new tab.
 4. Look for **Live**. Expand queue and worker health, combine repository
