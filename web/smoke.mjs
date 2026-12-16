@@ -165,10 +165,11 @@ limit = 1
   assert(!pairing.includes('One-use pairing code'));
   // Redirected output must not receive credentials. Bootstrap on the private
   // socket, using a short relative path even for deep macOS worktrees.
-  const { code: secret } = JSON.parse(execFileSync('/usr/bin/curl', [
+  const bootstrap = () => JSON.parse(execFileSync('/usr/bin/curl', [
     '-q', '-fsS', '--noproxy', '*', '--unix-socket', tailnet ? 'tailscale/api.sock' : 'server/api.sock',
     '-X', 'POST', 'http://localhost/api/v1/bootstrap',
   ], { ...options, cwd: tracker }));
+  const { code: secret } = bootstrap();
   // A real PTY exercises interactive reuse without a desktop opener.
   const args = process.platform === 'darwin' ? ['-q', '/dev/null', binary, 'dashboard', ...flags]
     : ['-qec', '"$BINARY" dashboard ' + flags.join(' '), '/dev/null'];
@@ -193,10 +194,12 @@ limit = 1
   const errors = [];
   const requests = [];
   let exchanges = 0;
+  let renewals = 0;
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
     requests.push(request.url());
     if (request.method() === 'POST' && request.url() === url + 'api/v1/session') exchanges++;
+    if (request.method() === 'POST' && request.url() === url + 'api/v1/session/activity') renewals++;
   });
   page.on('dialog', dialog => { errors.push(dialog.message()); void dialog.dismiss(); });
   const pair = async value => {
@@ -233,13 +236,20 @@ limit = 1
     assert(await live.isVisible(), 'valid session must go live instead of prompting on reload');
   }
   assert.equal(exchanges, 1, 'reload must not exchange another pairing code');
+  assert.equal(renewals, 0, 'pairing and same-tab reload must not report activity');
   assert.deepEqual(await page.locator('section h2').allTextContents(),
     ['Needs you 0', 'In flight 1', 'Waiting 0', 'Ready 2', 'Blocked 1']);
   await page.locator('.health').getByText('stopped', { exact: true }).waitFor();
   assert.deepEqual(readFileSync(tracker + '/trk.db'), db);
   assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
   assert.equal(cli('dashboard').etag, before.etag);
-  await page.keyboard.press('j');
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' })));
+  const [activity] = await Promise.all([
+    page.waitForResponse('**/api/v1/session/activity'),
+    page.keyboard.press('j'),
+  ]);
+  assert.equal(activity.status(), 204, 'trusted keyboard activity renews the paired session');
+  assert.equal(renewals, 1, 'synthetic input must not report activity');
   await page.keyboard.press('j');
   await page.keyboard.press('Enter');
   const aside = page.locator('aside');
@@ -297,6 +307,7 @@ limit = 1
   await page.goto(deep);
   await page.reload();
   await aside.getByText(unsafe, { exact: true }).waitFor();
+  const beforeBackground = renewals;
   cli('note', first, 'Updated by CLI');
   cli('wait', busy, '--reason', 'Review the tide window');
   await page.locator('section.attention .row').getByText('Review the tide window').waitFor();
@@ -307,6 +318,7 @@ limit = 1
   await context.setOffline(false);
   await aside.getByText('Written while disconnected', { exact: true }).waitFor();
   await page.getByText('Live', { exact: true }).waitFor();
+  assert.equal(renewals, beforeBackground, 'background invalidations and reconnect do not report activity');
   await page.screenshot({ path: target + '/console-wide.png' });
   await page.setViewportSize({ width: 340, height: 680 });
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
@@ -341,10 +353,25 @@ limit = 1
   assert.equal(await page.getByRole('alert').count(), 0, 'rejected bearer must not be retried');
   await unpaired.close();
   assert.equal(exchanges, 1);
+  // A live tab returns to pairing on stream termination plus rejected reconnect,
+  // without a click or reload. The stopped session cannot be renewed.
+  const { code: freshCode } = bootstrap();
+  const liveBearer = await pair(freshCode);
+  const ended = await page.evaluate(async bearer => {
+    const headers = { Authorization: `Bearer ${bearer}` };
+    const options = { credentials: 'omit', referrerPolicy: 'same-origin', headers };
+    const logout = await fetch('/api/v1/session', { ...options, method: 'DELETE' });
+    const late = await fetch('/api/v1/session/activity', { ...options, method: 'POST' });
+    return [logout.status, late.status];
+  }, liveBearer);
+  assert.deepEqual(ended, [204, 401]);
+  await page.getByText(/^Session ended\./).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('trk.dashboard.bearer')), null);
   assert.deepEqual(errors, []);
-  assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) && !r.includes(secret) && !r.includes(second))));
+  assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) &&
+    [secret, second, freshCode, bearer, liveBearer].every(credential => !r.includes(credential)))));
   const scope = `${tailnet ? 'isolated HTTPS' : 'local'} creation, lost-response replay, stale edit, checkout catalog, triage, human history, isolated launch, exact session, delivery, CLI attach guidance, replace wait and resume`;
-  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, reload, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, read-only preview and independent automation controls`);
+  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, activity-only renewal, reload, CLI sync, reconnect, live revocation, keyboard, scoped epic filters, deep link, escaping, narrow layout, read-only preview and independent automation controls`);
 } finally {
   await browser?.close();
   proxy?.close();

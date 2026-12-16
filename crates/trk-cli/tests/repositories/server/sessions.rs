@@ -230,6 +230,16 @@ fn readers_cannot_probe_launchers_or_submit_session_actions() {
         request(&mut curl(&e, &origin, "session"), reader, 200)["kind"],
         "reader"
     );
+    request(
+        curl(&e, &origin, "session/activity").args([
+            "-X",
+            "POST",
+            "-H",
+            &format!("Origin: {origin}"),
+        ]),
+        reader,
+        204,
+    );
     for path in ["sessions", "issues/00001/runs", "issues/00001/gates"] {
         request(&mut curl(&e, &origin, path), reader, 403);
     }

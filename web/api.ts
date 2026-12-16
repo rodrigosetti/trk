@@ -27,6 +27,14 @@ export async function identify(token: string): Promise<{ kind: 'reader' } | { ki
   return response.json();
 }
 
+export async function recordActivity(token: string) {
+  const response = await fetch('/api/v1/session/activity', {
+    ...localPost, headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw response.status;
+}
+
 export class Rejection extends Error {
   readonly status: number;
   constructor(status: number, code: string) {

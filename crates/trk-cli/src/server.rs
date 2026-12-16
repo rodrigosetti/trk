@@ -337,7 +337,10 @@ fn routes(auth: &Auth, reads: Router, hello: Hello, stop: Arc<Notify>) -> (Route
             ),
         Mode::Tailscale => bootstrap,
     };
-    (private, api)
+    (
+        private,
+        api.route("/api/v1/session/activity", post(auth::activity)),
+    )
 }
 
 fn assets() -> Router {

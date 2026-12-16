@@ -195,6 +195,16 @@ fn managed_scope_is_revalidated_across_wait_wake_and_revocation() {
         200,
     );
     let fresh = fresh["token"].as_str().unwrap();
+    request(
+        curl(&e, &origin, "session/activity").args([
+            "-X",
+            "POST",
+            "-H",
+            &format!("Origin: {origin}"),
+        ]),
+        fresh,
+        403,
+    );
     operation(&e, fresh, &id, &note, 409);
     operation(&e, fresh, &key(), &note, 200);
     let revoke = format!("agent-sessions/{fresh_id}");
@@ -275,11 +285,31 @@ fn writes_require_home_credential_exact_origin_and_strict_input() {
     let mut stream = Stream::subscribe(&e, &origin, &format!("Authorization: Bearer {owner}"), "");
     stream.event("resync");
     request(
+        curl(&e, &origin, "session/activity").args(["-X", "POST"]),
+        &owner,
+        403,
+    );
+    request(
+        curl(&e, &origin, "session/activity").args(["-H", &from, "--data", "unexpected"]),
+        &owner,
+        400,
+    );
+    request(
+        curl(&e, &origin, "session/activity").args(["-X", "POST", "-H", &from]),
+        &owner,
+        204,
+    );
+    request(
         curl(&e, &origin, "session").args(["-X", "DELETE", "-H", &from]),
         &owner,
         204,
     );
     assert_eq!(stream.0.read_line(&mut String::new()).unwrap(), 0);
+    request(
+        curl(&e, &origin, "session/activity").args(["-X", "POST", "-H", &from]),
+        &owner,
+        401,
+    );
     operation(&e, &owner, &id, &note, 401);
 }
 

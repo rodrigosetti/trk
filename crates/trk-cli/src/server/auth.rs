@@ -17,7 +17,10 @@ use uuid::Uuid;
 use super::Mode;
 use super::reads::Service;
 
-pub(super) const CONSOLE_VERSION: u8 = 8;
+pub(super) const CONSOLE_VERSION: u8 = 9;
+
+const PAIRED_IDLE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+const MANAGED_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
 struct Credentials {
@@ -28,18 +31,43 @@ struct Credentials {
 pub(super) struct Session {
     pub principal: Principal,
     delegation: Option<Uuid>,
-    deadline: Instant,
-    revoked: watch::Sender<bool>,
+    // One lock for the deadline and revocation: neither can race renewal.
+    deadline: watch::Sender<Option<Instant>>,
 }
 
 impl Session {
     pub fn active(&self) -> bool {
-        Instant::now() < self.deadline && !*self.revoked.borrow()
+        self.deadline
+            .borrow()
+            .is_some_and(|end| Instant::now() < end)
+    }
+
+    pub fn record_activity(&self) -> Result<(), StatusCode> {
+        if self.delegation.is_some() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let renewed = self.deadline.send_if_modified(|deadline| {
+            let now = Instant::now();
+            if deadline.is_some_and(|end| now < end) {
+                *deadline = Some(now + PAIRED_IDLE_TIMEOUT);
+                true
+            } else {
+                false
+            }
+        });
+        renewed.then_some(()).ok_or(StatusCode::UNAUTHORIZED)
     }
 
     pub async fn ended(&self) {
-        let mut revoked = self.revoked.subscribe();
-        let _ = tokio::time::timeout_at(self.deadline, revoked.wait_for(|value| *value)).await;
+        let mut deadline = self.deadline.subscribe();
+        loop {
+            let end = *deadline.borrow_and_update();
+            let Some(end) = end.filter(|end| Instant::now() < *end) else {
+                return;
+            };
+            // Re-read the deadline even if the timer races a renewal.
+            let _ = tokio::time::timeout_at(end, deadline.changed()).await;
+        }
     }
 }
 
@@ -56,19 +84,23 @@ impl Credentials {
         {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        Ok(self.issue(principal, None, SESSION_TTL))
+        Ok(self.issue(principal, None))
     }
 
-    fn issue(&mut self, principal: Principal, delegation: Option<Uuid>, ttl: Duration) -> String {
+    fn issue(&mut self, principal: Principal, delegation: Option<Uuid>) -> String {
         self.sessions.retain(|_, session| session.active());
         let token = Uuid::new_v4().simple().to_string();
+        let ttl = if delegation.is_some() {
+            MANAGED_SESSION_TTL
+        } else {
+            PAIRED_IDLE_TIMEOUT
+        };
         self.sessions.insert(
             token.clone(),
             Arc::new(Session {
                 principal,
                 delegation,
-                deadline: Instant::now() + ttl,
-                revoked: watch::Sender::new(false),
+                deadline: watch::Sender::new(Some(Instant::now() + ttl)),
             }),
         );
         token
@@ -85,7 +117,7 @@ impl Credentials {
     fn revoke(&mut self, matches: impl Fn(&Arc<Session>) -> bool) {
         self.sessions.retain(|_, session| {
             if matches(session) {
-                session.revoked.send_replace(true);
+                session.deadline.send_replace(None);
                 false
             } else {
                 true
@@ -93,8 +125,6 @@ impl Credentials {
         });
     }
 }
-
-const SESSION_TTL: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
 pub(super) struct Auth {
@@ -161,7 +191,7 @@ impl Auth {
         self.credentials
             .lock()
             .unwrap()
-            .issue(Principal::Managed(principal), Some(id), SESSION_TTL)
+            .issue(Principal::Managed(principal), Some(id))
     }
 }
 
@@ -206,6 +236,17 @@ pub(super) async fn exchange(
 
 pub(super) async fn identity(Extension(session): Extension<Arc<Session>>) -> Json<Value> {
     Json(json!(session.principal))
+}
+
+pub(super) async fn activity(
+    Extension(session): Extension<Arc<Session>>,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, StatusCode> {
+    if !body.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    session.record_activity()?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn logout(
@@ -400,46 +441,116 @@ pub(super) async fn headers(req: Request, next: Next) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt;
+
     use super::*;
 
-    #[test]
-    fn expired_pairing_cannot_start_a_session() {
+    #[tokio::test(start_paused = true)]
+    async fn pairing_code_is_single_use_and_expires_at_sixty_seconds() {
         let mut credentials = Credentials::default();
-        credentials.codes.insert("expired".into(), Instant::now());
+        let end = Instant::now() + Duration::from_secs(60);
+        credentials.codes.insert("first".into(), end);
+        credentials.codes.insert("second".into(), end);
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(credentials.exchange("first", Principal::Reader).is_ok());
         assert_eq!(
-            credentials.exchange("expired", Principal::Reader),
+            credentials.exchange("first", Principal::Reader),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            credentials.exchange("second", Principal::Reader),
             Err(StatusCode::UNAUTHORIZED)
         );
     }
 
-    #[test]
-    fn expired_session_is_not_a_credential() {
+    #[tokio::test(start_paused = true)]
+    async fn connected_paired_sessions_expire_only_after_a_full_day_idle() {
         let mut credentials = Credentials::default();
-        let token = credentials.issue(Principal::Reader, None, Duration::ZERO);
-        assert!(matches!(
-            credentials.resolve(&token),
-            Err(StatusCode::UNAUTHORIZED)
-        ));
-    }
-
-    #[tokio::test]
-    async fn paired_human_expiry_interrupts_streams_without_another_request() {
-        let mut credentials = Credentials::default();
-        let token = credentials.issue(
+        let human = credentials.issue(
             Principal::Human {
                 actor: "human:fixture@example.org".into(),
             },
             None,
-            Duration::from_millis(20),
         );
-        let session = credentials.sessions[&token].clone();
-        tokio::time::timeout(Duration::from_secs(1), session.ended())
-            .await
-            .unwrap();
-        assert!(!session.active());
-        assert!(matches!(
-            credentials.resolve(&token),
+        let reader = credentials.issue(Principal::Reader, None);
+        let human_session = credentials.resolve(&human).unwrap();
+        let reader_session = credentials.resolve(&reader).unwrap();
+        let (human_stream, reader_stream) = (human_session.ended(), reader_session.ended());
+        tokio::pin!(human_stream, reader_stream);
+        assert!(human_stream.as_mut().now_or_never().is_none());
+        assert!(reader_stream.as_mut().now_or_never().is_none());
+
+        let hour = Duration::from_secs(3600);
+        let second = Duration::from_secs(1);
+        let day = Duration::from_secs(86400);
+        tokio::time::advance(2 * hour).await;
+        assert!(credentials.resolve(&reader).is_ok());
+        assert!(credentials.resolve(&human).is_ok());
+        tokio::time::advance(day - 2 * hour - second).await;
+        assert!(credentials.resolve(&reader).is_ok());
+        let renewed_until = Instant::now() + day;
+        assert!(human_session.record_activity().is_ok());
+
+        // An open connection and authenticated reads did not renew the reader.
+        tokio::time::advance(second).await;
+        assert!(credentials.resolve(&reader).is_err());
+        assert_eq!(
+            reader_session.record_activity(),
             Err(StatusCode::UNAUTHORIZED)
-        ));
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(reader_stream.now_or_never().is_some());
+        assert!(credentials.resolve(&human).is_ok());
+        assert!(human_stream.as_mut().now_or_never().is_none());
+
+        tokio::time::advance(renewed_until - Instant::now() - second).await;
+        assert!(credentials.resolve(&human).is_ok());
+        assert!(human_stream.as_mut().now_or_never().is_none());
+        tokio::time::advance(second).await;
+        assert_eq!(
+            human_session.record_activity(),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(human_stream.now_or_never().is_some());
+        assert!(credentials.resolve(&human).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn logout_ends_a_renewed_session_and_managed_bearers_cannot_renew() {
+        let mut credentials = Credentials::default();
+        let paired = credentials.issue(Principal::Reader, None);
+        let managed = credentials.issue(
+            Principal::Managed(trk_core::operation::Managed {
+                actor: "agent:omp:fixture".into(),
+                run_id: "run".into(),
+                generation: 1,
+                claim: 1,
+                role: "implementer".into(),
+                issue: "issue".into(),
+                repository: None,
+            }),
+            Some(Uuid::new_v4()),
+        );
+        let session = credentials.resolve(&paired).unwrap();
+        let delegate = credentials.resolve(&managed).unwrap();
+        let (watcher, managed_watcher) = (session.ended(), delegate.ended());
+        tokio::pin!(watcher, managed_watcher);
+        assert!(watcher.as_mut().now_or_never().is_none());
+        assert!(managed_watcher.as_mut().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(3599)).await;
+        assert!(session.record_activity().is_ok());
+        assert_eq!(delegate.record_activity(), Err(StatusCode::FORBIDDEN));
+        assert!(credentials.resolve(&managed).is_ok());
+        credentials.revoke(|s| Arc::ptr_eq(s, &session));
+        assert!(watcher.now_or_never().is_some());
+        assert_eq!(session.record_activity(), Err(StatusCode::UNAUTHORIZED));
+        assert!(credentials.resolve(&paired).is_err());
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(credentials.resolve(&managed).is_err());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(managed_watcher.now_or_never().is_some());
     }
 }
