@@ -44,7 +44,6 @@ case "$1" in
 new-session) echo start >> starts; echo '$47' ;;
 has-session) [ "$3" = '$47' ] ;;
 send-keys) [ "$3" = '$47' ]; printf '%s\n' "$5" >> messages ;;
-switch-client) echo "$3" > focused ;;
 *) exit 1 ;;
 esac
 "#,
@@ -74,8 +73,6 @@ do:space.new)
     echo start >> starts
     printf '{"spaces":[{"id":"test","name":"%s","folder":"%s","tabs":[{"id":"t","terminals":[{"pane":"p","terminal":"herdr/41"}]}]}]}' "$4" "$6" > ui
     echo '{"space":"test","tab":"t","terminal":"herdr/41"}' ;;
-do:space.select|do:tab.select) ;;
-do:pane.focus) echo "$4" > focused ;;
 *) exit 1 ;;
 esac
 "#,
@@ -191,19 +188,28 @@ fn explicit_legacy_profiles_never_fall_through_or_attach_and_receipts_survive_re
         if profile != "tmux" {
             assert!(messages.contains(terminal));
         }
-        let focus = json!({"focus":{"issue":ISSUE,"run_id":run,"generation":1}});
-        action(
-            &e,
-            &token,
-            &key(),
-            &focus,
-            if profile == "hc" { 409 } else { 200 },
-        );
-        if profile != "hc" {
-            assert_eq!(
-                fs::read_to_string(e.root.join("focused")).unwrap().trim(),
-                terminal
-            );
+        // Steering must not depend on a browser terminal or a focus route.
+        let claim = &local(&e, "issues/00001")["claim"];
+        let wait = e
+            .cli(&e.root)
+            .env("TRK_ACTOR", claim["actor"].as_str().unwrap())
+            .env("TRK_RUN_ID", run.as_str().unwrap())
+            .args(["wait", ISSUE, "--reason", "Choose a route"])
+            .output()
+            .unwrap();
+        assert!(wait.status.success(), "{wait:?}");
+        let wait_id = runs(&e, &token)["current"]["wait_id"].clone();
+        let resume = json!({"resume":{"issue":ISSUE,"run_id":run,"generation":1,
+            "message":"Continue here","wait_id":wait_id}});
+        if profile == "hc" {
+            // The stock hc profile has send but no liveness probe.
+            action(&e, &token, &key(), &resume, 409);
+            assert_eq!(runs(&e, &token)["current"]["wait_id"], wait_id);
+        } else {
+            action(&e, &token, &key(), &resume, 200);
+            assert_eq!(runs(&e, &token)["current"]["generation"], 2);
+            let messages = fs::read_to_string(e.root.join("messages")).unwrap();
+            assert_eq!(messages.matches("source=human-resume").count(), 1);
         }
     }
 }
@@ -302,13 +308,6 @@ fn wait_is_generation_bound_and_only_a_human_may_resume_the_exact_accepted_wait(
     }
     assert_eq!(runs(&e, &owner)["current"]["generation"], 2);
     action(&e, &owner, &key(), &send, 403);
-    action(
-        &e,
-        &owner,
-        &key(),
-        &json!({"focus":{"issue":ISSUE,"run_id":run,"generation":1}}),
-        403,
-    );
     action(&e, agent, &key(), &wait, 403);
     let messages = fs::read_to_string(e.root.join("messages")).unwrap();
     assert_eq!(messages.matches("source=human-resume").count(), 1);
@@ -431,7 +430,7 @@ fn explicit_rex_session_and_supervisor_survive_server_exit_and_caller_move() {
         &token,
         &key(),
         &json!({"focus":{"issue":ISSUE,"run_id":run,"generation":1}}),
-        200,
+        422,
     );
     action(
         &e,
@@ -441,7 +440,9 @@ fn explicit_rex_session_and_supervisor_survive_server_exit_and_caller_move() {
         200,
     );
     let now = state(&e);
-    assert_eq!(now["selected_session"], TARGET);
+    assert!(now.get("selected_session").is_none());
+    assert!(now.get("focused_block").is_none());
+    assert_eq!(now["terminal_inputs"][0]["session_id"], TARGET);
     assert_eq!(now["terminal_inputs"][0]["block_id"], started["terminal"]);
     assert_eq!(now["terminal_inputs"][1]["key"], "enter");
     assert_eq!(now["windows"].as_array().unwrap().len(), 1);

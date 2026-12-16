@@ -444,7 +444,7 @@ fn isolated_rex_terminal_round_trip() {
         ])
     };
     let (mut store, mut target) = record(&e, &pin, block, true);
-    let (_server, origin) = serve(&e);
+    let (server, origin) = serve(&e);
     let token = human(&e, &origin);
     assert_eq!(
         available(&e, &origin, &token, &target, 200),
@@ -527,6 +527,14 @@ fn isolated_rex_terminal_round_trip() {
     drop(b);
     fs::write(e.root.join("away"), "").unwrap();
     wait_file(&e, "written");
+    // Restart the paired dashboard, not Rex. The credential dies with the
+    // server; a new pairing must reach the same process without replay.
+    let mut interrupted = attach(&origin, &token, &target);
+    drop(server);
+    assert!(interrupted.read().is_err());
+    let (_restarted, origin) = serve(&e);
+    closed(&mut handshake(&origin, &token, target.clone()), 4401);
+    let token = human(&e, &origin);
     let mut fresh = attach(&origin, &token, &target);
     send(
         &mut fresh,

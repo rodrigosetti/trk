@@ -232,42 +232,29 @@ fn dispatch(env: &Env, store: &Store, op: &Action) -> Result<Value> {
             run::resume(env, issue, message, *allow_pass_wake, false, Some(wait_id))?;
             Ok(json!({"run_id":run_id,"delivered":true,"outcome":"resumed"}))
         }
-        Action::Send { run_id, .. } | Action::Focus { run_id, .. } => {
+        Action::Send {
+            issue,
+            run_id,
+            message,
+            ..
+        } => {
             let unavailable = || Error::new(Code::InvalidState, "no local terminal route");
-            let (claim, route, rex) = store.read(None, |c| {
+            let (claim, route) = store.read(None, |c| {
                 let claim = op.target(c)?;
                 let record = c.run_record(run_id)?;
                 let route = launcher::for_run(env, c, &record)?.ok_or_else(unavailable)?;
-                Ok((claim, route, record.rex))
+                Ok((claim, route))
             })?;
-            if claim.host.is_none() || claim.host.as_deref() != trk_core::system::hostname() {
+            if claim.host.is_none()
+                || claim.host.as_deref() != trk_core::system::hostname()
+                || claim.terminal.as_deref().is_none_or(str::is_empty)
+            {
                 return Err(unavailable());
             }
-            let terminal = claim
-                .terminal
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(unavailable)?;
-            if let Action::Send { issue, message, .. } = op {
-                if let Out::Silent(_) = run::send_to(env, issue.clone(), claim, route, message)? {
-                    return Err(unavailable());
-                }
-                Ok(json!({"run_id":run_id,"delivered":true}))
-            } else {
-                // Never fall back to interactive attach on the HTTP server.
-                let focused = if let Some(rex) = rex {
-                    crate::rex::focus(&rex)?;
-                    true
-                } else if route.is_herdr() && route.profile.focus.is_none() {
-                    crate::herdr::focus_in_window(terminal, None).map_err(|_| unavailable())?
-                } else {
-                    route.focus(terminal)?
-                };
-                if !focused {
-                    return Err(unavailable());
-                }
-                Ok(json!({"run_id":run_id}))
+            if let Out::Silent(_) = run::send_to(env, issue.clone(), claim, route, message)? {
+                return Err(unavailable());
             }
+            Ok(json!({"run_id":run_id,"delivered":true}))
         }
     }
 }

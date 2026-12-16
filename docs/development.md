@@ -31,8 +31,8 @@ npm run build
 npm run check
 ```
 
-Commit `console.js` with its sources. CI runs `check` without regenerating
-the file first. For the release trial, extract the native archive, then run
+Commit `console.js` and `terminal-worker.js` with their sources. CI runs `check`
+without regenerating them first. For the release trial, extract the native archive, then run
 `npm run smoke -- /absolute/path/to/extracted/trk` from `web` with Chrome
 installed (or set `CHROME` to a Chromium executable). The trial uses a
 private tracker and browser, with Git but no Node or desktop opener on the
@@ -53,6 +53,48 @@ without starting a worker or queue. Inspect
 desktop notification boundary so it can check denied and granted permission
 and notification clicks without showing real desktop alerts.
 No Node toolchain is needed to build the Rust package or run it.
+
+#### Terminal release check
+
+Run the opt-in trial on a disposable host with Rex 1.0.1 (API 31),
+`/usr/bin/python3`, Node and the web dependencies above. The embedded
+decoder is libghostty-vt 1.1.0 small; a matching snapshot format name alone
+does not establish compatibility. From the checkout root:
+
+```sh
+mkdir -p target
+export TMPDIR="$PWD/target" PLAYWRIGHT_BROWSERS_PATH="$PWD/target/pw"
+web/node_modules/.bin/playwright-core install chromium --only-shell
+cargo test -p trk-cli --test repositories server::writes::sessions::terminal -- --include-ignored --nocapture
+```
+
+Use a short checkout path for Unix sockets. Inspect
+`target/terminal-{attached,input,alternate,mobile}.png`. The byte ledger,
+two browser contexts, emulated keyboard viewport, in-memory clipboard and
+transport break exercise the embedded dashboard, **not** a native app,
+physical device or authenticated agent.
+
+Before release, repeat with the extracted candidate in a disposable OS
+account or VM, separate Rex.app/server and fresh tracker. Never attach to
+production sessions. Record the candidate SHA, OS, client/server and agent
+versions, browser/device and sanitized screenshots. Mark unavailable checks
+as unverified, not passed.
+
+1. With approved test accounts, launch OMP, Claude Code and Codex separately
+   in a scratch checkout. Record each run, block, PID and selected tab.
+   Open **Terminal** while output is arriving. Leave an unsent marker,
+   switch to the same pane in Rex.app and back. Alternate sizes and edits.
+   Check redraw, selection, history and continued output without tab changes,
+   resize loops, duplicate keys or explicit handoff.
+2. Check native shortcuts, multiline Unicode paste exactly once, and IME
+   composition only on commit. Drop the connection mid-output. Reconnect,
+   then restart just the test dashboard and pair again. Check the PID,
+   retained markers and no input replay. Typing must not end a wait;
+   a new authority generation must invalidate the old stream.
+3. Repeat on a phone over [restricted private HTTPS](install-upgrade.md#private-https-with-tailscale),
+   including rotation, software keyboard and touch scroll. Check expiry,
+   denied access and use of the exact paired origin. Don't bypass consent,
+   certificate checks or device policy.
 
 ### Dependency checks
 

@@ -7,7 +7,7 @@
     action: SessionAction; token: string; actor: string; saved: (notice: SessionNotice) => void;
     cancel: () => void; expire: () => void; pairForm: Snippet;
   } = $props();
-  const titles = { launch: 'Launch session', wait: 'Set wait', send: 'Send message', focus: 'Focus terminal', resume: 'Resume session' };
+  const titles = { launch: 'Launch session', wait: 'Set wait', send: 'Send message', resume: 'Resume session' };
   // The modal holds the original target and revision, independent of live refreshes.
   const issue = $derived(action.issue);
   const kind = $derived(action.kind);
@@ -31,7 +31,7 @@
   const needsLoad = $derived((kind === 'launch' && !plan) || (kind === 'wait' && !catalog));
   const unavailable = $derived(kind === 'launch'
     ? reviewed ? !trusted : !choice || (choice.rex && !session.trim())
-    : kind !== 'focus' && !message.trim());
+    : !message.trim());
 
   onMount(() => {
     const modal = dialog;
@@ -131,7 +131,6 @@
     }
     const { run_id, generation, wait_id } = action.current;
     const target = { issue: id, run_id, generation };
-    if (action.kind === 'focus') return { focus: target };
     if (action.kind === 'send') return { send: { ...target, message } };
     return { resume: { ...target, wait_id, message, allow_pass_wake: allowPassWake } };
   }
@@ -265,18 +264,14 @@
           <div class="context">Run <code>{action.current.run_id}</code> · Generation {action.current.generation}
             {#if action.current.wait_id}<div class="hint">Wait <code>{action.current.wait_id}</code></div>{/if}
           </div>
-          {#if kind === 'focus'}
-            <p>Bring this run’s recorded terminal to the front on the launcher host?</p>
+          {#if kind === 'resume'}
+            <div>Authorize the original live session to continue with a fresh claim, ending this wait. No replacement will be started.</div>
+            <label class="check"><input type="checkbox" bind:checked={allowPassWake} />Allow one additional successful pass-wake</label>
           {:else}
-            {#if kind === 'resume'}
-              <div>Authorize the original live session to continue with a fresh claim, ending this wait. No replacement will be started.</div>
-              <label class="check"><input type="checkbox" bind:checked={allowPassWake} />Allow one additional successful pass-wake</label>
-            {:else}
-              <div>This sends marked text only. It cannot authorize chat resume or restore a claim.</div>
-            {/if}
-            <label>{kind === 'resume' ? 'Decision or instructions' : 'Message'}<textarea rows="5" required bind:value={message}></textarea></label>
-            <div class="hint">Launcher delivery does not confirm harness acknowledgement or completion.</div>
+            <div>This sends marked text only. It cannot authorize chat resume or restore a claim.</div>
           {/if}
+          <label>{kind === 'resume' ? 'Decision or instructions' : 'Message'}<textarea rows="5" required bind:value={message}></textarea></label>
+          <div class="hint">Launcher delivery does not confirm harness acknowledgement or completion.</div>
         {/if}
       </fieldset>
     </div>

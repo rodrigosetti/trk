@@ -14,9 +14,10 @@ and the terminal dashboard are no longer shipped.
    switching versions. Follow the [normal upgrade precautions](install-upgrade.md).
 2. Run `trk dashboard` in a terminal and [pair the browser](install-upgrade.md#try-the-web-dashboard).
    Compare the issues with `trk dashboard --json`. Use `Ctrl`/`⌘`+`K` to find
-   an exact `#ID`, `W` for Automation and `?` for shortcuts. Open a session by
-   run ID, then choose **Focus terminal** or use `trk attach ID --run RUN_ID`
-   from your shell. Do not launch another copy to reconnect.
+   an exact `#ID`, `W` for Automation and `?` for shortcuts. Select the run
+   ID to send a message or review a wait. For the Herdr pane, use
+   `trk attach ID --run RUN_ID` on the launcher host. Do not launch another
+   copy to reconnect.
 3. Switch from the fixed virtual tab to the stock layout with
    `herdr-app do layout.switch --name main`. **Do not close the virtual tab
    with a native close command**: it may close the underlying terminal.

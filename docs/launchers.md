@@ -226,11 +226,20 @@ Use **Desktop notifications** for new attention items in a paired browser
 tab. `W` opens Automation for queue diagnostics. Viewing an issue does not
 dismiss attention; resolving the underlying state does.
 
-For a current registered local Rex run, **Terminal** in the paired dashboard
-opens the existing shell in the browser, including its scrollback. Choose
-**Fullscreen** for more room. Switching issues or closing the panel disconnects
-without interrupting the process. After a connection loss, **Reconnect** reads
-a fresh snapshot; check the screen before repeating any uncertain input.
+### Browser terminal
+
+**Terminal** in the paired dashboard connects to the recorded local Rex
+shell block, without Rex.app Remote Control. It is not a new launcher.
+The tested stream pair is Rex **1.0.1** (API 31, `rex.data.terminal.v1`)
+and bundled **libghostty-vt 1.1.0** (small WebAssembly build). No extra
+install or bridge is needed. GHOSTSNP v1 snapshots are not guaranteed
+compatible across releases. [Retest the pair](development.md#terminal-release-check)
+before changing either version.
+
+If unavailable, check `trk runs ID --json` on the launcher host. Verify the
+original server and profile before trying **Refresh session**. Do not change
+launchers or start a second run to reconnect. Other launchers retain their
+own attach and message routes; resume still requires a verified live terminal.
 
 `trk attach ID` selects the pinned block's current session and
 tab in Rex.app, including while its issue is waiting. This needs a connected app

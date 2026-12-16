@@ -557,8 +557,8 @@ the recorded run and launcher, never submit a second launch or message.
 
 Other `session-actions` take one of these keys:
 
-- `send` or `focus`: `issue`, `run_id` and `generation` from the current
-  attempt. Send also requires `message`. Focus never uses interactive attach.
+- `send`: `issue`, `run_id` and `generation` from the current attempt,
+  plus a nonblank `message`.
   `delivered: true` confirms launcher delivery, not acknowledgement or completion.
 - `resume`: same target, `wait_id` and a nonblank `message`. Human authorization
   only, not a chat reply. Restores only the original live session. Set
@@ -572,9 +572,10 @@ Other `session-actions` take one of these keys:
 ### Terminal stream (`trk.terminal.v1`)
 
 Paired human browsers only, on the local HTTP or authorized private HTTPS
-dashboard. Requires a registered local Rex shell (qualified with Rex 1.0.1,
-API 31, `rex.data.terminal.v1`); no Rex.app focus or Remote Control. This is
-interactive access to the existing process, **including its retained history**.
+dashboard. Requires a registered local Rex shell (tested with Rex 1.0.1,
+API 31, `rex.data.terminal.v1`, bundled libghostty-vt 1.1.0). No Rex.app
+selection or Remote Control. This grants **shell-equivalent access** to the
+existing process, including retained history.
 Treat all output as untrusted terminal bytes, never HTML or browser actions.
 
 1. POST `/api/v1/terminal/availability` with the usual bearer and just
@@ -594,7 +595,8 @@ Treat all output as untrusted terminal bytes, never HTML or browser actions.
    - `{"theme":{…}}` replaces defaults: nullable `foreground`, `background`,
      `cursor` (RRGGBB, optional `#`), `palette` (array of `index=color`) and
      `scheme` (`light` or `dark`).
-   - `{"exit":0}` reports child exit, followed by close.
+   - `{"exit":0}` reports child exit, followed by close. Keep the final
+     screen read-only; do not treat this as a request to reconnect.
 
 Send text JSON only, ≤32 KiB encoded per frame and message. No extra fields.
 

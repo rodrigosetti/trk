@@ -105,15 +105,10 @@ pub fn focus(terminal: &str) -> Result<bool, String> {
     let Ok(own) = std::env::var("HC_TERMINAL_ID") else {
         return Ok(false);
     };
-    focus_in_window(terminal, Some(&own))
-}
-
-/// An explicit paired focus request does not need a caller terminal.
-pub(crate) fn focus_in_window(terminal: &str, caller: Option<&str>) -> Result<bool, String> {
     let Ok(ui) = json_command("herdr-app", &["ls"]) else {
         return Ok(false);
     };
-    if caller.is_some_and(|own| terminal_space(&ui, own).is_none()) {
+    if terminal_space(&ui, &own).is_none() {
         return Ok(false);
     }
     let Some(space) = terminal_space(&ui, terminal) else {

@@ -79,14 +79,25 @@ retraces links without changing the dependency graph.
 | Organize the board | Sort active work within each state and reverse the order. **Group by epic** nests issues under their epic, with unassigned work last. Activate a heading to fold it. Counts include folded rows. `V` opens saved views. |
 | Check readiness | `G` in details opens the dependency graph, including blockers outside the filter. `Esc` returns to the issue, then the list. |
 | File and start | `C` starts a new independent issue even in a filtered list. Select and review a trusted checkout explicitly. On ready work use **Preview launch**, check the destination, then confirm. |
-| Steer | Select the exact attempt under **Sessions**. **Terminal** opens a supported local Rex block; **Focus terminal** requests launcher focus on other runs. Neither typing nor **Send message** restores a claim. **Resume session** requires instructions and authorizes only the original live session. For a confirmed missing session see [human recovery](waiting-and-queue.md#human-authorized-resume). |
+| Steer | Select the exact attempt under **Sessions**. **Terminal** opens the current registered local Rex block. For other launchers use `trk attach ID --run RUN_ID` on the launcher host if supported, or inspect the original terminal directly. **Send message** uses the recorded launcher. Only **Resume session** authorizes the original live waiting session to continue. For a confirmed missing session see [human recovery](waiting-and-queue.md#human-authorized-resume). |
 | Watch automation | `W` opens **Queue** and **Workers**. Review the serial schedule, evidence, supervisor log, selection previews and occupied slots. Pausing a worker does not stop its sessions or the queue. Starting the queue can land changes. |
 
 Use `?` for shortcuts. Tab and Shift+Tab reach controls and links. The browser
 does not inherit a terminal selection or automatically enable automation.
-Inside **Terminal**, keys including Tab, Esc and Ctrl+C go to the process.
-Scroll with the wheel, touch, or Shift+Page Up/Down. Ctrl+Shift+Space moves
-focus to **Close**. Paste up to 16 KiB at once.
+
+Treat **Terminal** as **shell-equivalent access** to the process and its history.
+Opening it attaches immediately. Use **Fullscreen** for more room. Click or
+type in the browser to size the pane to that view; switch back to the same
+pane in Rex.app to work there. No tab selection or handoff command is needed.
+Use one interface at a time: sizing does not lock out the other keyboard.
+Neither typing nor sending a message restores a claim or ends a wait.
+
+Tab, Esc and Ctrl+C go to the process. Scroll retained history with the wheel,
+touch or Shift+Page Up/Down. **Latest** returns to the prompt. Ctrl+Shift+Space
+moves focus to **Close**. Paste up to 16 KiB at once. Closing the panel or
+switching issues leaves the process running. After a drop, choose **Reconnect**
+for a fresh snapshot; check what arrived before repeating any input. An exited
+process leaves its final screen read-only. See [compatibility](launchers.md#browser-terminal).
 
 ### Selecting ready work
 

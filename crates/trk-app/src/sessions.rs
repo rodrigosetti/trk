@@ -25,11 +25,6 @@ pub enum Action {
         generation: i64,
         message: String,
     },
-    Focus {
-        issue: String,
-        run_id: String,
-        generation: i64,
-    },
     Resume {
         issue: String,
         run_id: String,
@@ -96,11 +91,6 @@ impl Action {
                 run_id,
                 generation,
                 ..
-            }
-            | Self::Focus {
-                issue,
-                run_id,
-                generation,
             }
             | Self::Resume {
                 issue,

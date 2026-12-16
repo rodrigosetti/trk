@@ -13,6 +13,7 @@
   let worker: Worker | undefined, socket: WebSocket | undefined;
   let status = $state('Connecting…'), error = $state(''), warning = $state('');
   let fullscreen = $state(false), live = $state(false), history = $state(false);
+  let exit = $state<number>();
   let rows = 0, initial = true, active = true, mine = false, requested = '';
   const endings: Record<number, string> = {
     1000: 'Terminal disconnected.', 4400: 'Terminal input rejected.', 4403: 'Terminal access denied.',
@@ -29,6 +30,7 @@
     socket?.close();
     socket = undefined;
     live = mine = active = history = false;
+    exit = undefined;
     requested = warning = '';
     error = reason;
     input.value = '';
@@ -109,7 +111,15 @@
         if (socket !== ws) return;
         if (data instanceof ArrayBuffer) return decoder.postMessage(data, [data]);
         const notice = JSON.parse(data);
-        if ('exit' in notice) return finish(`Process exited (${notice.exit}).`);
+        if ('exit' in notice) {
+          // The last VT bytes may still be waiting for the worker's next
+          // paint. Keep its screen and local history, never a writable socket.
+          socket = undefined;
+          ws.close();
+          exit = notice.exit;
+          warning = '';
+          return;
+        }
         if (notice.size) {
           mine = notice.mine;
           if (!mine && !initial) {
@@ -193,7 +203,7 @@
 <div class="terminal" class:fullscreen bind:this={panel} role="region" aria-label="Rex terminal">
   <div class="terminal-tools">
     <strong>#{target.issue}</strong>
-    <span role="status">{error ? 'Offline' : history ? 'History' : status}</span>
+    <span role="status">{error ? 'Offline' : exit !== undefined ? `Process exited (${exit}).` : history ? 'History' : status}</span>
     {#if history}<button onmousedown={e => e.preventDefault()} onclick={() => { scroll('bottom'); activate(); }}>Latest</button>{/if}
     <button onmousedown={e => e.preventDefault()} onclick={expand}>{fullscreen ? 'Restore' : 'Fullscreen'}</button>
     <button bind:this={closeButton} onclick={close} aria-label="Close terminal">Close</button>
@@ -206,9 +216,9 @@
     <div class="terminal-sample" bind:this={sample}>0</div>
     <div class="terminal-grid" bind:this={grid}></div>
     <textarea aria-label="Terminal input" title="Ctrl+Shift+Space moves focus to Close terminal."
-      bind:this={input} autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" rows="1"></textarea>
+      bind:this={input} disabled={exit !== undefined} autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" rows="1"></textarea>
   </div>
-  {#if !error}
+  {#if !error && exit === undefined}
     <div class="terminal-keys">
       {#each keys as [label, code]}
         <button onmousedown={e => e.preventDefault()} onclick={event => {

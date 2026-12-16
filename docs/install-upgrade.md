@@ -57,8 +57,8 @@ For actual replacement follow the [human cutover runbook](#human-cutover-runbook
 
 ### Try the web dashboard
 
-Use a build with `dashboard --no-open` and console generation 7
-(local API v1, OpenAPI document version 1.8), using the current per-user SQLite **30** home and JSON schema
+Use a build with `dashboard --no-open` and console generation 8
+(local API v1, OpenAPI document version 1.9), using the current per-user SQLite **30** home and JSON schema
 12. Check `--version` against the candidate revision and `dashboard --help`
 for `--no-open`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,
@@ -138,6 +138,11 @@ configured [launcher and harness](launchers.md).
    later run replaces it. Sending text never restores a claim. Use **Resume
    session** only to authorize the original live waiting agent to continue.
    [Session controls](json.md#session-controls) require a paired human operator.
+   **Terminal** gives **shell-equivalent access** to the existing Rex pane
+   and scrollback. Pair only a device you trust with that access. Check
+   [supported versions](launchers.md#browser-terminal) and complete the
+   [terminal release check](development.md#terminal-release-check) in isolation
+   before cutover.
 10. **Rollback:** close the tab and run `"$candidate" server stop` before
    switching binaries. Return to the previous compatible CLI. No data conversion,
    queue revival, worker activation or settings change is needed. This
@@ -154,8 +159,9 @@ does not authorize a live binary replacement.
 
 **Warning: pairing can authorize code execution on the tracker host.**
 `trk dashboard --tailscale` gives a paired phone or laptop the **same
-dashboard access as local**, not a read-only share. With `[user] email`
-in the home's `config.toml`, every device pairs as that human. Without
+dashboard access as local**, including shell-equivalent **Terminal** access,
+not a read-only share. With `[user] email` in the home's `config.toml`,
+every device pairs as that human. Without
 it, pairing is read-only. Check `trk dashboard --help` for the warning;
 older builds offered only a reader. The ordinary dashboard and `server run`
 stay local and don't need Tailscale.

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "trk local API",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "description": "Use a bearer at its exact paired loopback or Tailscale HTTPS origin (Origin required for writes). Pairing can authorize code execution on the host. Private sockets use Host: localhost and no Origin. Only the local server socket also supports API calls, including reads with filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
   },
   "security": [{"session": []}],
@@ -157,7 +157,7 @@
           "200": {"description": "Launch, wait or steering receipt. Delivered means launcher delivery, never harness acknowledgement.", "content": {"application/json": {"schema": {"oneOf": [
             {"$ref": "#/components/schemas/RunPlan"},
             {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}},
-            {"type": "object", "required": ["run_id"], "additionalProperties": false, "properties": {"run_id": {"type": "string"}, "delivered": {"const": true}, "outcome": {"const": "resumed"}}}
+            {"type": "object", "required": ["run_id", "delivered"], "additionalProperties": false, "properties": {"run_id": {"type": "string"}, "delivered": {"const": true}, "outcome": {"const": "resumed"}}}
           ]}}}},
           "409": {"description": "Stale preview, conflict or outcome_unknown. Inspect history; never repeat an uncertain external action with another key."},
           "default": {"$ref": "#/components/responses/Error"}
@@ -434,6 +434,8 @@
       "Run": {"type": "object", "required": ["id", "issue_id", "phase", "authority_generation", "claim_authority", "delivery"], "properties": {
         "id": {"type": "string"}, "issue_id": {"type": "string"}, "phase": {"type": "string"}, "authority_generation": {"type": "integer"},
         "claim_authority": {"type": "string"}, "terminal_presence": {"type": ["boolean", "null"]}, "harness_ready": {"type": ["boolean", "null"]},
+        "launcher": {"type": ["string", "null"]}, "terminal": {"type": ["string", "null"]},
+        "rex": {"type": ["object", "null"], "properties": {"registered": {"type": "boolean"}, "block_id": {"type": ["string", "null"]}}},
         "waiting": {"type": ["object", "null"]}, "delivery": {"type": "object"}, "result": {"type": "object"}
       }},
       "RunTarget": {"type": "object", "required": ["issue", "run_id", "generation"], "properties": {
@@ -444,7 +446,6 @@
           "issue": {"type": "string"}, "destination": {"$ref": "#/components/schemas/Destination"}, "approval": {"type": "string", "description": "Opaque approval from an explicit run preview on this server"}
         }},
         "send": {"allOf": [{"$ref": "#/components/schemas/RunTarget"}, {"$ref": "#/components/schemas/Message"}], "required": ["message"], "unevaluatedProperties": false},
-        "focus": {"allOf": [{"$ref": "#/components/schemas/RunTarget"}], "unevaluatedProperties": false},
         "resume": {"allOf": [{"$ref": "#/components/schemas/RunTarget"}, {"$ref": "#/components/schemas/Message"}], "required": ["message", "wait_id"], "properties": {
           "wait_id": {"type": "string"}, "allow_pass_wake": {"type": "boolean", "default": false}
         }, "unevaluatedProperties": false},

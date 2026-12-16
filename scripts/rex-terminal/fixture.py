@@ -19,8 +19,8 @@ def emit(text):
 
 
 if Path('long-history').exists():
-    for i in range(2048):
-        emit(f'older {i:04}\r\n')
+    for start in range(0, 32768, 256):
+        emit(''.join(f'older {i:04} {"x" * 48}\r\n' for i in range(start, start + 256)))
 for i in range(46):
     emit(f'history {i:02}\r\n')
 emit(f'\033[?2004h\033[38;2;255;112;64mBEFORE\033[0m pid={pid}\r\n'

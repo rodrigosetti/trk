@@ -138,6 +138,7 @@ export interface RunPreview {
 }
 interface RunStatus {
   id: string; actor: string; launcher: string | null; terminal: string | null; harness: string | null;
+  rex?: { registered: boolean; block_id: string | null };
   authority_generation: number; phase: string; created_at: string; ended_at: string | null; outcome: string | null;
   workspace?: Workspace; worktree: string | null; branch: string | null; session_dir?: string;
   terminal_presence: boolean | null; harness_ready: boolean | null; harness_activity?: string;
@@ -161,9 +162,9 @@ export interface Gates {
   manual: { available: boolean }; gates: NamedGate[]; disabled_reason: string | null;
 }
 export type SessionAction = { issue: Detail } & (
-  { kind: 'launch' | 'wait' } | { kind: 'send' | 'focus' | 'resume'; current: Current }
+  { kind: 'launch' | 'wait' } | { kind: 'send' | 'resume'; current: Current }
 );
-export type SessionReceipt = { id: string } | { run_id: string; briefing_delivery?: string; delivered?: true };
+export type SessionReceipt = { id: string } | { run_id: string; briefing_delivery: string } | { run_id: string; delivered: true };
 export interface SessionNotice { issue: string; receipt: SessionReceipt }
 
 export function repository(repo: Repository | null) {

@@ -16,7 +16,12 @@
   const current = $derived(data?.current);
   const active = $derived(current && current.run_id === run?.id && current.generation === run.authority_generation ? current : null);
   let availability = $state.raw<{ run_id: string; generation: number; available: boolean }>();
-  const supported = $derived(active && availability?.run_id === active.run_id && availability.generation === active.generation && availability.available);
+  const checked = $derived(active && availability?.run_id === active.run_id && availability.generation === active.generation
+    ? availability : undefined);
+  function rexCandidate(attempt: Runs['runs'][number]) {
+    return attempt.rex?.registered && attempt.terminal && attempt.terminal === attempt.rex.block_id
+      && !attempt.ended_at && attempt.claim_authority !== 'expired' && attempt.harness_ready !== false;
+  }
   let terminal = $state.raw<{ issue: string; run_id: string; generation: number }>();
   let opener = $state<HTMLButtonElement>();
   let stale = $state(false);
@@ -62,7 +67,7 @@
         const target = result.current;
         const candidate = result.runs.find(item => item.id === attempt);
         if (target && candidate && target.run_id === candidate.id && target.generation === candidate.authority_generation
-            && candidate.terminal?.startsWith('block:') && !candidate.ended_at && candidate.claim_authority !== 'expired') {
+            && rexCandidate(candidate)) {
           if (terminal?.run_id === target.run_id && terminal.generation === target.generation) return;
           const { run_id, generation } = target;
           let available = false;
@@ -113,12 +118,10 @@
   </div>
   {#if receipt && 'run_id' in receipt && receipt.run_id === selected}
     <div role="status" class="outcome">
-      {#if receipt.briefing_delivery}
+      {#if 'briefing_delivery' in receipt}
         Session started · Briefing: <strong class:reason={receipt.briefing_delivery === 'not_delivered'}>{receipt.briefing_delivery.replaceAll('_', ' ')}</strong>
-      {:else if receipt.delivered}
-        Message delivered to launcher. Not an acknowledgement or completion.
       {:else}
-        Focus requested for this terminal.
+        Message delivered to launcher. Not an acknowledgement or completion.
       {/if}
     </div>
   {:else if receipt && 'id' in receipt && selected === null}
@@ -156,26 +159,31 @@
       {/if}
       {#if run.recovery}<p class="reason">{run.recovery}</p>{/if}
       {#if stale}<p role="alert">Terminal disconnected. This attempt is no longer current.</p>{/if}
-      {#if active && supported}
+      {#if active && checked?.available}
         <div class="actions issue-actions">
           <button bind:this={opener} disabled={!!terminal} onclick={() => {
             stale = false;
             terminal = { issue: issue.id, run_id: run.id, generation: run.authority_generation };
           }}>Terminal</button>
-          <span class="hint">Typing does not restore authority.</span>
+          <span class="hint">Shell access. Typing does not restore authority.</span>
         </div>
         {#if terminal && terminal.run_id === run.id && terminal.generation === active.generation}
           <Terminal target={terminal} {token} {expire} close={closeTerminal} />
         {/if}
-      {:else if active && run.terminal?.startsWith('block:')}
-        <p class="hint">{availability?.run_id === run.id || run.ended_at || run.claim_authority === 'expired' ? 'Browser terminal unavailable for this attempt.' : 'Checking terminal…'}</p>
+      {:else if active && rexCandidate(run) && !checked}
+        <p class="hint">Checking terminal…</p>
+      {:else if active}
+        <p class="hint">Browser terminal unavailable for this attempt.
+          {#if run.launcher && run.terminal && !run.recovery && run.terminal_presence !== false}
+            If the recorded launcher supports attach, use <code>trk attach {issue.id} --run {run.id}</code> on the launcher host.
+          {:else}
+            Check <code>trk runs {issue.id} --json</code> on the launcher host.
+          {/if}
+        </p>
       {/if}
       {#if active && run.terminal && !run.ended_at && run.terminal_presence !== false && run.harness_ready !== false && run.claim_authority !== 'expired'}
         <div class="actions issue-actions">
           <button onclick={() => steer({ kind: 'send', issue, current: active })}>Send message</button>
-          {#if !supported && (!run.terminal.startsWith('block:') || availability?.run_id === run.id)}
-            <button class="secondary" onclick={() => steer({ kind: 'focus', issue, current: active })}>Focus terminal</button>
-          {/if}
           {#if active.wait_id && active.wait_id === run.waiting?.wait_id && active.wait_id === issue.waiting?.wait_id}
             <button onclick={() => steer({ kind: 'resume', issue, current: active })}>Resume session</button>
           {/if}

@@ -89,7 +89,6 @@ case "$1" in
   new-session) echo started >> "$HOME/starts"; echo '$41' ;;
   has-session) [ "$3" = '$41' ] && [ -f "$HOME/starts" ] && [ ! -f "$HOME/gone" ] ;;
   send-keys) [ "$3" = '$41' ]; [ "$4" = -l ]; printf '%s\\n' "$5" >> "$HOME/messages" ;;
-  switch-client) [ "$3" = '$41' ]; echo "$3" >> "$HOME/focus" ;;
   *) exit 92 ;;
 esac
 `, { mode: 0o700 });
@@ -344,7 +343,7 @@ limit = 1
   assert.equal(exchanges, 1);
   assert.deepEqual(errors, []);
   assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) && !r.includes(secret) && !r.includes(second))));
-  const scope = `${tailnet ? 'isolated HTTPS' : 'local'} creation, lost-response replay, stale edit, checkout catalog, triage, human history, isolated launch, exact session, delivery, focus, replace wait and resume`;
+  const scope = `${tailnet ? 'isolated HTTPS' : 'local'} creation, lost-response replay, stale edit, checkout catalog, triage, human history, isolated launch, exact session, delivery, CLI attach guidance, replace wait and resume`;
   console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, reload, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, read-only preview and independent automation controls`);
 } finally {
   await browser?.close();
@@ -659,10 +658,9 @@ async function exerciseSession(page, id) {
   await panel.getByText(/Message delivered to launcher. Not an acknowledgement/).waitFor();
   assert.equal(readFileSync(root + '/messages', 'utf8'),
     `[trk-delivery source=trk-send actor="human:${email}"]\n${text}\n[/trk-delivery]\n`);
-  await button(panel, 'Focus terminal').click();
-  await button(dialog, 'Focus terminal').click();
-  await panel.getByText('Focus requested for this terminal.').waitFor();
-  assert.equal(readFileSync(root + '/focus', 'utf8'), '$41\n');
+  await panel.getByText(`trk attach ${id} --run ${run_id}`, { exact: true }).waitFor();
+  assert.equal(await button(panel, 'Terminal').count(), 0);
+  assert.equal(await button(panel, 'Focus terminal').count(), 0);
   await page.screenshot({ path: target + '/console-session.png' });
   // The isolated launcher recorded but did not execute the managed command.
   const claim = cli('show', id).claim;

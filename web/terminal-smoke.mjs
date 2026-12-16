@@ -101,7 +101,8 @@ try {
   assert(!reader.requests.some(path => /terminal|\/runs$/.test(path)));
   await reader.page.close();
   const legacy = await client(`${fixture.legacy}/#issue=00001&run=${fixture.legacyId}`, fixture.legacyCode);
-  await button(legacy.page, 'Focus terminal').waitFor();
+  await legacy.page.getByText('trk runs 00001 --json', {exact:true}).waitFor();
+  assert.equal(await button(legacy.page, 'Focus terminal').count(), 0);
   assert.equal(await button(legacy.page, 'Terminal').count(), 0);
   assert(!legacy.requests.some(path => path.includes('terminal')));
   await legacy.page.close();
@@ -112,6 +113,7 @@ try {
   assert.equal(await button(page, 'Focus terminal').count(), 0);
   const start = readFileSync('sent').length;
   const first = await a.open();
+  console.error('History bytes', start, 'snapshot bytes', first.frames[0].length);
   assert(a.requests.includes('/ghostty-vt.wasm'));
   await visible('BEFORE');
   const pid = (await a.screen()).join('').match(/BEFORE (pid=\d+)/)[1];
@@ -261,7 +263,18 @@ try {
   transport.end(close);
   await b.page.getByText(/Incompatible Rex terminal protocol/).waitFor();
   assert.deepEqual(readFileSync('received'),expected);
-  const query = await b.open('Reconnect');
+  // A child can exit before its last write paints. Deliver both frames
+  // together on the test tunnel, then close as the relay would.
+  await b.open('Reconnect');
+  const last = Buffer.from('\r\nfinal diagnostic'), exit = Buffer.from('{"exit":1}');
+  transport.end(Buffer.concat([Buffer.from([0x82, last.length]), last,
+    Buffer.from([0x81, exit.length]), exit, Buffer.from([0x88, 2, 3, 232])]));
+  await b.page.getByText('Process exited (1).').waitFor();
+  await b.visible('final diagnostic');
+  assert(await b.page.getByLabel('Terminal input').isDisabled());
+  assert.equal(await button(b.page, 'Reconnect').count(), 0);
+  await button(b.page, 'Close terminal').tap();
+  const query = await b.open();
   writeFileSync('query', '');
   await b.visible('DEVICE QUERY');
   console.log('unavailable');
@@ -270,6 +283,7 @@ try {
   await button(b.page, 'Refresh session').click();
   await b.page.getByText(/Browser terminal unavailable/).waitFor();
   assert.equal(await button(b.page,'Terminal').count(), 0);
+  assert.equal(await button(b.page,'Focus terminal').count(), 0);
   assert(!query.sent.some(m => m.key || m.paste), 'no terminal-generated input');
   assert.deepEqual(errors, []);
   console.error('PASS', pid, 'fresh snapshots', a.streams.length, 'received', expected.length);
