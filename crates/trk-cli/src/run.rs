@@ -28,6 +28,8 @@ use crate::launcher::{self, Launcher, run_template};
 
 mod schema2;
 
+pub(crate) use schema2::{browser_launch, browser_preview};
+
 /// Check the launch-time admission inside the transaction that will mutate it.
 fn original_admission(c: &trk_core::Ctx<'_>, run: &trk_core::run::RunRecord) -> Result<bool> {
     let current = c.run_record(&run.id)?;
@@ -553,8 +555,12 @@ fn foreground_status(shell_command: &str) -> std::io::Result<ExitStatus> {
 }
 
 // Launch preparation acts as a newly allocated actor, not the invoking session.
-fn launch_store(env: &Env) -> Result<trk_core::Store> {
-    let mut opts = env.store_opts()?;
+fn launch_store(env: &Env, browser: bool) -> Result<trk_core::Store> {
+    let mut opts = if browser {
+        env.installation_opts()?
+    } else {
+        env.store_opts()?
+    };
     opts.run_authority = None;
     trk_core::Store::open(&env.loc.home.db, opts)
 }
@@ -686,6 +692,11 @@ pub(crate) fn run_one(
     worker: Option<(&str, usize, bool)>,
     selection_query: Option<&str>,
 ) -> Result<Out> {
+    require_ready(&issue)?;
+    schema2::run(env, store, a, &issue.id, worker, selection_query, None)
+}
+
+fn require_ready(issue: &IssueView) -> Result<()> {
     let IssueView {
         id,
         state,
@@ -696,12 +707,12 @@ pub(crate) fn run_one(
 
     // Revalidate the selected issue before compiling its launch plan.
     if !derived.ready {
-        if let Some(c) = &claim {
+        if let Some(c) = claim {
             return Err(Error::new(
                 Code::ClaimedByOther,
                 format!("{id} is claimed by {}", c.actor),
             )
-            .with_issue(&id)
+            .with_issue(id)
             .with_hint(format!(
                 "see `trk sessions`; `trk attach {id}` to take over"
             )));
@@ -709,17 +720,17 @@ pub(crate) fn run_one(
         let b = &derived.blocked_by;
         if !b.is_empty() {
             return Err(Error::new(Code::Blocked, format!("{id} is blocked"))
-                .with_issue(&id)
+                .with_issue(id)
                 .with_detail("blocked_by", json!(b)));
         }
         let mut e =
-            Error::new(Code::InvalidState, format!("{id} is {state}, not ready")).with_issue(&id);
-        if state != State::Open {
+            Error::new(Code::InvalidState, format!("{id} is {state}, not ready")).with_issue(id);
+        if *state != State::Open {
             e = e.with_hint(format!("trk reopen {id}"));
         }
         return Err(e);
     }
-    schema2::run(env, store, a, &id, worker, selection_query, None)
+    Ok(())
 }
 
 /// Recorded-launcher terminal presence, not harness readiness or claim authority.
@@ -773,7 +784,7 @@ fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
 }
 
 #[derive(serde::Serialize)]
-struct RunStatus {
+pub(crate) struct RunStatus {
     #[serde(flatten)]
     run: RunView,
     // Compatibility field: historical harness-aware semantics for embedded hosts.
@@ -785,10 +796,9 @@ struct RunStatus {
     diagnostics: Option<crate::run_status::RunStatus>,
 }
 
-pub fn sessions(env: &Env) -> Result<Out> {
-    let store = env.store()?;
+pub(crate) fn session_rows(env: &Env, store: &trk_core::Store) -> Result<Vec<RunStatus>> {
     let now = store.now();
-    let runs = store
+    store
         .read(None, |c| c.runs())?
         .into_iter()
         .map(|run| {
@@ -840,7 +850,11 @@ pub fn sessions(env: &Env) -> Result<Out> {
                 run,
             })
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect()
+}
+
+pub fn sessions(env: &Env) -> Result<Out> {
+    let runs = session_rows(env, &env.store()?)?;
     let mut t = comfy_table::Table::new();
     t.load_style(comfy_table::presets::NOTHING);
     t.set_header([
@@ -1075,6 +1089,10 @@ pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
 
 pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     let (id, claim, l) = terminal_of(env, id)?;
+    send_to(env, id, claim, l, text)
+}
+
+pub(crate) fn send_to(env: &Env, id: String, claim: Claim, l: Launcher, text: &str) -> Result<Out> {
     if let Some(record) = direct_rex(env, claim.run_id.as_deref())? {
         crate::rex::send(&record, &delivery("trk-send", env.actor()?, text))?;
         return Ok(Out::Text(

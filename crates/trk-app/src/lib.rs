@@ -1,7 +1,9 @@
 //! Application operations for the command line and local HTTP service.
 
 pub mod issues;
+pub mod launch;
 pub mod operations;
+pub mod sessions;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

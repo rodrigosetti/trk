@@ -1,6 +1,6 @@
-import type { Catalog, Detail, Preview, Receipt, Snapshot } from './model';
+import type { Catalog, Destination, Detail, Gates, Preview, Receipt, RunPreview, Runs, SessionReceipt, Snapshot } from './model';
 
-// Credentials exist only in this page. Never follow an API redirect or send cookies.
+// Never follow an API redirect or send cookies.
 const local = { credentials: 'omit', redirect: 'error', mode: 'same-origin' } as const;
 // WebKit sends Origin: null on POST if it inherits the page's no-referrer policy.
 const localPost = { ...local, method: 'POST', referrerPolicy: 'same-origin' } as const;
@@ -64,6 +64,24 @@ export function submit(token: string, request: { body: string; key: string }) {
 export async function detail(id: string, token: string, signal: AbortSignal): Promise<Detail> {
   const response = await read('issues/' + encodeURIComponent(id), token, signal);
   return response.json();
+}
+
+export async function runs(id: string, token: string, signal: AbortSignal): Promise<Runs> {
+  const response = await read(`issues/${encodeURIComponent(id)}/runs`, token, signal);
+  return response.json();
+}
+
+export async function gates(id: string, token: string): Promise<Gates> {
+  const response = await read(`issues/${encodeURIComponent(id)}/gates`, token, AbortSignal.timeout(15000));
+  return response.json();
+}
+
+export function runPreview(token: string, issue: string, destination?: Destination) {
+  return post<RunPreview>('run-preview', token, JSON.stringify({ issue, destination }));
+}
+
+export function sessionAction(token: string, request: { body: string; key: string }) {
+  return post<SessionReceipt>('session-actions', token, request.body, request.key);
 }
 
 // Every data frame means refetch, including the initial resync. Preserve incomplete

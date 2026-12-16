@@ -25,6 +25,8 @@ use uuid::Uuid;
 use super::auth::{Access, Auth, Failure, Session, single};
 use crate::env::Env;
 
+mod sessions;
+
 enum Read {
     Dashboard(Option<String>),
     Issue(String),
@@ -77,7 +79,7 @@ pub(super) fn router(
         }
     };
     let service = Service { requests, changes };
-    let router = Router::new()
+    let router = sessions::router()
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/issues/{id}", get(issue))
         .route("/api/v1/events", get(events));
@@ -285,14 +287,9 @@ pub(super) async fn preview(
         .await
 }
 
-pub(super) async fn operation(
-    State(auth): State<Auth>,
-    Extension(session): Extension<Arc<Session>>,
-    headers: HeaderMap,
-    Json(op): Json<Operation>,
-) -> Result<Json<serde_json::Value>, Failure> {
+fn request_id(headers: &HeaderMap) -> Result<Uuid, Failure> {
     let invalid = || Failure(StatusCode::BAD_REQUEST, "invalid_request_id");
-    let key = single(&headers, "idempotency-key")
+    let key = single(headers, "idempotency-key")
         .map_err(|_| invalid())?
         .ok_or_else(invalid)?;
     let id = Uuid::parse_str(key).map_err(|_| invalid())?;
@@ -302,6 +299,16 @@ pub(super) async fn operation(
     {
         return Err(invalid());
     }
+    Ok(id)
+}
+
+pub(super) async fn operation(
+    State(auth): State<Auth>,
+    Extension(session): Extension<Arc<Session>>,
+    headers: HeaderMap,
+    Json(op): Json<Operation>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let id = request_id(&headers)?;
     let service = auth.service.clone();
     service
         .call(move |reader| {

@@ -619,6 +619,27 @@ fn validate_destination(
     Ok(())
 }
 
+/// Resolve the browser's explicit destination without consulting an invoking
+/// pane or a worker. The launch approval binds all four attested fields.
+pub(crate) fn explicit_destination(server: &str, session: Option<&str>) -> Result<RexTarget> {
+    let session = session
+        .filter(|value| full_id(value, "session"))
+        .ok_or_else(|| {
+            trk_core::error::bad_args("Rex requires a full session:<uuid> session_id")
+        })?;
+    local_endpoint(server)?;
+    let rex = Rex { server };
+    let (host_id, instance_id) = rex.identity()?;
+    let target = RexTarget {
+        endpoint: server.to_owned(),
+        host_id,
+        instance_id,
+        session_id: session.to_owned(),
+    };
+    validate_destination(&rex, &target, &target.host_id, &target.instance_id)?;
+    Ok(target)
+}
+
 pub(crate) fn validate_worker_destination(server: &str, target: &RexTarget) -> Result<()> {
     local_endpoint(server)?;
     if target.endpoint != server {
@@ -845,22 +866,26 @@ pub(crate) fn start(
         failure(run, server, None, error, false)
     };
     let (host, instance, supports_label) = rex.preflight().map_err(worker_error)?;
-    let target = match bound {
+    let caller;
+    let target = match launcher.rex_target.as_ref().or(bound.as_ref()) {
         Some(target) => {
-            validate_destination(&rex, &target, &host, &instance).map_err(worker_error)?;
+            validate_destination(&rex, target, &host, &instance).map_err(worker_error)?;
             target
         }
-        None => RexTarget {
-            endpoint: server.to_owned(),
-            host_id: host,
-            instance_id: instance,
-            session_id: invoking_session(&rex).map_err(worker_error)?,
-        },
+        None => {
+            caller = RexTarget {
+                endpoint: server.to_owned(),
+                host_id: host,
+                instance_id: instance,
+                session_id: invoking_session(&rex).map_err(worker_error)?,
+            };
+            &caller
+        }
     };
     let session = target.session_id.as_str();
     let prepared = store
         .write(&run.actor, false, |ctx| {
-            ctx.rex_prepare(&run.id, &target, cwd)
+            ctx.rex_prepare(&run.id, target, cwd)
         })
         .map_err(|error| failure(run, server, Some(session), error, true))?;
     if !prepared {

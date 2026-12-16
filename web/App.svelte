@@ -1,16 +1,22 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { follow, identify, pair } from './api';
-  import { groups, issueLink, repository, timestamp, type Receipt, type Snapshot } from './model';
+  import { groups, issueLink, repository, timestamp, type Receipt, type SessionAction, type SessionNotice, type Snapshot } from './model';
   import type { Action } from './operations';
   import Editor from './Editor.svelte';
   import Issue from './Issue.svelte';
+  import SessionEditor from './SessionEditor.svelte';
 
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
-  let token = $state('');
+  const sessionKey = 'trk.dashboard.bearer';
+  let token = $state(rememberedBearer());
+  let identityVerified = false;
   let actor = $state('');
   let editor = $state.raw<Action>();
+  let sessionEditor = $state.raw<SessionAction>();
+  let sessionNotice = $state.raw<SessionNotice>();
+  const editing = $derived(editor || sessionEditor);
   let refresh = $state(0);
   let notice = $state('');
   let code = $state('');
@@ -46,6 +52,22 @@
     return value === 'none' || (value.startsWith(':') && names.includes(value.slice(1)));
   }
 
+  function rememberedBearer() {
+    try {
+      return sessionStorage.getItem(sessionKey) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  function rememberBearer(bearer: string) {
+    // Storage can be blocked by browser policy. Pairing still works in memory.
+    try {
+      if (bearer) sessionStorage.setItem(sessionKey, bearer);
+      else sessionStorage.removeItem(sessionKey);
+    } catch {}
+  }
+
   async function connect(event: SubmitEvent) {
     event.preventDefault();
     pairing = true;
@@ -56,11 +78,13 @@
       const bearer = await session;
       const principal = await identify(bearer);
       const identity = principal.kind === 'human' ? principal.actor : '';
-      if (editor && actor !== identity) {
+      if (editing && actor !== identity) {
         error = `Pair as ${actor} to continue this draft.`;
         return;
       }
       actor = identity;
+      identityVerified = true;
+      rememberBearer(bearer);
       token = bearer;
     } catch {
       error = `Pairing failed. Run ${pairCommand} for a fresh code.`;
@@ -70,8 +94,11 @@
   }
 
   function expire() {
+    identityVerified = false;
+    rememberBearer('');
     token = '';
     snapshot = undefined;
+    sessionNotice = undefined;
     error = `Session ended. Run ${pairCommand} to pair again.`;
   }
 
@@ -88,6 +115,14 @@
     else if (id) location.hash = issueLink(route, id);
   }
 
+  function sessionSaved(notice: SessionNotice) {
+    sessionEditor = undefined;
+    sessionNotice = notice;
+    refresh++;
+    const runId = 'run_id' in notice.receipt ? notice.receipt.run_id : undefined;
+    location.hash = issueLink(route, notice.issue, runId);
+  }
+
   $effect(() => {
     const session = token;
     // Reconnect on network transitions, but keep trying loopback even when
@@ -100,13 +135,19 @@
     status = 'Connecting';
     async function subscribe() {
       try {
+        if (!identityVerified) {
+          const principal = await identify(session);
+          if (controller.signal.aborted) return;
+          actor = principal.kind === 'human' ? principal.actor : '';
+          identityVerified = true;
+        }
         await follow(session, controller.signal, data => {
           snapshot = data;
           status = 'Live';
           delay = 500;
         });
       } catch (e) {
-        if (e === 401) return expire();
+        if (!controller.signal.aborted && e === 401) return expire();
       }
       if (!controller.signal.aborted) {
         status = 'Disconnected · retrying';
@@ -124,6 +165,7 @@
     else params.delete(key);
     if (key === 'repo' && !validEpic(epic, epicsIn(value))) params.delete('epic');
     params.delete('issue');
+    params.delete('run');
     location.hash = params.toString();
   }
 
@@ -140,9 +182,9 @@
   }
 
   function keys(event: KeyboardEvent) {
-    if (editor || !snapshot || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (editing || !snapshot || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === 'Escape') {
-      if (selected) location.hash = issueLink(route, null);
+      if (selected) location.hash = issueLink(route, route.has('run') ? selected : null);
       else { search = ''; filter?.blur(); }
       return;
     }
@@ -177,7 +219,7 @@
 <main>
   {#snippet pairForm()}
     <form class="pair" onsubmit={connect} autocomplete="off">
-      <div class="eyebrow">{tailnet ? 'Tailnet · read only' : editor ? 'Local · Draft held in this tab' : 'Local · Private session'}</div>
+      <div class="eyebrow">{tailnet ? 'Tailnet · read only' : editing ? 'Local · Draft held in this tab' : 'Local · Private session'}</div>
       <h1>Pair with trk</h1>
       <p>Paste the one-use code from your terminal within 60 seconds. Check that the address matches the printed URL.</p>
       <label>Pairing code <input type="password" required autocomplete="off" bind:value={code} /></label>
@@ -187,7 +229,7 @@
     </form>
   {/snippet}
   {#if !token}
-    {#if !editor}{@render pairForm()}{/if}
+    {#if !editing}{@render pairForm()}{/if}
   {:else if snapshot}
     <details class="health">
       <summary>Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
@@ -234,7 +276,8 @@
           <section class={group}>
             <h2>{label} <span>{items.length}</span></h2>
             {#each items as row (row.id)}
-              <a class="row" href={issueLink(route, row.id)} data-id={row.id} aria-current={selected === row.id ? 'page' : undefined}>
+              {@const runId = actor ? row.session?.run_id : undefined}
+              <a class="row" href={issueLink(route, row.id, runId)} data-id={row.id} aria-current={selected === row.id ? 'page' : undefined}>
                 <code>#{row.id}</code>
                 <div>
                   <b>{row.title}</b>
@@ -243,6 +286,7 @@
                   {#if row.waiting}<div>{row.waiting.pending_work}</div>
                   {:else if row.session}<div>{row.session.agent ?? row.session.actor}{row.session.alive === false ? ' · offline' : ''}</div>
                   {:else if group === 'blocked'}<div>Blocked by {row.blocked_by.filter(edge => edge.state !== 'closed' || edge.close_reason !== 'done').map(edge => '#' + edge.id).join(', ')}</div>{/if}
+                  {#if runId}<small>Session · {runId.slice(0, 8)} →</small>{/if}
                 </div>
                 <small>{row.priority}</small>
               </a>
@@ -255,7 +299,8 @@
         {#if selected}
           <a id="back" href={issueLink(route, null)}>← Back to work</a>
           {#key selected}
-            <Issue id={selected} {route} {token} {snapshot} {expire} {refresh} {actor} {start} />
+            <Issue id={selected} {route} {token} {snapshot} {expire} {refresh} {actor} {start}
+              {sessionNotice} steer={actor ? action => sessionEditor = action : undefined} />
           {/key}
         {:else}
           <h2>Recent activity</h2>
@@ -273,5 +318,8 @@
   {#if editor}
     <Editor action={editor} {token} {actor} {expire} {saved} {pairForm}
       repositories={snapshot?.repositories ?? []} cancel={() => editor = undefined} />
+  {:else if sessionEditor}
+    <SessionEditor action={sessionEditor} {token} {actor} {expire} {pairForm}
+      saved={sessionSaved} cancel={() => sessionEditor = undefined} />
   {/if}
 </main>

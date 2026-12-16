@@ -67,10 +67,25 @@ async function privateProxy() {
 try {
   mkdirSync(env.PATH);
   symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), env.PATH + '/git');
+  // The only discoverable launcher is this argv recorder. Never execute the
+  // supplied shell command, start a real harness or consult a terminal server.
+  writeFileSync(env.PATH + '/tmux', `#!/bin/sh
+set -eu
+case "$1" in
+  -V) echo 'tmux fixture' ;;
+  new-session) echo started >> "$HOME/starts"; echo '$41' ;;
+  has-session) [ "$3" = '$41' ] && [ -f "$HOME/starts" ] && [ ! -f "$HOME/gone" ] ;;
+  send-keys) [ "$3" = '$41' ]; [ "$4" = -l ]; printf '%s\\n' "$5" >> "$HOME/messages" ;;
+  switch-client) [ "$3" = '$41' ]; echo "$3" >> "$HOME/focus" ;;
+  *) exit 92 ;;
+esac
+`, { mode: 0o700 });
   // Install discovers the operator only from this throwaway HOME. CLI writes
   // still use the separate fixture agent, including edits racing the browser.
   writeFileSync(root + '/.gitconfig', `[user]\nemail = ${email}\n`);
   assert(cli('install').db_created);
+  // A native harness during installation would enable Rex autodetection.
+  writeFileSync(env.PATH + '/omp', '#!/bin/sh\nexit 93\n', { mode: 0o700 });
   cli('epic', 'create', 'routing');
   cli('epic', 'create', 'independent');
   cli('epic', 'create', 'retired');
@@ -149,25 +164,39 @@ timetable = "Verify the published timetable."
   page.setDefaultTimeout(6500);
   const errors = [];
   const requests = [];
+  let exchanges = 0;
   page.on('pageerror', error => errors.push(error.message));
-  page.on('request', request => requests.push(request.url()));
+  page.on('request', request => {
+    requests.push(request.url());
+    if (request.method() === 'POST' && request.url() === url + 'api/v1/session') exchanges++;
+  });
   page.on('dialog', dialog => { errors.push(dialog.message()); void dialog.dismiss(); });
   const pair = async value => {
     await page.getByLabel('Pairing code').fill(value);
     const [response] = await Promise.all([
-      page.waitForResponse(response => response.url() === url + 'api/v1/session'),
+      page.waitForResponse(response =>
+        response.request().method() === 'POST' && response.url() === url + 'api/v1/session'),
       page.getByRole('button', { name: 'Open dashboard' }).click(),
     ]);
     assert.equal(response.status(), 200, `${engine.name()} pairing POST failed`);
     await page.getByText('Live', { exact: true }).waitFor();
+    return (await response.json()).token;
   };
   const document = await page.goto(url);
+  await page.getByLabel('Pairing code').waitFor();
   assert.equal(await document.headerValue('referrer-policy'), 'no-referrer');
   if (tailnet) {
-    await page.getByText('Tailnet · read only').waitFor();
     await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
   }
-  await pair(secret);
+  const bearer = await pair(secret);
+  for (let i = 0; i < 2; i++) {
+    const live = page.getByText('Live', { exact: true });
+    const prompt = page.getByLabel('Pairing code');
+    await page.reload();
+    await live.or(prompt).first().waitFor();
+    assert(await live.isVisible(), 'valid session must go live instead of prompting on reload');
+  }
+  assert.equal(exchanges, 1, 'reload must not exchange another pairing code');
   assert.deepEqual(await page.locator('section h2').allTextContents(),
     ['Needs you 0', 'In flight 1', 'Waiting 0', 'Ready 2', 'Blocked 1']);
   await page.locator('.health').getByText('stopped', { exact: true }).waitFor();
@@ -179,9 +208,10 @@ timetable = "Verify the published timetable."
   await page.keyboard.press('Enter');
   const aside = page.locator('aside');
   await aside.getByText(unsafe, { exact: true }).waitFor();
-  if (tailnet) {
+  const reader = tailnet && await page.getByText('Tailnet · read only').isVisible();
+  if (reader) {
     await page.getByText('Tailnet · read only').waitFor();
-    assert.equal(await page.getByRole('button', { name: /New issue|New epic|Edit issue|Add note/ }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: /New issue|New epic|Edit issue|Add note|Preview launch|Set wait|Send message/ }).count(), 0);
   }
   assert.equal(await aside.locator('img').count(), 0);
   assert.equal(await aside.getByRole('link', { name: /Map/ }).getAttribute('href'), 'https://example.org/map');
@@ -229,9 +259,8 @@ timetable = "Verify the published timetable."
   await aside.getByRole('link', { name: /Select a route/ }).click();
   await aside.getByText(unsafe, { exact: true }).waitFor();
   assert(page.url().includes('repo=' + blocked.repository.id));
-  await page.goto('about:blank');
   await page.goto(deep);
-  await pair(second);
+  await page.reload();
   await aside.getByText(unsafe, { exact: true }).waitFor();
   cli('note', first, 'Updated by CLI');
   cli('wait', busy, '--reason', 'Review the tide window');
@@ -252,6 +281,31 @@ timetable = "Verify the published timetable."
   await issueRow(first).waitFor();
   assert(await fits());
   if (!tailnet) await exerciseWrites(page, blocked.repository);
+  if (reader) {
+    assert(!requests.some(path => /\/(runs|gates|run-preview|session-actions)$/.test(path)));
+  } else {
+    await exerciseSession(page, first);
+  }
+
+  const unpaired = await context.newPage();
+  await unpaired.goto(url);
+  await unpaired.getByLabel('Pairing code').waitFor({ timeout: 6500 });
+  if (!tailnet) {
+    // Revoke while the paired tab is away so startup, not a live
+    // reconnect, is what encounters and discards the stale bearer.
+    await page.goto('about:blank');
+    assert.equal(await unpaired.evaluate(async bearer => (await fetch('/api/v1/session', {
+      method: 'DELETE', credentials: 'omit', referrerPolicy: 'same-origin',
+      headers: { Authorization: `Bearer ${bearer}` },
+    })).status, bearer), 204);
+    await page.goto(deep);
+    await page.getByText(/^Session ended\./).waitFor();
+    await page.reload();
+    await page.getByLabel('Pairing code').waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0, 'rejected bearer must not be retried');
+  }
+  await unpaired.close();
+  assert.equal(exchanges, 1);
   assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
   assert.deepEqual(errors, []);
   assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) && !r.includes(secret) && !r.includes(second))));
@@ -259,9 +313,9 @@ timetable = "Verify the published timetable."
   assert.deepEqual(after.workers, before.workers);
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
-  const scope = tailnet ? 'isolated HTTPS, read-only controls'
-    : 'local creation, lost-response replay, stale edit, checkout catalog, triage, human history';
-  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, unchanged automation`);
+  const scope = reader ? 'isolated HTTPS, read-only controls'
+    : `${tailnet ? 'HTTPS' : 'local'} human, isolated launch, exact session, delivery, focus, replace wait and resume`;
+  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, reload, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, unchanged automation`);
 } finally {
   await browser?.close();
   proxy?.close();
@@ -453,4 +507,103 @@ async function exerciseWrites(page, repository) {
   await aside.locator('details.activity summary').getByText(human, { exact: true }).first().waitFor();
   const events = cli('log', ticket.id);
   assert.deepEqual(events.filter(e => e.actor !== human).map(e => [e.op, e.actor]), [['set', env.TRK_ACTOR]]);
+}
+
+async function exerciseSession(page, id) {
+  const panel = page.locator('aside .sessions');
+  const dialog = page.getByRole('dialog');
+  const button = (root, name) => root.getByRole('button', { name, exact: true });
+  const row = page.locator(`.row[data-id="${id}"]`);
+  const actions = '**/api/v1/session-actions';
+  await page.getByLabel('Repository').selectOption('');
+  await row.click();
+  await button(panel, 'Preview launch').click();
+  const profile = dialog.getByLabel('Launcher profile');
+  await profile.waitFor();
+  assert.equal(await profile.inputValue(), '');
+  assert(await button(dialog, 'Check destination').isDisabled());
+  await profile.selectOption('tmux');
+  await button(dialog, 'Check destination').click();
+  const launch = button(dialog, 'Launch session');
+  await launch.waitFor();
+  assert(await launch.isDisabled());
+  await dialog.getByText('Workspace', { exact: true }).waitFor();
+  await dialog.getByText('Landing', { exact: true }).waitFor();
+  await dialog.getByText(tracker + '/config.toml', { exact: true }).waitFor();
+  assert.equal(cli('show', id).state, 'open');
+  await page.screenshot({ path: target + '/console-preview.png' });
+  await dialog.getByLabel('I trust these settings and this destination.').check();
+  const [started] = await Promise.all([page.waitForResponse(actions), launch.click()]);
+  assert(started.ok(), `launch HTTP ${started.status()}`);
+  const { run_id } = await started.json();
+  assert.equal(run_id, cli('show', id).claim.run_id);
+  assert.equal(readFileSync(root + '/starts', 'utf8'), 'started\n');
+  const hash = `#issue=${id}&run=${run_id}`;
+  await panel.getByRole('link', { name: run_id }).waitFor();
+  assert.equal(new URL(page.url()).hash, hash);
+  await panel.getByText('Present', { exact: true }).waitFor();
+  await panel.getByText('Unverified', { exact: true }).waitFor();
+  await panel.getByText('claimed', { exact: true }).waitFor();
+  await page.locator(`.row[href="${hash}"]`).waitFor();
+  await panel.getByRole('link', { name: 'All attempts' }).click();
+  await panel.getByRole('link', { name: new RegExp(run_id) }).click();
+  assert.equal(new URL(page.url()).hash, hash);
+
+  // Losing a delivery receipt must not repeat the external paste.
+  await button(panel, 'Send message').click();
+  const text = 'Check junction K & report <status>.';
+  await dialog.getByLabel('Message', { exact: true }).fill(text);
+  if (tailnet) {
+    // The fixture hostname and certificate are pinned only inside Chrome.
+    await button(dialog, 'Send message').click();
+  } else {
+    let original;
+    await page.route(actions, async route => {
+      original = route.request();
+      const response = await route.fetch({ maxRedirects: 0 });
+      assert(response.ok(), `send HTTP ${response.status()}`);
+      await route.abort();
+    }, { times: 1 });
+    await button(dialog, 'Send message').click();
+    const [retry] = await Promise.all([page.waitForResponse(actions), button(dialog, 'Retry same request').click()]);
+    assert(retry.ok());
+    assert.equal(retry.request().headers()['idempotency-key'], original.headers()['idempotency-key']);
+    assert.equal(retry.request().postData(), original.postData());
+  }
+  await panel.getByText(/Message delivered to launcher. Not an acknowledgement/).waitFor();
+  assert.equal(readFileSync(root + '/messages', 'utf8'),
+    `[trk-delivery source=trk-send actor="human:${email}"]\n${text}\n[/trk-delivery]\n`);
+  await button(panel, 'Focus terminal').click();
+  await button(dialog, 'Focus terminal').click();
+  await panel.getByText('Focus requested for this terminal.').waitFor();
+  assert.equal(readFileSync(root + '/focus', 'utf8'), '$41\n');
+  await page.screenshot({ path: target + '/console-session.png' });
+  // The isolated launcher recorded but did not execute the managed command.
+  const claim = cli('show', id).claim;
+  execFileSync(binary, ['--json', 'wait', id, '--reason', 'Choose a route'], {
+    ...options, env: { ...env, TRK_ACTOR: claim.actor, TRK_RUN_ID: run_id },
+  });
+  await button(panel, 'Replace wait').click();
+  await dialog.getByLabel('Pending work').fill('Review after cooldown');
+  await dialog.getByRole('combobox', { name: 'Condition' }).selectOption({ label: 'std.gates.timer' });
+  await dialog.locator('input[name="param:after"]').fill('20m');
+  const [waiting] = await Promise.all([page.waitForResponse(actions), button(dialog, 'Replace wait').click()]);
+  assert(waiting.ok(), `wait HTTP ${waiting.status()}`);
+  await panel.getByText(`Wait submitted for #${id}.`).waitFor();
+  await panel.getByRole('link', { name: new RegExp(run_id) }).click();
+  await panel.getByText(/Review after cooldown/).waitFor();
+  const accepted = cli('show', id).waiting;
+  await button(panel, 'Resume session').click();
+  await dialog.getByLabel('Decision or instructions').fill('Continue with route A');
+  const [resumed] = await Promise.all([page.waitForResponse(actions), button(dialog, 'Resume session').click()]);
+  assert.equal(resumed.request().postDataJSON().resume.wait_id, accepted.wait_id);
+  assert(resumed.ok(), `resume HTTP ${resumed.status()}`);
+  await panel.getByText(/Generation 2/).first().waitFor();
+  assert.equal(cli('show', id).claim.authority_generation, 2);
+  assert.match(readFileSync(root + '/messages', 'utf8'), /source=human-resume/);
+  writeFileSync(root + '/gone', '');
+  cli('note', id, 'Check the tracked attempt again.');
+  await panel.getByText('Absent', { exact: true }).waitFor();
+  assert.equal(await button(panel, 'Send message').count(), 0);
+  assert.equal(new URL(page.url()).hash, hash);
 }

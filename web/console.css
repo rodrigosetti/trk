@@ -88,6 +88,24 @@ aside { position: sticky; top: 72px; max-height: calc(100dvh - 90px); overflow: 
 #back { display: inline-block; font-size: .92rem; }
 .activity { margin-top: .8rem; padding-top: .8rem; border-top: 1px solid var(--line); font-size: .92rem; }
 .activity .hint { font-size: .82rem; }
+.sessions { margin: 1rem 0; padding: .85rem; border: 1px solid #c8ddd6; background: #f4faf7; border-radius: 9px; font-size: .93rem; }
+.sessions h2, .attempt strong { color: var(--teal); }
+.sessions h3 { margin-top: 1rem; }
+.sessions details { margin-top: .6rem; }
+.sessions .issue-actions { margin: .75rem 0; }
+.sessions .outcome { margin-top: .6rem; border-top: 1px solid var(--line); }
+.sessions pre { max-height: 20rem; overflow: auto; }
+.attempt { display: grid; margin-top: .7rem; border-top: 1px solid var(--line); padding-top: .55rem; text-decoration: none; }
+.attempt:hover strong { text-decoration: underline; text-underline-offset: .2em; }
+.attempt code, .run-id { font-size: .86rem; }
+.signals { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: .4rem; margin: .85rem 0; }
+.signals div { background: white; border-radius: 6px; padding: .5rem .65rem; border: 1px solid var(--line); }
+.signals dt { margin: 0; font-size: .73rem; }
+.signals dd { font-weight: 600; }
+.launch-plan { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .55rem .85rem; padding-top: .75rem; }
+.launch-plan dt { margin: 0; letter-spacing: normal; font-size: .92rem; }
+.launch-plan dd { grid-column: 2; }
+.launch-plan code { font-size: .9rem; }
 body:has(dialog[open]) { overflow: hidden; }
 dialog {
   color: inherit;
@@ -141,6 +159,8 @@ dialog .pair { margin: auto; border: none; }
 }
 @media (max-width: 520px) {
   .heading .actions { margin-left: 0; }
+  .launch-plan { display: block; padding-top: 0; }
+  .launch-plan dt { margin-top: .55rem; }
   dialog { width: 100vw; max-height: 100dvh; border-radius: 0; }
   .editor :is(input, select, textarea) { font-size: 16px; }
   .editor-title { padding-block: .7rem; }

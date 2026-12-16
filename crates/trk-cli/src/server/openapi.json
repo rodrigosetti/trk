@@ -2,11 +2,63 @@
   "openapi": "3.1.0",
   "info": {
     "title": "trk local API",
-    "version": "1.2.0",
-    "description": "Use a bearer from this home on its private Unix socket (Host: localhost, no Origin) or exact paired loopback origin (Origin required for writes). Socket reads without credentials use filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
+    "version": "1.3.0",
+    "description": "Use a bearer from this home on its private Unix socket (Host: localhost, no Origin) or exact paired browser origin (Origin required for writes). Socket reads without credentials use filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
   },
   "security": [{"session": []}],
   "paths": {
+    "/api/v1/run-preview": {
+      "post": {
+        "operationId": "previewRun", "summary": "Paired human only. Omit destination for choices. Submit the chosen destination for a bound preview; no claim or launch.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {
+          "type": "object", "additionalProperties": false, "required": ["issue"], "properties": {"issue": {"type": "string"}, "destination": {"$ref": "#/components/schemas/Destination"}}
+        }}}},
+        "responses": {"200": {"description": "Compact launch plan and trusted configuration sources", "content": {"application/json": {"schema": {
+          "allOf": [{"$ref": "#/components/schemas/RunPlan"}], "required": ["profiles", "manifests"], "properties": {
+            "profiles": {"type": "array", "items": {"type": "object", "required": ["name", "rex"], "properties": {"name": {"type": "string"}, "rex": {"type": "boolean"}}}},
+            "manifests": {"type": "array", "items": {"type": "object"}}, "destination": {"$ref": "#/components/schemas/Destination"}, "approval": {"type": "string"}
+          }
+        }}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/v1/session-actions": {
+      "post": {
+        "operationId": "sessionAction", "summary": "Human only except managed wait on the assigned issue. No chat reporting or replacement launches.",
+        "parameters": [{"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "format": "uuid", "description": "Canonical lowercase UUIDv4 per intent"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SessionAction"}}}},
+        "responses": {
+          "200": {"description": "Launch, wait or steering receipt. Delivered means launcher delivery, never harness acknowledgement.", "content": {"application/json": {"schema": {"oneOf": [
+            {"$ref": "#/components/schemas/RunPlan"},
+            {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}},
+            {"type": "object", "required": ["run_id"], "additionalProperties": false, "properties": {"run_id": {"type": "string"}, "delivered": {"const": true}, "outcome": {"const": "resumed"}}}
+          ]}}}},
+          "409": {"description": "Stale preview, conflict or outcome_unknown. Inspect history; never repeat an uncertain external action with another key."},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/sessions": {
+      "get": {"operationId": "sessions", "responses": {"200": {"description": "Active and waiting sessions", "content": {"application/json": {"schema": {"type": "array", "items": {
+        "type": "object", "required": ["issue", "state", "actor", "claim_authority"], "properties": {"issue": {"type": "string"}, "state": {"type": "string"}, "actor": {"type": "string"}, "claim_authority": {"type": "string"}, "diagnostics": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Run"}]}}
+      }}}}}}}
+    },
+    "/api/v1/issues/{id}/runs": {
+      "get": {"operationId": "runs", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Durable attempts oldest first; only the current run is probed", "content": {"application/json": {"schema": {
+          "type": "object", "required": ["runs", "current", "can_wait"], "properties": {
+            "runs": {"type": "array", "items": {"$ref": "#/components/schemas/Run"}}, "can_wait": {"type": "boolean"},
+            "current": {"type": ["object", "null"], "required": ["run_id", "generation"], "properties": {"run_id": {"type": "string"}, "generation": {"type": "integer"}, "wait_id": {"type": ["string", "null"]}}}
+          }
+        }}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/v1/issues/{id}/gates": {
+      "get": {"operationId": "gates", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Eligible gate declarations and typed input constraints, without running handlers", "content": {"application/json": {"schema": {
+          "type": "object", "required": ["issue", "manual", "gates"], "properties": {"issue": {"type": "string"}, "manual": {"type": "object"}, "gates": {"type": "array", "items": {"type": "object", "required": ["name", "reference", "parameters", "purpose", "constraints"]}}}
+        }}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
     "/api/v1/bootstrap": {
       "post": {
         "operationId": "bootstrap", "summary": "Private socket only: request a one-use code valid for 60 seconds", "security": [],
@@ -129,6 +181,36 @@
     "securitySchemes": {"session": {"type": "http", "scheme": "bearer"}},
     "responses": {"Error": {"description": "400/422 invalid input, 401 unauthenticated, 403 denied, 404 not found, 503 busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}},
     "schemas": {
+      "Destination": {"type": "object", "additionalProperties": false, "required": ["profile"], "properties": {
+        "profile": {"type": "string", "description": "Profile in the issue's effective launcher.use"},
+        "session_id": {"type": "string", "description": "Full session:UUID required for Rex, forbidden otherwise"}
+      }},
+      "RunPlan": {"type": "object", "required": ["issue", "workspace", "routing", "status", "run_id", "briefing_delivery"], "properties": {
+        "issue": {"type": "string"}, "run_id": {"type": ["string", "null"]}, "status": {"enum": ["preview", "started"]},
+        "workspace": {"type": "object", "required": ["kind", "cwd"]}, "routing": {"type": "object", "required": ["workflow", "landing"]},
+        "briefing_delivery": {"enum": ["not_started", "launcher_delivered", "harness_invocation", "not_delivered"]}
+      }},
+      "Run": {"type": "object", "required": ["id", "issue_id", "phase", "authority_generation", "claim_authority", "delivery"], "properties": {
+        "id": {"type": "string"}, "issue_id": {"type": "string"}, "phase": {"type": "string"}, "authority_generation": {"type": "integer"},
+        "claim_authority": {"type": "string"}, "terminal_presence": {"type": ["boolean", "null"]}, "harness_ready": {"type": ["boolean", "null"]},
+        "waiting": {"type": ["object", "null"]}, "delivery": {"type": "object"}, "result": {"type": "object"}
+      }},
+      "RunTarget": {"type": "object", "required": ["issue", "run_id", "generation"], "properties": {
+        "issue": {"type": "string"}, "run_id": {"type": "string"}, "generation": {"type": "integer"}
+      }},
+      "SessionAction": {"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false, "properties": {
+        "launch": {"type": "object", "additionalProperties": false, "required": ["issue", "destination", "approval"], "properties": {
+          "issue": {"type": "string"}, "destination": {"$ref": "#/components/schemas/Destination"}, "approval": {"type": "string", "description": "Opaque approval from an explicit run preview on this server"}
+        }},
+        "send": {"allOf": [{"$ref": "#/components/schemas/RunTarget"}, {"$ref": "#/components/schemas/Message"}], "required": ["message"], "unevaluatedProperties": false},
+        "focus": {"allOf": [{"$ref": "#/components/schemas/RunTarget"}], "unevaluatedProperties": false},
+        "resume": {"allOf": [{"$ref": "#/components/schemas/RunTarget"}, {"$ref": "#/components/schemas/Message"}], "required": ["message", "wait_id"], "properties": {
+          "wait_id": {"type": "string"}, "allow_pass_wake": {"type": "boolean", "default": false}
+        }, "unevaluatedProperties": false},
+        "wait": {"allOf": [{"$ref": "#/components/schemas/Target"}], "required": ["reason"], "properties": {
+          "reason": {"type": "string"}, "gate": {"type": "string"}, "params": {"type": "object"}, "on_pass": {"enum": ["wake", "close"]}, "every": {"type": "string"}
+        }, "unevaluatedProperties": false}
+      }},
       "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}}}},
       "Principal": {"type": "object", "required": ["kind"], "properties": {
         "kind": {"enum": ["reader", "human", "managed"]}, "actor": {"type": "string"}, "role": {"type": "string"},

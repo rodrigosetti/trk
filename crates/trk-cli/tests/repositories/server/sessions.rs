@@ -1,0 +1,448 @@
+//! Real HTTP + CLI and isolated launcher protocols. No installed terminal or agent.
+use super::issues::post;
+use super::*;
+
+const ISSUE: &str = "00001";
+const TARGET: &str = "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const CALLER: &str = "block:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+fn fixture() -> Fixture {
+    let e = Fixture::installed(&["install", "--minimal"]);
+    let config = trk_core::seed::BUNDLE_CONFIG
+        .replace("{{COMPOSITION}}", "local")
+        .replace("{{EMAIL_LINE}}", "email = 'owner@example.org'")
+        .replace(
+            "use = [\"herdr\", \"hc\", \"tmux\"]",
+            "use = ['rex', 'herdr', 'hc', 'tmux']",
+        )
+        .replace("send_delay = 5", "send_delay = 0");
+    fs::write(
+        e.root.join("tracker/config.toml"),
+        format!(
+            "{config}\n[launcher.profiles.rex]\ndriver='rex'\nserver='unix:///fixture/rex.sock'\n"
+        ),
+    )
+    .unwrap();
+    let repo = e.init("primary", "main");
+    e.create(&repo, ".", "Browser launch", &["--id", ISSUE]);
+    let tools = e.root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    for (name, script) in [
+        ("rex", include_str!("../../cli/rex_server.py")),
+        ("omp", "#!/bin/sh\nexec sleep 20\n"),
+        (
+            "tmux",
+            r#"#!/bin/sh
+set -eu
+[ -z "${REX_BLOCK-}${REX_SERVER-}${REX_CLIENT-}${TRK_RUN_ID-}${TRK_ACTOR-}" ] || exit 9
+cd "$TRK_TEST_REX"
+case "$1" in
+-V) echo fixture ;;
+new-session) echo start >> starts; echo '$47' ;;
+has-session) [ "$3" = '$47' ] ;;
+send-keys) [ "$3" = '$47' ]; printf '%s\n' "$5" >> messages ;;
+switch-client) echo "$3" > focused ;;
+*) exit 1 ;;
+esac
+"#,
+        ),
+        (
+            "hc",
+            r#"#!/bin/sh
+set -eu
+cd "$TRK_TEST_REX"
+case "$1" in
+ls) echo '{"terminals":[]}' ;;
+run) echo start >> starts; echo '{"address":"hc/42"}' ;;
+send) printf '%s\n%s\n' "$2" "$3" >> messages ;;
+*) exit 1 ;;
+esac
+"#,
+        ),
+        (
+            "herdr-app",
+            r#"#!/bin/sh
+set -eu
+cd "$TRK_TEST_REX"
+case "$1:${2-}" in
+ls:) if [ -e ui ]; then cat ui; else echo '{"spaces":[]}'; fi ;;
+do:space.new)
+    [ "$3" = --name ] && [ "$5" = --folder ]
+    echo start >> starts
+    printf '{"spaces":[{"id":"test","name":"%s","folder":"%s","tabs":[{"id":"t","terminals":[{"pane":"p","terminal":"herdr/41"}]}]}]}' "$4" "$6" > ui
+    echo '{"space":"test","tab":"t","terminal":"herdr/41"}' ;;
+do:space.select|do:tab.select) ;;
+do:pane.focus) echo "$4" > focused ;;
+*) exit 1 ;;
+esac
+"#,
+        ),
+    ] {
+        let path = tools.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(e.root.join("state"), json!({
+        "calls":[], "requests":[], "windows":[], "blocks":[], "sessions":[], "closed_blocks":[],
+        "session_targets":[{"kind":"session","session_id":TARGET}],
+        "caller_target":{"kind":"block","block_id":CALLER,"session_id":"session:cccccccc-cccc-4ccc-8ccc-cccccccccccc", "window_id":"window:dddddddd-dddd-4ddd-8ddd-dddddddddddd"}
+    }).to_string()).unwrap();
+    e
+}
+
+fn server(e: &Fixture) -> (Process, String) {
+    let mut server = Process(
+        e.cli(&e.root)
+            .args(["server", "run"])
+            .env("PATH", format!("{}/tools:/usr/bin:/bin", e.root.display()))
+            .env("TRK_TEST_REX", &e.root)
+            .env("REX_BLOCK", CALLER)
+            .env("REX_CLIENT", "not-a-browser")
+            .env("REX_SERVER", "wrong")
+            .env("TRK_RUN_ID", "not-the-operator")
+            .env("TRK_AUTHORITY_GENERATION", "91")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let ready = startup(&mut server);
+    assert_eq!(ready["ok"], true, "{ready}");
+    (server, human(e, ready["data"]["origin"].as_str().unwrap()))
+}
+
+fn action(e: &Fixture, token: &str, id: &str, body: &Value, status: u16) -> Value {
+    request(
+        curl(e, SOCKET, "session-actions").args([
+            "-H",
+            &format!("Idempotency-Key: {id}"),
+            "--json",
+            &body.to_string(),
+        ]),
+        token,
+        status,
+    )
+}
+
+fn preview(e: &Fixture, token: &str, destination: Value) -> Value {
+    let data = post(
+        e,
+        token,
+        "run-preview",
+        &json!({"issue": ISSUE,"destination":destination}),
+        200,
+    );
+    assert_eq!(data["workspace"]["worktree"], data["workspace"]["cwd"]);
+    assert!(data["workspace"]["cwd"].as_str().unwrap().ends_with(ISSUE));
+    assert_eq!(data["routing"]["landing"], "local_merge");
+    assert_eq!(
+        data["repository"]["primary_root"],
+        e.root.join("primary").to_str().unwrap()
+    );
+    assert!(!data["manifests"].as_array().unwrap().is_empty());
+    assert_eq!(data["destination"], destination);
+    json!({"launch":{"issue":ISSUE,"destination":destination,"approval":data["approval"]}})
+}
+
+fn runs(e: &Fixture, token: &str) -> Value {
+    request(&mut curl(e, SOCKET, "issues/00001/runs"), token, 200)
+}
+
+fn state(e: &Fixture) -> Value {
+    serde_json::from_slice(&fs::read(e.root.join("state")).unwrap()).unwrap()
+}
+
+#[test]
+fn explicit_legacy_profiles_never_fall_through_or_attach_and_receipts_survive_restart() {
+    for (profile, terminal) in [("tmux", "$47"), ("hc", "hc/42"), ("herdr", "herdr/41")] {
+        let e = fixture();
+        let (first, token) = server(&e);
+        let launch = preview(&e, &token, json!({"profile":profile}));
+        let id = key();
+        let receipt = action(&e, &token, &id, &launch, 200);
+        assert_eq!(receipt["launcher"], profile);
+        assert_eq!(receipt["terminal"], terminal);
+        assert_eq!(local(&e, "issues/00001")["claim"]["on_behalf_of"], OWNER);
+        drop(first);
+        let (_second, token) = server(&e);
+        assert_eq!(receipt, action(&e, &token, &id, &launch, 200));
+        assert_eq!(
+            fs::read_to_string(e.root.join("starts")).unwrap(),
+            "start\n"
+        );
+        let run = &receipt["run_id"];
+        assert_eq!(runs(&e, &token)["current"]["run_id"], *run);
+        assert_eq!(local(&e, "sessions")[0]["diagnostics"]["id"], *run);
+        let send =
+            json!({"send":{"issue":ISSUE,"run_id":run,"generation":1,"message":"Steer once"}});
+        action(&e, &token, &id, &send, 409);
+        let send_id = key();
+        for _ in 0..2 {
+            let sent = action(&e, &token, &send_id, &send, 200);
+            assert_eq!(sent, json!({"run_id":run,"delivered":true}));
+        }
+        let messages = fs::read_to_string(e.root.join("messages")).unwrap();
+        assert_eq!(messages.matches("Steer once").count(), 1);
+        assert!(
+            messages.contains("[trk-delivery source=trk-send actor=\"human:owner@example.org\"]")
+        );
+        if profile != "tmux" {
+            assert!(messages.contains(terminal));
+        }
+        let focus = json!({"focus":{"issue":ISSUE,"run_id":run,"generation":1}});
+        action(
+            &e,
+            &token,
+            &key(),
+            &focus,
+            if profile == "hc" { 409 } else { 200 },
+        );
+        if profile != "hc" {
+            assert_eq!(
+                fs::read_to_string(e.root.join("focused")).unwrap().trim(),
+                terminal
+            );
+        }
+    }
+}
+
+#[test]
+fn readers_cannot_probe_launchers_or_submit_session_actions() {
+    let e = Fixture::new();
+    fs::write(
+        e.root.join("tracker/config.toml"),
+        "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
+    )
+    .unwrap();
+    let (_server, origin) = serve(&e);
+    let reader = exchange(&e, &origin, &origin, &code(&e, &origin), 200);
+    let reader = reader["token"].as_str().unwrap();
+    assert_eq!(
+        request(&mut curl(&e, &origin, "session"), reader, 200)["kind"],
+        "reader"
+    );
+    for path in ["sessions", "issues/00001/runs", "issues/00001/gates"] {
+        request(&mut curl(&e, &origin, path), reader, 403);
+    }
+    for path in ["run-preview", "session-actions"] {
+        request(
+            curl(&e, &origin, path).args(["-H", &format!("Origin: {origin}"), "--json", "{}"]),
+            reader,
+            403,
+        );
+    }
+}
+
+#[test]
+fn wait_is_generation_bound_and_only_a_human_may_resume_the_exact_accepted_wait() {
+    let e = fixture();
+    let (_server, owner) = server(&e);
+    let launch = preview(&e, &owner, json!({"profile":"tmux"}));
+    let started = action(&e, &owner, &key(), &launch, 200);
+    let run = &started["run_id"];
+    let delegated = operation(
+        &e,
+        &owner,
+        &key(),
+        &json!({"delegate":{"run_id":run,"generation":1}}),
+        200,
+    );
+    let agent = delegated["token"].as_str().unwrap();
+    action(&e, agent, &key(), &launch, 403);
+    post(&e, agent, "run-preview", &json!({"issue":ISSUE}), 403);
+    assert_eq!(runs(&e, agent)["can_wait"], true);
+    assert_eq!(runs(&e, &owner)["can_wait"], false);
+    let gates = local(&e, "issues/00001/gates");
+    assert!(
+        gates["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "timer")
+    );
+    let revision = local(&e, "issues/00001")["revision"].take();
+    let wait = json!({"wait":{"issue":ISSUE, "revision":revision, "reason":"Check after cooldown", "gate":"timer", "params":{"after":"20m"}, "on_pass":"wake"}});
+    action(&e, &owner, &key(), &wait, 403);
+    let mut forged = wait.clone();
+    forged["wait"]["context"] = json!({"branch":"other"});
+    action(&e, agent, &key(), &forged, 422);
+    action(&e, agent, &key(), &wait, 200);
+    let history = runs(&e, &owner);
+    let accepted = &history["runs"][0]["waiting"];
+    assert_eq!(accepted["kind"], "gated");
+    let mut resume = json!({"resume":{"issue":ISSUE, "run_id":run, "generation":1,"wait_id":accepted["wait_id"], "message":"Continue"}});
+    action(&e, agent, &key(), &resume, 403);
+    let mut chat = resume.clone();
+    chat["resume"]["chat_reply"] = true.into();
+    action(&e, &owner, &key(), &chat, 422);
+    let send =
+        json!({"send":{"issue":ISSUE,"run_id":run,"generation":1,"message":"Not authorization"}});
+    action(&e, &owner, &key(), &send, 200);
+    let detail = local(&e, "issues/00001");
+    assert_eq!(detail["waiting"]["wait_id"], accepted["wait_id"]);
+    assert_eq!(detail["waiting"]["context"], accepted["context"]);
+    let manual = json!({"wait":{"issue":ISSUE, "revision":detail["revision"], "reason":"Need human decision"}});
+    let id = key();
+    action(&e, &owner, &id, &manual, 200);
+    action(&e, &owner, &id, &manual, 200);
+    action(&e, &owner, &key(), &manual, 409);
+    action(&e, &owner, &key(), &resume, 403);
+    let waiting = runs(&e, &owner);
+    assert_ne!(waiting["current"]["wait_id"], accepted["wait_id"]);
+    resume["resume"]["wait_id"] = waiting["current"]["wait_id"].clone();
+    let resume_id = key();
+    for _ in 0..2 {
+        assert_eq!(
+            action(&e, &owner, &resume_id, &resume, 200)["delivered"],
+            true
+        );
+    }
+    assert_eq!(runs(&e, &owner)["current"]["generation"], 2);
+    action(&e, &owner, &key(), &send, 403);
+    action(
+        &e,
+        &owner,
+        &key(),
+        &json!({"focus":{"issue":ISSUE,"run_id":run,"generation":1}}),
+        403,
+    );
+    action(&e, agent, &key(), &wait, 403);
+    let messages = fs::read_to_string(e.root.join("messages")).unwrap();
+    assert_eq!(messages.matches("source=human-resume").count(), 1);
+    assert_eq!(messages.matches("Not authorization").count(), 1);
+}
+
+#[test]
+fn missing_changed_and_stale_destinations_do_not_admit_or_fall_back() {
+    let e = fixture();
+    let (_server, token) = server(&e);
+    let options = post(&e, &token, "run-preview", &json!({"issue":ISSUE}), 200);
+    assert!(options.get("approval").is_none());
+    assert!(
+        options["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "rex" && p["rex"] == true)
+    );
+    action(
+        &e,
+        &token,
+        &key(),
+        &json!({"launch":{"issue":ISSUE,"approval":"missing"}}),
+        422,
+    );
+    for destination in [
+        json!({"profile":"rex"}),
+        json!({"profile":"rex","session_id":"session:abc"}),
+        json!({"profile":"tmux","session_id":TARGET}),
+        json!({"profile":"missing"}),
+    ] {
+        post(
+            &e,
+            &token,
+            "run-preview",
+            &json!({"issue":ISSUE,"destination":destination}),
+            400,
+        );
+    }
+    let launch = preview(&e, &token, json!({"profile":"rex","session_id":TARGET}));
+    fs::write(e.root.join("mode"), "wrong-instance").unwrap();
+    action(&e, &token, &key(), &launch, 409);
+    fs::write(e.root.join("mode"), "").unwrap();
+    let mut gone = state(&e);
+    gone["session_targets"] = json!([]);
+    fs::write(e.root.join("state"), gone.to_string()).unwrap();
+    action(&e, &token, &key(), &launch, 422);
+    let legacy = preview(&e, &token, json!({"profile":"tmux"}));
+    let config = e.root.join("tracker/config.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("verify = \"\"", "verify = 'exit 88'"),
+    )
+    .unwrap();
+    action(&e, &token, &key(), &legacy, 409);
+    assert_eq!(local(&e, "issues/00001")["state"], "open");
+    assert_eq!(state(&e)["windows"], json!([]));
+    assert!(!e.root.join("starts").exists());
+}
+
+#[test]
+fn lost_rex_creation_reply_is_never_replayed() {
+    let e = fixture();
+    let (first, token) = server(&e);
+    let launch = preview(&e, &token, json!({"profile":"rex","session_id":TARGET}));
+    fs::write(e.root.join("mode"), "lost-before-registration").unwrap();
+    let id = key();
+    assert_eq!(
+        action(&e, &token, &id, &launch, 409)["error"]["code"],
+        "outcome_unknown"
+    );
+    drop(first);
+    let (_second, token) = server(&e);
+    assert_eq!(
+        action(&e, &token, &id, &launch, 409)["error"]["code"],
+        "outcome_unknown"
+    );
+    action(&e, &token, &key(), &launch, 409);
+    assert_eq!(state(&e)["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(local(&e, "issues/00001")["state"], "claimed");
+    assert!(runs(&e, &token)["current"].is_null());
+}
+
+#[test]
+fn explicit_rex_session_and_supervisor_survive_server_exit_and_caller_move() {
+    let e = fixture();
+    struct Children<'a>(&'a Fixture);
+    impl Drop for Children<'_> {
+        fn drop(&mut self) {
+            if let Some(pids) = state(self.0)["pids"].as_array() {
+                for pid in pids {
+                    // SAFETY: rex_server.py spawns each fixture supervisor in its own group.
+                    unsafe {
+                        libc::kill(-(pid.as_i64().unwrap() as i32), libc::SIGKILL);
+                    }
+                }
+            }
+        }
+    }
+    let _children = Children(&e);
+    let (first, token) = server(&e);
+    let launch = preview(&e, &token, json!({"profile":"rex","session_id":TARGET}));
+    let mut moved = state(&e);
+    moved["caller_target"]["session_id"] = "session:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee".into();
+    fs::write(e.root.join("state"), moved.to_string()).unwrap();
+    let started = action(&e, &token, &key(), &launch, 200);
+    drop(first);
+    let (_second, token) = server(&e);
+    let history = runs(&e, &token);
+    let run = &started["run_id"];
+    assert_eq!(history["current"]["run_id"], *run);
+    assert_eq!(history["runs"][0]["rex"]["session_id"], TARGET);
+    assert_eq!(history["runs"][0]["terminal_presence"], true);
+    assert!(history["runs"][0]["worker"].is_null());
+    action(
+        &e,
+        &token,
+        &key(),
+        &json!({"focus":{"issue":ISSUE,"run_id":run,"generation":1}}),
+        200,
+    );
+    action(
+        &e,
+        &token,
+        &key(),
+        &json!({"send":{"issue":ISSUE,"run_id":run,"generation":1,"message":"Still here"}}),
+        200,
+    );
+    let now = state(&e);
+    assert_eq!(now["selected_session"], TARGET);
+    assert_eq!(now["terminal_inputs"][0]["block_id"], started["terminal"]);
+    assert_eq!(now["terminal_inputs"][1]["key"], "enter");
+    assert_eq!(now["windows"].as_array().unwrap().len(), 1);
+    assert!(!now["requests"].to_string().contains(CALLER));
+    let pid = now["pids"][0].as_i64().unwrap() as i32;
+    // SAFETY: signal zero only checks existence of the fixture supervisor.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+}

@@ -1,0 +1,260 @@
+//! Terminal controls use a recorded run, never a name from HTTP.
+use super::*;
+use crate::{gates as discovery, launcher, render::Out, run, run_status};
+use axum::extract::Request;
+use axum::middleware::{Next, from_fn};
+use axum::routing::post;
+use serde_json::{Value, json};
+use trk_app::launch::Preview as RunPreview;
+use trk_app::sessions::{Action, Pass, Wait, can_wait};
+
+pub(super) fn router() -> Router<Service> {
+    Router::new()
+        .route("/api/v1/sessions", get(index))
+        .route("/api/v1/issues/{id}/runs", get(history))
+        .route("/api/v1/issues/{id}/gates", get(gates))
+        .route("/api/v1/run-preview", post(preview))
+        .route("/api/v1/session-actions", post(action))
+        .route_layer(from_fn(operator_access))
+}
+
+// The outer guard enforces origin, credential validity and socket-only
+// unauthenticated reads. Do not probe launchers on behalf of a reader.
+async fn operator_access(
+    Extension(Access(session)): Extension<Access>,
+    request: Request,
+    next: Next,
+) -> Result<Response, Failure> {
+    if session.is_some_and(|s| matches!(s.principal, Principal::Reader)) {
+        return Err(Failure(StatusCode::FORBIDDEN, "not_permitted"));
+    }
+    Ok(next.run(request).await)
+}
+
+async fn index(State(service): State<Service>) -> Result<Response, Failure> {
+    service
+        .call(|r| {
+            Ok(json(encode(&run::session_rows(
+                &r.env.reload()?,
+                &r.store,
+            )?)?))
+        })
+        .await
+}
+
+async fn history(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    Extension(Access(session)): Extension<Access>,
+) -> Result<Response, Failure> {
+    service.call(move |r| {
+        let env = r.env.reload()?;
+        r.store.read(None, |c| {
+            let issue = c.issue(&c.resolve_id(&id)?)?;
+            let claim = c.session_claim(&id)?;
+            let may_wait = session.as_ref().is_some_and(|s| can_wait(&s.principal, &id, issue.state, claim.as_ref().filter(|x| x.released_at.is_none())));
+            let mut current = None;
+            let mut runs = Vec::new();
+            for record in c.run_history(&id)? {
+                let selected = claim.as_ref().is_some_and(|x| x.run_id.as_ref() == Some(&record.id)
+                    && x.authority_generation == Some(record.authority_generation) && record.ended_at.is_none());
+                // Don't repeatedly probe historical terminals on every SSE frame.
+                let status = run_status::inspect_with_probes(&env, c, record, selected)?;
+                if selected && (status.claim_authority == "claimed" || status.waiting.is_some())
+                    && matches!(status.record.phase.as_str(), "started" | "waiting") {
+                    let wait_id = status.waiting.as_ref().and_then(|w| w.accepted.as_ref()).map(|w| &w.wait_id);
+                    current = Some(json!({"run_id":status.record.id, "generation":status.record.authority_generation, "wait_id":wait_id}));
+                }
+                runs.push(status);
+            }
+            #[derive(Serialize)]
+            struct History { runs: Vec<run_status::RunStatus>, current: Option<Value>, can_wait: bool }
+            Ok(json(encode(&History {runs, current, can_wait: may_wait})?))
+        })
+    }).await
+}
+
+async fn gates(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+) -> Result<Response, Failure> {
+    service
+        .call(move |r| {
+            let gates = discovery::for_issue_from_store(&r.env.reload()?, &id, &r.store)?;
+            Ok(json(encode(&gates)?))
+        })
+        .await
+}
+
+async fn preview(
+    State(service): State<Service>,
+    Extension(session): Extension<Arc<Session>>,
+    Json(request): Json<RunPreview>,
+) -> Result<Json<Value>, Failure> {
+    service
+        .call(move |r| {
+            let actor = human(&session)?;
+            let mut env = r.env.reload()?;
+            env.actor = Some(actor.to_owned());
+            run::browser_preview(&env, &r.store, &request).map(Json)
+        })
+        .await
+}
+
+fn prepare_gate(env: &Env, wait: &Wait, gate: &str) -> Result<(discovery::Admission, Option<Env>)> {
+    let params = discovery::Parameters::Typed(&wait.params);
+    let pass = wait.on_pass.as_ref().map(|p| match p {
+        Pass::Wake => "wake",
+        Pass::Close => "close",
+    });
+    discovery::accept(
+        env,
+        &wait.issue,
+        gate,
+        params,
+        None,
+        pass,
+        wait.every.as_deref(),
+    )
+}
+
+async fn action(
+    State(service): State<Service>,
+    Extension(session): Extension<Arc<Session>>,
+    headers: HeaderMap,
+    Json(op): Json<Action>,
+) -> Result<Json<Value>, Failure> {
+    let id = request_id(&headers)?;
+    service
+        .call(move |r| {
+            let principal = &session.principal;
+            let actor = op.actor(principal)?;
+            if !session.active() {
+                return Err(Error::new(Code::NotPermitted, "session ended"));
+            }
+            let (writer, base) = r.writer()?;
+            let mut env = base.reload()?;
+            env.actor = Some(actor.to_owned());
+            // Resolve only authorized gate submissions, outside the write lock. A
+            // committed receipt still wins if today's catalog no longer admits it.
+            let admission = if let Action::Wait(wait) = &op
+                && let Some(gate) = &wait.gate
+            {
+                Some(
+                    writer
+                        .read(None, |c| {
+                            principal.validate(c)?;
+                            let issue = c.issue(&c.resolve_id(&wait.issue)?)?;
+                            if !can_wait(
+                                principal,
+                                &wait.issue,
+                                issue.state,
+                                c.active_claim(&wait.issue)?.as_ref(),
+                            ) {
+                                return Err(Error::new(Code::NotPermitted, "not the claimant"));
+                            }
+                            Ok(())
+                        })
+                        .and_then(|_| prepare_gate(&env, wait, gate)),
+                )
+            } else {
+                None
+            };
+            let selected = admission
+                .as_ref()
+                .and_then(|a| a.as_ref().ok())
+                .and_then(|(_, selected)| selected.as_ref());
+            let opts = selected.unwrap_or(&env).installation_opts()?;
+            let prior = std::mem::replace(&mut writer.opts, opts);
+            let result = op.reserve(
+                writer,
+                principal,
+                id,
+                || session.active(),
+                |c, reason| admission.expect("named wait")?.0.write(c, reason),
+            );
+            writer.opts = prior;
+            let result = result?;
+            let unknown = || Failure(StatusCode::CONFLICT, "outcome_unknown");
+            Ok(match result {
+                Outcome::Recorded(data) => Ok(Json(data)),
+                Outcome::Conflict => Err(Failure(StatusCode::CONFLICT, "request_id_conflict")),
+                Outcome::Uncertain => Err(unknown()),
+                Outcome::Dispatch(()) => {
+                    human(&session)?;
+                    let data = match dispatch(&env, writer, &op) {
+                        Ok(data) => data,
+                        Err(Error::Coded(e))
+                            if e.detail
+                                .get("launch_outcome")
+                                .is_some_and(|s| s == "unconfirmed") =>
+                        {
+                            return Ok(Err(unknown()));
+                        }
+                        Err(e) if e.code() == Code::Internal => return Ok(Err(unknown())),
+                        Err(e) => return Err(e),
+                    };
+                    writer.record_dispatch(id, &op.binding(principal), &data)?;
+                    Ok(Json(data))
+                }
+            })
+        })
+        .await?
+}
+
+fn dispatch(env: &Env, store: &Store, op: &Action) -> Result<Value> {
+    match op {
+        Action::Wait(_) => unreachable!("database operation"),
+        Action::Launch(request) => run::browser_launch(env, store, request),
+        Action::Resume {
+            issue,
+            run_id,
+            wait_id,
+            message,
+            allow_pass_wake,
+            ..
+        } => {
+            // resume checks this immutable wait again under the queue lock,
+            // fences restoration by claim + revision and compensates a failed send.
+            run::resume(env, issue, message, *allow_pass_wake, false, Some(wait_id))?;
+            Ok(json!({"run_id":run_id,"delivered":true,"outcome":"resumed"}))
+        }
+        Action::Send { run_id, .. } | Action::Focus { run_id, .. } => {
+            let unavailable = || Error::new(Code::InvalidState, "no local terminal route");
+            let (claim, route, rex) = store.read(None, |c| {
+                let claim = op.target(c)?;
+                let record = c.run_record(run_id)?;
+                let route = launcher::for_run(env, c, &record)?.ok_or_else(unavailable)?;
+                Ok((claim, route, record.rex))
+            })?;
+            if claim.host.is_none() || claim.host.as_deref() != trk_core::system::hostname() {
+                return Err(unavailable());
+            }
+            let terminal = claim
+                .terminal
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(unavailable)?;
+            if let Action::Send { issue, message, .. } = op {
+                if let Out::Silent(_) = run::send_to(env, issue.clone(), claim, route, message)? {
+                    return Err(unavailable());
+                }
+                Ok(json!({"run_id":run_id,"delivered":true}))
+            } else {
+                // Never fall back to interactive attach on the HTTP server.
+                let focused = if let Some(rex) = rex {
+                    crate::rex::focus(&rex)?;
+                    true
+                } else if route.is_herdr() && route.profile.focus.is_none() {
+                    crate::herdr::focus_in_window(terminal, None).map_err(|_| unavailable())?
+                } else {
+                    route.focus(terminal)?
+                };
+                if !focused {
+                    return Err(unavailable());
+                }
+                Ok(json!({"run_id":run_id}))
+            }
+        }
+    }
+}
