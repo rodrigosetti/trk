@@ -51,8 +51,9 @@ configured [launcher and harness](launchers.md).
    stdout. The code is shown only when stderr is a terminal. Don't log
    terminal output or paste the code into a URL. A paired page can use
    the [local write API](json.md#local-api) as the configured home user.
-   Run the same command in another terminal for a fresh code after reload,
-   expiry (one hour) or opening an issue link in a new tab.
+   Reloading the paired tab keeps it connected while the session is valid.
+   Run the same command in another terminal for a fresh code after expiry
+   (one hour), server restart or opening an independent tab.
 4. Look for **Live**. Expand queue and worker health, or combine repository
    and epic filters. A repository scope lists only epics with issues in that
    scope (including closed issues); changing scope clears an epic that no
@@ -126,8 +127,9 @@ ordinary dashboard and `server run` stay local and don't need Tailscale.
    address in a current browser connected to the tailnet. Don't bypass
    certificate warnings. Transfer the separate terminal code privately
    and enter it within 60 seconds. Only the URL goes to stdout.
-4. For another device, a reload or expiry after one hour, repeat the
-   same command in another terminal. It reuses the running tailnet
+4. Reloading the paired tab keeps it connected while the session is valid.
+   For another device, an independent tab or expiry after one hour, repeat
+   the same command in another terminal. It reuses the running tailnet
    dashboard and gives a new one-use code only on terminal stderr.
    Local codes won't work. Look for **Live**, choose filters and open
    issues as on the local dashboard.

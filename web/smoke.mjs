@@ -164,24 +164,39 @@ timetable = "Verify the published timetable."
   page.setDefaultTimeout(6500);
   const errors = [];
   const requests = [];
+  let exchanges = 0;
   page.on('pageerror', error => errors.push(error.message));
-  page.on('request', request => requests.push(request.url()));
+  page.on('request', request => {
+    requests.push(request.url());
+    if (request.method() === 'POST' && request.url() === url + 'api/v1/session') exchanges++;
+  });
   page.on('dialog', dialog => { errors.push(dialog.message()); void dialog.dismiss(); });
   const pair = async value => {
     await page.getByLabel('Pairing code').fill(value);
     const [response] = await Promise.all([
-      page.waitForResponse(response => response.url() === url + 'api/v1/session'),
+      page.waitForResponse(response =>
+        response.request().method() === 'POST' && response.url() === url + 'api/v1/session'),
       page.getByRole('button', { name: 'Open dashboard' }).click(),
     ]);
     assert.equal(response.status(), 200, `${engine.name()} pairing POST failed`);
     await page.getByText('Live', { exact: true }).waitFor();
+    return (await response.json()).token;
   };
   const document = await page.goto(url);
+  await page.getByLabel('Pairing code').waitFor();
   assert.equal(await document.headerValue('referrer-policy'), 'no-referrer');
   if (tailnet) {
     await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
   }
-  await pair(secret);
+  const bearer = await pair(secret);
+  for (let i = 0; i < 2; i++) {
+    const live = page.getByText('Live', { exact: true });
+    const prompt = page.getByLabel('Pairing code');
+    await page.reload();
+    await live.or(prompt).first().waitFor();
+    assert(await live.isVisible(), 'valid session must go live instead of prompting on reload');
+  }
+  assert.equal(exchanges, 1, 'reload must not exchange another pairing code');
   assert.deepEqual(await page.locator('section h2').allTextContents(),
     ['Needs you 0', 'In flight 1', 'Waiting 0', 'Ready 2', 'Blocked 1']);
   await page.locator('.health').getByText('stopped', { exact: true }).waitFor();
@@ -244,9 +259,8 @@ timetable = "Verify the published timetable."
   await aside.getByRole('link', { name: /Select a route/ }).click();
   await aside.getByText(unsafe, { exact: true }).waitFor();
   assert(page.url().includes('repo=' + blocked.repository.id));
-  await page.goto('about:blank');
   await page.goto(deep);
-  await pair(second);
+  await page.reload();
   await aside.getByText(unsafe, { exact: true }).waitFor();
   cli('note', first, 'Updated by CLI');
   cli('wait', busy, '--reason', 'Review the tide window');
@@ -266,14 +280,27 @@ timetable = "Verify the published timetable."
   await page.getByRole('link', { name: /Back to work/ }).click();
   await issueRow(first).waitFor();
   assert(await fits());
+  if (!tailnet) await exerciseWrites(page, blocked.repository);
+
+  const unpaired = await context.newPage();
+  await unpaired.goto(url);
+  await unpaired.getByLabel('Pairing code').waitFor({ timeout: 6500 });
   if (!tailnet) {
-    await exerciseWrites(page, blocked.repository);
+    // Revoke while the paired tab is away so startup, not a live
+    // reconnect, is what encounters and discards the stale bearer.
+    await page.goto('about:blank');
+    assert.equal(await unpaired.evaluate(async bearer => (await fetch('/api/v1/session', {
+      method: 'DELETE', credentials: 'omit', referrerPolicy: 'same-origin',
+      headers: { Authorization: `Bearer ${bearer}` },
+    })).status, bearer), 204);
+    await page.goto(deep);
+    await page.getByText(/^Session ended\./).waitFor();
+    await page.reload();
+    await page.getByLabel('Pairing code').waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0, 'rejected bearer must not be retried');
   }
-  if (reader) {
-    assert(!requests.some(path => /\/(runs|gates|run-preview|session-actions)$/.test(path)));
-  } else {
-    await exerciseSession(page, first);
-  }
+  await unpaired.close();
+  assert.equal(exchanges, 1);
   assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
   assert.deepEqual(errors, []);
   assert(requests.every(r => r === 'about:blank' || (r.startsWith(url) && !r.includes(secret) && !r.includes(second))));
@@ -281,9 +308,9 @@ timetable = "Verify the published timetable."
   assert.deepEqual(after.workers, before.workers);
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
-  const scope = reader ? 'isolated HTTPS, read-only controls'
-    : `${tailnet ? 'HTTPS' : 'local'} human, isolated launch, exact session, delivery, focus, replace wait and resume`;
-  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, unchanged automation`);
+  const scope = tailnet ? 'isolated HTTPS, read-only controls'
+    : 'local creation, lost-response replay, stale edit, checkout catalog, triage, human history, revoked session';
+  console.log(`PASS ${engine.name()} ${browser.version()}: ${scope}, install, PTY fallback, pairing, reload, CLI sync, reconnect, keyboard, scoped epic filters, deep link, escaping, narrow layout, unchanged automation`);
 } finally {
   await browser?.close();
   proxy?.close();
