@@ -216,6 +216,15 @@ impl Service {
         self.call(move |reader| reader.read(op)).await
     }
 
+    pub(super) async fn generation(&self, id: String) -> Result<i64, Failure> {
+        self.call(move |reader| {
+            reader
+                .store
+                .read(None, |c| Ok(c.run_record(&id)?.authority_generation))
+        })
+        .await
+    }
+
     pub async fn validate(&self, session: &Arc<Session>) -> Result<(), StatusCode> {
         if matches!(session.principal, Principal::Managed(_)) {
             let session = session.clone();
@@ -292,7 +301,7 @@ pub(super) async fn preview(
         .await
 }
 
-fn request_id(headers: &HeaderMap) -> Result<Uuid, Failure> {
+pub(super) fn request_id(headers: &HeaderMap) -> Result<Uuid, Failure> {
     let invalid = || Failure(StatusCode::BAD_REQUEST, "invalid_request_id");
     let key = single(headers, "idempotency-key")
         .map_err(|_| invalid())?

@@ -99,7 +99,7 @@ pub struct SourceLocation {
     pub column: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct ImportHop {
     pub origin: SourceLocation,
     pub alias: String,
@@ -147,7 +147,7 @@ pub struct ResourceId {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct ResolvedReference {
     pub identity: ResourceId,
     /// The consuming field, before following any re-export.

@@ -7,6 +7,7 @@ use axum::routing::post;
 use serde_json::{Value, json};
 use trk_app::launch::Preview as RunPreview;
 use trk_app::sessions::{Action, Pass, Wait, can_wait};
+use trk_core::config_v2::gates::GateOnPass;
 
 pub(super) fn router() -> Router<Service> {
     Router::new()
@@ -101,18 +102,30 @@ async fn preview(
         .await
 }
 
-fn prepare_gate(env: &Env, wait: &Wait, gate: &str) -> Result<(discovery::Admission, Option<Env>)> {
-    let params = discovery::Parameters::Typed(&wait.params);
+fn prepare_gate(
+    env: &Env,
+    store: &trk_core::Store,
+    wait: &Wait,
+    gate: &str,
+) -> Result<(discovery::Admission, Option<Env>)> {
+    let params = discovery::Parameters {
+        inputs: wait
+            .params
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        script: None,
+    };
     let pass = wait.on_pass.as_ref().map(|p| match p {
-        Pass::Wake => "wake",
-        Pass::Close => "close",
+        Pass::Wake => GateOnPass::Wake,
+        Pass::Close => GateOnPass::Close,
     });
     discovery::accept(
         env,
+        store,
         &wait.issue,
         gate,
         params,
-        None,
         pass,
         wait.every.as_deref(),
     )
@@ -155,7 +168,7 @@ async fn action(
                             }
                             Ok(())
                         })
-                        .and_then(|_| prepare_gate(&env, wait, gate)),
+                        .and_then(|_| prepare_gate(&env, writer, wait, gate)),
                 )
             } else {
                 None

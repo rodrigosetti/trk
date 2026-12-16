@@ -12,7 +12,8 @@ use crate::render::Out;
 pub(super) fn run(env: &Env, cmd: RepoCmd) -> Result<Out> {
     match cmd {
         RepoCmd::List => {
-            let repositories = env.store()?.read(None, |c| c.repositories())?;
+            let repositories: Vec<Repository> =
+                crate::server::read(env, trk_app::tracking::Read::Repositories {})?;
             let text = if repositories.is_empty() {
                 "No recorded checkouts.\n".into()
             } else {
@@ -21,15 +22,16 @@ pub(super) fn run(env: &Env, cmd: RepoCmd) -> Result<Out> {
             Ok(Out::Text(text, serde_json::to_value(repositories)?))
         }
         RepoCmd::Move { old_path, new_path } => {
-            let mut store = env.store()?;
-            let repository = store.write(env.actor()?, false, |c| {
-                let old = missing_root(&old_path)?;
-                let old = old
-                    .to_str()
-                    .ok_or_else(|| bad_args("checkout paths must be UTF-8"))?;
-                let checkout = Checkout::discover(&new_path)?;
-                c.move_repository(old, &checkout)
-            })?;
+            let old = missing_root(&old_path)?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| bad_args("checkout paths must be UTF-8"))?;
+            let new = Checkout::discover(&new_path)?;
+            let repository: Repository = serde_json::from_value(crate::server::write(
+                env,
+                trk_app::tracking::Change::MoveRepository { old, new },
+                false,
+            )?)?;
             Ok(Out::Text(
                 inventory_line(&repository),
                 serde_json::to_value(repository)?,
@@ -47,7 +49,7 @@ fn inventory_line(repo: &Repository) -> String {
     format!("{}  {}  {root}\n", repo.id, label.unwrap_or(root))
 }
 
-fn missing_root(path: &Path) -> Result<PathBuf> {
+pub(super) fn missing_root(path: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     match fs::symlink_metadata(&path) {
         Ok(_) => {

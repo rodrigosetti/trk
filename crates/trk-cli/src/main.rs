@@ -1,6 +1,5 @@
 //! `trk`: a local issue tracker and agent launcher.
 
-mod chat_resume;
 mod check;
 mod commands;
 mod completion;
@@ -55,7 +54,7 @@ struct Cli {
     cmd: Cmd,
 }
 
-#[derive(Args, Clone)]
+#[derive(Args, Clone, Default)]
 pub struct Global {
     /// Output format (default: pretty on a TTY, json otherwise)
     #[arg(long, global = true, env = "TRK_FORMAT", value_parser = ["pretty", "json", "jsonl"])]
@@ -681,6 +680,9 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ServerCmd {
+    /// Private request-scoped owner for a stopped home.
+    #[command(hide = true)]
+    Request,
     /// Run in the foreground. Pair a browser via POST /api/v1/bootstrap on the private socket.
     Run,
     /// Start or reuse this home's local server without enabling automation
@@ -1030,6 +1032,15 @@ fn main() {
         r.error(&error);
         std::process::exit(error.exit_code());
     });
+    if matches!(
+        cli.cmd,
+        Cmd::Server {
+            cmd: ServerCmd::Request
+        }
+    ) {
+        server::serve_request();
+        return;
+    }
     // Graph output is always raw SVG, independent of global JSON/TTY defaults.
     // Its diagnostics must never contaminate stdout or a redirected image.
     if let Cmd::Graph(args) = cli.cmd {

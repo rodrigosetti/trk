@@ -1,10 +1,14 @@
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use trk_app::tracking::queries::Read;
+use trk_core::config_v2::RepositoryPolicy;
 use trk_core::error::{Code, Error, Result, bad_args};
+use trk_core::repository::Checkout;
 
 use crate::env::Env;
 use crate::render::Out;
 
-pub(super) fn run(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<Out> {
+pub(super) fn discover(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<Value> {
     let schema = &env.schema2;
     let issue_type = issue_type.unwrap_or(&env.user.issues.default_type).trim();
     if issue_type.is_empty() {
@@ -31,6 +35,41 @@ pub(super) fn run(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<
         .as_ref()
         .expect("resolved active types declare or inherit fields")
         .value;
+    let mut data = json!({"type": issue_type, "repository": policy, "fields": fields});
+    if verbose {
+        let detail = schema.type_field(issue_type).expect("active type");
+        data["origin"] = detail.origin;
+        data["context"] = env.catalog_context(issue_type);
+    }
+    Ok(data)
+}
+
+pub(super) fn run(
+    env: &Env,
+    checkout: Option<Checkout>,
+    issue_type: Option<String>,
+    verbose: bool,
+) -> Result<Out> {
+    #[derive(Deserialize)]
+    struct Fields<'a> {
+        #[serde(rename = "type")]
+        issue_type: &'a str,
+        repository: RepositoryPolicy,
+        fields: Vec<&'a str>,
+    }
+    let data: Value = crate::server::read(
+        env,
+        Read::Fields {
+            checkout,
+            issue_type,
+            verbose,
+        },
+    )?;
+    let Fields {
+        issue_type,
+        repository: policy,
+        fields,
+    } = Fields::deserialize(&data)?;
     let mut text = format!(
         "Repository: {}\nRequired fields for {issue_type}:\n",
         policy.as_str()
@@ -39,14 +78,10 @@ pub(super) fn run(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<
         text.push_str("  (no required fields)\n");
     } else {
         for name in fields {
-            text.push_str(&format!("  --field {}=TEXT\n", name.as_str()));
+            text.push_str(&format!("  --field {name}=TEXT\n"));
         }
     }
-    let mut data = json!({"type": issue_type, "repository": policy, "fields": fields});
     if verbose {
-        let detail = schema.type_field(issue_type).expect("active type");
-        data["origin"] = detail.origin;
-        data["context"] = env.catalog_context(issue_type);
         text.push_str("Origin:\n");
         text.push_str(&serde_json::to_string_pretty(&data["origin"]).expect("serializable origin"));
         text.push('\n');

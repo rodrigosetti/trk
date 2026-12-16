@@ -1,6 +1,6 @@
 //! Read-only dependency neighborhoods, rendered by Graphviz without a shell.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{Seek, Write};
 use std::path::PathBuf;
@@ -8,9 +8,9 @@ use std::process::{Command, Stdio};
 
 use clap::Args;
 use clap_complete::engine::ArgValueCompleter;
+use trk_app::tracking::queries::{GraphNode, Read};
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::{BlockerMode, State};
-use trk_core::view::{IssueView, With};
 
 use crate::{Global, env::Env};
 
@@ -36,62 +36,16 @@ pub(crate) struct GraphArgs {
 }
 
 pub(crate) fn run(g: &Global, args: GraphArgs) -> Result<()> {
-    let env = Env::new_readonly(g)?;
-    let query = args
-        .query
-        .as_deref()
-        .map(|q| crate::query::resolve(&env, q, None, None, None, false))
-        .transpose()?;
-    let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
-    let nodes = store.read(env.actor.as_deref(), |c| {
-        let seeds = if let Some(id) = &args.id {
-            vec![c.issue_view(
-                &c.issue(&c.resolve_id(id)?)?,
-                With {
-                    deps: true,
-                    ..Default::default()
-                },
-            )?]
-        } else {
-            let q = query.as_ref().expect("clap requires a selection");
-            c.list(&q.query, q.sort.as_deref(), q.limit)?
-        };
-        let depth = args.depth.unwrap_or(usize::from(args.id.is_some()));
-        let mut nodes = BTreeMap::new();
-        let mut pending = VecDeque::new();
-        for issue in seeds {
-            pending.push_back((issue.id.clone(), 0));
-            nodes.insert(issue.id.clone(), issue);
-        }
-        while let Some((id, hop)) = pending.pop_front() {
-            if hop >= depth {
-                continue;
-            }
-            let deps = nodes[&id].deps.as_ref().expect("dependencies requested");
-            let edges = if args.dependents {
-                &deps.blocks
-            } else {
-                &deps.blocked_by
-            };
-            let next: Vec<_> = edges
-                .iter()
-                .filter(|e| !nodes.contains_key(&e.id))
-                .map(|e| e.id.clone())
-                .collect();
-            for id in next {
-                let issue = c.issue_view(
-                    &c.issue(&id)?,
-                    With {
-                        deps: true,
-                        ..Default::default()
-                    },
-                )?;
-                pending.push_back((id.clone(), hop + 1));
-                nodes.insert(id, issue);
-            }
-        }
-        Ok(nodes)
-    })?;
+    let env = Env::installation(g)?;
+    let nodes = crate::server::read(
+        &env,
+        Read::Graph {
+            id: args.id,
+            query: args.query,
+            depth: args.depth,
+            dependents: args.dependents,
+        },
+    )?;
     let dot = dot_source(&nodes);
     // A seekable stdin avoids pipe deadlocks when dot emits output while reading.
     let mut input = tempfile::tempfile()?;
@@ -159,7 +113,7 @@ fn html(text: &str) -> String {
     out
 }
 
-fn dot_source(nodes: &BTreeMap<String, IssueView>) -> String {
+fn dot_source(nodes: &BTreeMap<String, GraphNode>) -> String {
     let mut dot = String::from(
         "digraph issues {\n graph [rankdir=LR bgcolor=\"#fafaf7\" pad=\"0.3\" nodesep=\"0.3\" ranksep=\"0.6\" fontname=\"Helvetica\" fontcolor=\"#142d36\" labelloc=t labeljust=l label=\"TRK / DEPENDENCIES\\nPrerequisite → dependent\\nSolid: currently blocking · Dashed: not holding up work\"];\n node [shape=box style=\"rounded,filled\" fontname=\"Helvetica\" fontcolor=\"#142d36\" margin=\"0.12,0.09\"];\n edge [arrowsize=0.7];\n",
     );
@@ -169,10 +123,10 @@ fn dot_source(nodes: &BTreeMap<String, IssueView>) -> String {
             State::Closed => ("#eef1f2", "#596970"),
             State::Waiting => ("#f6eddc", "#825218"),
             State::Claimed => ("#e6eefb", "#325d92"),
-            State::Open if issue.derived.ready => ("#e3f3f0", "#116859"),
+            State::Open if issue.ready => ("#e3f3f0", "#116859"),
             State::Open => ("#fbe8e4", "#923d31"),
         };
-        let readiness = if issue.derived.ready {
+        let readiness = if issue.ready {
             "ready"
         } else if issue.state == State::Open {
             "blocked"
@@ -187,12 +141,12 @@ fn dot_source(nodes: &BTreeMap<String, IssueView>) -> String {
             "<TR><TD ALIGN=\"LEFT\">{}</TD></TR><TR><TD ALIGN=\"LEFT\">Readiness: {readiness}</TD></TR>",
             html(&state)
         );
-        if let Some(progress) = &issue.derived.progress {
+        if let Some(progress) = &issue.progress {
             let mode = match issue.blocker_mode {
                 BlockerMode::All => "ALL",
                 BlockerMode::Any => "ANY",
             };
-            let satisfied = issue.derived.blocked_by.is_empty();
+            let satisfied = issue.blocked_by.is_empty();
             let _ = write!(
                 details,
                 "<TR><TD ALIGN=\"LEFT\">{mode} {}/{} done · {}</TD></TR>",
@@ -202,12 +156,9 @@ fn dot_source(nodes: &BTreeMap<String, IssueView>) -> String {
             );
         }
         let outside = issue
-            .deps
-            .as_ref()
-            .expect("dependencies requested")
-            .blocked_by
+            .prerequisites
             .iter()
-            .filter(|e| !nodes.contains_key(&e.id))
+            .filter(|id| !nodes.contains_key(*id))
             .count();
         if outside > 0 {
             let _ = write!(
@@ -225,15 +176,10 @@ fn dot_source(nodes: &BTreeMap<String, IssueView>) -> String {
         );
     }
     for (id, issue) in nodes {
-        for edge in &issue
-            .deps
-            .as_ref()
-            .expect("dependencies requested")
-            .blocked_by
-        {
-            if let Some(source) = indexes.get(&edge.id) {
+        for prerequisite in &issue.prerequisites {
+            if let Some(source) = indexes.get(prerequisite) {
                 let blocking =
-                    issue.state != State::Closed && issue.derived.blocked_by.contains(&edge.id);
+                    issue.state != State::Closed && issue.blocked_by.contains(prerequisite);
                 let (style, color, width) = if blocking {
                     ("solid", "#923d31", "1.8")
                 } else {

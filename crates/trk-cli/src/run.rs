@@ -927,13 +927,10 @@ pub fn sessions(env: &Env) -> Result<Out> {
 
 /// Durable history does not depend on a live claim or a reachable terminal.
 pub fn history(env: &Env, id: &str) -> Result<Out> {
-    let store = env.store()?;
-    let runs = store.read(None, |c| {
-        c.run_history(id)?
-            .into_iter()
-            .map(|record| crate::run_status::inspect(env, c, record))
-            .collect::<Result<Vec<_>>>()
-    })?;
+    let runs: Vec<Value> = crate::server::read(
+        env,
+        trk_app::tracking::queries::Read::Runs { id: id.to_owned() },
+    )?;
     let mut table = comfy_table::Table::new();
     table.load_style(comfy_table::presets::NOTHING);
     table.set_header([
@@ -950,36 +947,32 @@ pub fn history(env: &Env, id: &str) -> Result<Out> {
     ]);
     for status in &runs {
         table.add_row([
-            status.record.id.clone(),
-            status.record.launcher.clone().unwrap_or_default(),
-            status.record.phase.clone(),
-            status.claim_authority.to_string(),
-            status
-                .waiting
-                .as_ref()
-                .and_then(|w| w.reason.clone())
+            status["id"].as_str().unwrap_or_default(),
+            status["launcher"].as_str().unwrap_or_default(),
+            status["phase"].as_str().unwrap_or_default(),
+            status["claim_authority"].as_str().unwrap_or_default(),
+            status["waiting"]["reason"]
+                .as_str()
+                .or_else(|| status["waiting"]["pending_work"].as_str())
                 .unwrap_or_default(),
-            match status.terminal_presence {
+            match status["terminal_presence"].as_bool() {
                 Some(true) => "present",
                 Some(false) => "absent",
                 None => "unknown",
-            }
-            .into(),
-            match status.harness_ready {
+            },
+            match status["harness_ready"].as_bool() {
                 Some(true) => "ready",
                 Some(false) => "not ready",
                 None => "unknown",
-            }
-            .into(),
-            status.delivery["inbox"]
+            },
+            status["delivery"]["inbox"]
                 .as_array()
                 .and_then(|messages| messages.last())
                 .and_then(|message| message["state"].as_str())
-                .or_else(|| status.delivery["wake"]["status"].as_str())
-                .unwrap_or("unknown")
-                .to_string(),
-            status.record.outcome.clone().unwrap_or_default(),
-            status.recovery.clone().unwrap_or_default(),
+                .or_else(|| status["delivery"]["wake"]["status"].as_str())
+                .unwrap_or("unknown"),
+            status["outcome"].as_str().unwrap_or_default(),
+            status["recovery"].as_str().unwrap_or_default(),
         ]);
     }
     let text = if runs.is_empty() {
@@ -987,7 +980,7 @@ pub fn history(env: &Env, id: &str) -> Result<Out> {
     } else {
         table.to_string()
     };
-    Ok(Out::Text(text, json!(runs)))
+    Ok(Out::Text(text, Value::Array(runs)))
 }
 
 fn terminal_of(env: &Env, id: &str) -> Result<(String, Claim, Launcher)> {
@@ -1137,7 +1130,7 @@ pub(crate) fn resume(
     allow_pass_wake: bool,
     start_if_gone: bool,
     expect_wait_id: Option<&str>,
-) -> Result<Out> {
+) -> Result<Value> {
     let actor = env.actor()?.to_string();
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
@@ -1228,16 +1221,11 @@ pub(crate) fn resume(
                 let Out::Text(_, mut data) = launch else {
                     unreachable!("a replacement requests a normal tracked start");
                 };
-                let terminal = data["terminal"].as_str().expect("started terminal");
-                let mut text = format!("started a replacement session for {id} in {terminal}");
-                if data["briefing_delivery"] == "not_delivered" {
-                    text.push_str("; initial briefing was not delivered");
-                }
                 data["outcome"] = json!("replacement_started");
                 data["allow_pass_wake"] = json!(false);
                 data["replaced_claim"] = json!(previous.id);
                 data["replaced_run"] = json!(previous.run_id);
-                return Ok(Out::Text(text, data));
+                return Ok(data);
             }
             Err(problem) if problem.status == WakeStatus::GoneTerminal => {
                 return Err(unavailable().with_hint(format!(
@@ -1275,15 +1263,11 @@ pub(crate) fn resume(
                 }));
         }
         store.write(&actor, false, |c| c.resume_delivered(&id, claim.id))?;
-        Ok(Out::Text(
-            format!(
-                "resumed the original session for {id} in {}",
-                session.terminal
-            ),
+        Ok(
             json!({"issue": id, "actor": claim.actor, "terminal": claim.terminal, "outcome": "resumed",
                    "claim": claim.id, "resumed_from": previous.id, "message": message,
                    "delivered": true, "allow_pass_wake": allow_pass_wake}),
-        ))
+        )
     })
 }
 

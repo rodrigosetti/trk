@@ -1,7 +1,7 @@
 //! Read-only eligibility projection shared by discovery and admission callers.
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Name;
@@ -23,13 +23,13 @@ pub struct GateWorkspace {
     pub repository: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ManualChoice {
     pub available: bool,
     pub example: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DiscoveredGate {
     pub name: String,
     pub reference: String,
@@ -57,7 +57,7 @@ pub struct DiscoveredGate {
     pub execution: Option<GateExecutionBinding>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GateDiscovery {
     pub issue: String,
     pub workflow: String,

@@ -4,9 +4,9 @@ use crate::Cmd;
 use crate::env::Env;
 use crate::render::Out;
 
-use super::{SHOWN, read_value};
-use crate::{editor, run};
-use serde_json::Value;
+use super::read_value;
+use crate::{editor, run, server};
+use trk_app::tracking::issues::{Change, CreateEditor, Read};
 use trk_core::error::Error;
 use trk_core::model::{BlockerMode, DEFAULT_PRIORITY};
 use trk_core::ops::NewIssue;
@@ -62,30 +62,22 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
 }
 
 fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
-    let actor = env.actor()?.to_string();
-    let mut store = env.store()?;
+    env.actor()?;
     let interactive = new.title.trim().is_empty() && editor::is_tty() && !dry_run;
-    let attempt = |store: &mut trk_core::Store, new: NewIssue| -> Result<Value> {
-        store.write(&actor, dry_run, |c| {
-            let id = c.create(new)?;
-            c.show(&id, SHOWN)
-        })
-    };
+    let attempt = |new| server::write(env, Change::Create { new }, dry_run);
     let v = if interactive {
-        let issue_type = store
-            .opts
-            .filing_type(new.issue_type.as_deref(), new.repository.is_some())?
-            .to_owned();
+        let CreateEditor {
+            issue_type,
+            label,
+            catalog,
+        } = server::read(
+            env,
+            Read::CreateEditor {
+                repository: new.repository.clone(),
+                issue_type: new.issue_type.take(),
+            },
+        )?;
         let checkout = new.repository.as_ref();
-        let label = match checkout {
-            Some(repo) => store.read(None, |c| {
-                let Some(id) = c.repository_id(repo)? else {
-                    return Ok(None);
-                };
-                Ok(c.repository(&id)?.label)
-            })?,
-            None => None,
-        };
         let target = editor::Target::Create {
             checkout,
             label: label.as_deref(),
@@ -103,15 +95,10 @@ fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out>
             answers: new.answers.take(),
             description: std::mem::take(&mut new.description),
         };
-        if let Some(fields) = store
-            .opts
-            .type_fields
-            .as_ref()
-            .and_then(|types| types.get(&doc.issue_type))
-        {
-            doc.set_fields(&fields.fields);
+        if let Some(fields) = catalog.fields.get(&doc.issue_type) {
+            doc.set_fields(fields);
         }
-        editor::edit_loop(env, &doc, target, |d| {
+        editor::edit_loop(&catalog, &doc, target, |d| {
             let draft = NewIssue {
                 title: d.title,
                 priority: Some(d.priority).filter(|p| !p.trim().is_empty()),
@@ -123,10 +110,10 @@ fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out>
                 answers: d.answers,
                 ..new.clone()
             };
-            attempt(&mut store, draft)
+            attempt(draft)
         })?
     } else {
-        attempt(&mut store, new)?
+        attempt(new)?
     };
     if run {
         let id = v["id"].as_str().unwrap_or_default();

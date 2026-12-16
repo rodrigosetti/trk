@@ -7,9 +7,10 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use serde_json::{Value, json};
+use trk_app::tracking::lifecycle::{Gate, GateOrigin, Read as LifecycleRead, ScriptInput};
 use trk_core::config_v2::gate_discovery::{self, DiscoveredGate, GateDiscovery, GateWorkspace};
 use trk_core::config_v2::gates::{
-    GateFirstCheck, GateHandler, GateOnPass, GateParameter, MAX_SCRIPT_BYTES,
+    GateFirstCheck, GateHandler, GateOnPass, GateParameter, MAX_SCRIPT_BYTES, ScriptSubmission,
 };
 use trk_core::config_v2::graph::BundleId;
 use trk_core::error::{Code, Error, Result};
@@ -78,9 +79,7 @@ pub(crate) fn verification_pin(env: &Env) -> String {
 }
 
 pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
-    // Snapshotting avoids creating SQLite sidecars or changing the source tracker.
-    let (_snapshot, store) = env.snapshot_store()?;
-    for_issue_from_store(env, id, &store)
+    crate::server::read(env, LifecycleRead::Gates { id: id.to_owned() })
 }
 
 pub(crate) fn for_issue_from_store(
@@ -316,6 +315,34 @@ fn admission_error(error: impl std::fmt::Display) -> Error {
     Error::new(Code::InvalidField, error.to_string())
 }
 
+/// Bind blocking local script input to the gate the caller selected before
+/// opening the file, even if its issue, claim or contract changes meanwhile.
+pub(crate) fn gate_origin(
+    env: &Env,
+    store: &trk_core::Store,
+    id: &str,
+    name: &str,
+) -> Result<GateOrigin> {
+    let origin = Origin::read(env, id, store)?;
+    let selected = env.for_issue(&origin.issue)?;
+    let env = selected.as_ref().unwrap_or(env);
+    let discovery = discover_origin(env, &origin, origin.workflow(env)?)?;
+    let gate = discovery.select(name).map_err(admission_error)?;
+    Ok(GateOrigin {
+        revision: origin.revision,
+        claim: origin.claim.map(|c| c.id),
+        definition: gate.definition_fingerprint.clone(),
+    })
+}
+
+fn origin_changed(id: &str) -> Error {
+    Error::new(
+        Code::InvalidState,
+        "gate origin changed during admission; retry discovery",
+    )
+    .with_issue(id)
+}
+
 /// Prepared outside the write transaction; consumed only if its origin is still current.
 pub(crate) struct Admission {
     issue: String,
@@ -330,47 +357,46 @@ impl Admission {
         if c.issue_revision(&self.issue)? != self.revision
             || originating_claim(c, &issue)?.map(|claim| claim.id) != self.claim
         {
-            return Err(Error::new(
-                Code::InvalidState,
-                "gate origin changed during admission; retry discovery",
-            )
-            .with_issue(&self.issue));
+            return Err(origin_changed(&self.issue));
         }
         c.wait_gated(&self.issue, reason, self.gate)
     }
 }
 
-pub(crate) enum Parameters<'a> {
-    Cli(Vec<String>),
-    Typed(&'a BTreeMap<String, Value>),
+pub(crate) struct Parameters<'a> {
+    pub inputs: Vec<(String, Value)>,
+    pub script: Option<&'a ScriptInput>,
 }
 
 /// Validate and freeze an eligible gate without invoking its executable.
 pub(crate) fn accept(
     env: &Env,
+    store: &trk_core::Store,
     id: &str,
     name: &str,
     params: Parameters<'_>,
-    script_file: Option<&Path>,
-    on_pass: Option<&str>,
+    requested_on_pass: Option<GateOnPass>,
     every: Option<&str>,
 ) -> Result<(Admission, Option<Env>)> {
-    // Wait admission is a lifecycle operation, not a sidecar-preserving probe.
-    // Cooperate with supervisor writes through SQLite instead of raw file locks.
-    let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
-    let origin = Origin::read(env, id, &store)?;
+    let origin = Origin::read(env, id, store)?;
+    if let Some(script) = params.script
+        && (script.origin.revision != origin.revision
+            || script.origin.claim != origin.claim.as_ref().map(|c| c.id))
+    {
+        return Err(origin_changed(id));
+    }
     let selected_env = env.for_issue(&origin.issue)?;
     let env = selected_env.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     let discovery = discover_origin(env, &origin, workflow)?;
     let selected = discovery.select(name).map_err(admission_error)?;
+    if let Some(script) = params.script
+        && script.origin.definition != selected.definition_fingerprint
+    {
+        return Err(origin_changed(id));
+    }
     let schema = &env.schema2;
-    let requested_on_pass = on_pass.map(|value| match value {
-        "wake" => GateOnPass::Wake,
-        "close" => GateOnPass::Close,
-        _ => unreachable!("clap validates --on-pass"),
-    });
-    let inputs = submission_inputs(&selected.parameters, params, script_file)?;
+    let inputs = submission_inputs(&selected.parameters, params)?;
     let inputs = discovery
         .validate_inputs(&schema.catalog, name, inputs, requested_on_pass)
         .map_err(admission_error)?;
@@ -414,7 +440,7 @@ pub(crate) fn accept(
     } else {
         timeout
     };
-    let now = env.store_opts()?.now.unwrap_or_else(jiff::Timestamp::now);
+    let now = store.now();
     let deadline = definition.deadline(&inputs, now).map_err(admission_error)?;
     let next = if selected
         .schedule
@@ -684,36 +710,96 @@ pub(crate) fn accept(
     ))
 }
 
+/// CLI input is local: the service receives typed values and immutable bytes,
+/// never a filename to open on behalf of the caller.
+pub(crate) fn submission(
+    env: &Env,
+    id: &str,
+    name: String,
+    params: Vec<String>,
+    script_file: Option<&Path>,
+    on_pass: Option<&str>,
+    every: Option<String>,
+) -> Result<Gate> {
+    let on_pass = match on_pass {
+        Some("wake") => Some(GateOnPass::Wake),
+        Some("close") => Some(GateOnPass::Close),
+        Some(_) => {
+            return Err(trk_core::error::bad_args(
+                "--on-pass requires wake or close",
+            ));
+        }
+        None => None,
+    };
+    let params = params
+        .into_iter()
+        .map(|param| {
+            let (name, value) = param
+                .split_once('=')
+                .ok_or_else(|| trk_core::error::bad_args("--param requires NAME=JSON"))?;
+            let value = serde_json::from_str(value)
+                .map_err(|error| admission_error(format!("--param {name}: {error}")))?;
+            Ok((name.to_owned(), value))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let script = if let Some(path) = script_file {
+        let origin = crate::server::read(
+            env,
+            LifecycleRead::GateOrigin {
+                id: id.to_owned(),
+                name: name.clone(),
+            },
+        )?;
+        Some(Box::new(ScriptInput {
+            origin,
+            input: read_script(path)?,
+        }))
+    } else {
+        None
+    };
+    Ok(Gate {
+        name,
+        params,
+        script,
+        on_pass,
+        every,
+    })
+}
+
+fn read_script(path: &Path) -> Result<ScriptSubmission> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|error| admission_error(format!("--script-file {}: {error}", path.display())))?
+        .take((MAX_SCRIPT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(admission_error)?;
+    if bytes.len() > MAX_SCRIPT_BYTES {
+        return Err(admission_error(
+            "--script-file exceeds the 16 KiB submission limit",
+        ));
+    }
+    let content = String::from_utf8(bytes)
+        .map_err(|error| admission_error(format!("--script-file must contain UTF-8: {error}")))?;
+    let sha256 = data_encoding::HEXLOWER.encode(&Sha256::digest(content.as_bytes()));
+    Ok(ScriptSubmission { content, sha256 })
+}
+
 fn submission_inputs(
     parameters: &BTreeMap<trk_core::config_v2::Name, GateParameter>,
     params: Parameters<'_>,
-    script_file: Option<&Path>,
 ) -> Result<Vec<(String, Value)>> {
-    let mut inputs = match params {
-        Parameters::Typed(values) => values.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        Parameters::Cli(params) => params
-            .into_iter()
-            .map(|param| {
-                let (name, value) = param
-                    .split_once('=')
-                    .ok_or_else(|| trk_core::error::bad_args("--param requires NAME=JSON"))?;
-                let value = serde_json::from_str(value)
-                    .map_err(|error| admission_error(format!("--param {name}: {error}")))?;
-                Ok((name.to_owned(), value))
-            })
-            .collect::<Result<Vec<_>>>()?,
-    };
+    let Parameters { mut inputs, script } = params;
     let mut scripts = parameters
         .iter()
         .filter(|(_, parameter)| matches!(parameter, GateParameter::Script { .. }));
-    let script = scripts.next();
+    let parameter = scripts.next();
     if scripts.next().is_some() {
         return Err(admission_error(
             "a gate must declare exactly one script parameter",
         ));
     }
-    let Some((name, parameter)) = script else {
-        if script_file.is_some() {
+    let Some((name, parameter)) = parameter else {
+        if script.is_some() {
             return Err(admission_error("--script-file requires a script parameter"));
         }
         return Ok(inputs);
@@ -723,7 +809,7 @@ fn submission_inputs(
         .filter(|(key, _)| key == name.as_str())
         .count();
     let submissions = explicit
-        + usize::from(script_file.is_some())
+        + usize::from(script.is_some())
         + usize::from(matches!(
             parameter,
             GateParameter::Script {
@@ -739,25 +825,10 @@ fn submission_inputs(
     if submissions == 0 {
         return Err(admission_error("a script submission is required"));
     }
-    if let Some(path) = script_file {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .map_err(|error| admission_error(format!("--script-file {}: {error}", path.display())))?
-            .take((MAX_SCRIPT_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(admission_error)?;
-        if bytes.len() > MAX_SCRIPT_BYTES {
-            return Err(admission_error(
-                "--script-file exceeds the 16 KiB submission limit",
-            ));
-        }
-        let content = String::from_utf8(bytes).map_err(|error| {
-            admission_error(format!("--script-file must contain UTF-8: {error}"))
-        })?;
-        let sha256 = data_encoding::HEXLOWER.encode(&Sha256::digest(content.as_bytes()));
+    if let Some(script) = script {
         inputs.push((
             name.as_str().to_owned(),
-            json!({"content":content, "sha256":sha256}),
+            serde_json::to_value(&script.input)?,
         ));
     }
     Ok(inputs)

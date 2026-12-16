@@ -24,10 +24,41 @@ migrated by a newer one.
 See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) for release changes and the
 [release steps](development.md#releasing-trk) for version and tag details.
 
+### Try the tracking CLI
+
+From a **human shell outside a managed session**, set `candidate` to the
+absolute path of the unpacked candidate. Keep `PATH`, your normal home,
+coordinating CLI and supervision unchanged. This trial creates a fresh
+installation and skill under a disposable home only.
+
+```sh
+(
+  set -e
+  export HOME="$(mktemp -d)"
+  export TRK_HOME="$HOME/.trk" TRK_ACTOR=human:trial@example.org
+  cd "$HOME"
+  "$candidate" install
+  "$candidate" whoami --json
+  "$candidate" server start
+  trap '"$candidate" server stop' EXIT
+  "$candidate" create Trial --id 00001 --type research \
+    --field 'question=How does the candidate behave?' --field 'scope=Local trial'
+  printf 'Trial note\n' | "$candidate" note 00001 -
+  "$candidate" show 00001 --with notes --json
+  "$candidate" log 00001 --format jsonl
+)
+```
+
+Check that `whoami` shows the disposable home and that the note appears once.
+Leaving the subshell stops only the trial server and restores your environment.
+If interrupted, use the printed trial home and the same candidate to check
+`server status` and stop it. No live data or executable needs restoring.
+For actual replacement follow the [human cutover runbook](#human-cutover-runbook).
+
 ### Try the web dashboard
 
 **For session controls:** use a build with `dashboard --no-open` and console generation 5
-(local API v1, OpenAPI document version 1.5), using the current per-user SQLite **30** home and JSON schema
+(local API v1, OpenAPI document version 1.6), using the current per-user SQLite **30** home and JSON schema
 12. Check `--version` against the candidate revision and `dashboard --help`
 for `--terminal`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,

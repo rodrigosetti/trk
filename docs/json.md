@@ -412,8 +412,28 @@ text, links, logs and events as untrusted data.
 **Trust boundary:** anyone with this OS account's socket access can pair as
 the owner. This protects against unrelated web sites and other OS accounts,
 not malicious programs running as you. In particular an agent with arbitrary
-local execution could open the socket, edit files or run the direct CLI.
+local execution could open the socket, edit files or run the CLI.
 Use separate OS accounts and storage for mutually untrusted clients.
+
+### CLI tracking client
+
+Identity, catalogs, issue queries and history, graph selection, issue and
+relationship changes, claims, renewals, waits and completion use the tracking
+API by default. Arguments, stdin, editors, observation deadlines, formatting
+and Graphviz stay local. No new flag or pairing step is needed. A stopped
+home starts a private service for just that request; it exits without leaving
+a dashboard or automation running. A running home uses the negotiated private
+socket. An incompatible or unresponsive owner is an error, not permission to
+open the database directly. [Try it in isolation](install-upgrade.md#try-the-tracking-cli).
+
+Only the local socket accepts `POST /api/v1/tracking/session`, `/api/v1/tracking/read`
+and `/api/v1/tracking/write`. Use `Host: localhost`, no Origin and `If-Match`
+with the quoted instance from `/api/v1/server`. The OS account is trusted for
+CLI attribution (including `--as`), not the daemon's environment. A private
+session grants one call; paired web tokens cannot establish or use these
+sessions. Use the returned generation even on a retry. A wake rotates managed
+authority; new commands follow the restored run unless explicitly pinned.
+See the served OpenAPI document for request variants and domain errors.
 
 ### Tailnet dashboard
 
@@ -501,9 +521,10 @@ another. The server never stores the token for replay. Other errors return
 `error.code`: 400/422 invalid input, 401 missing or expired session, 403
 forbidden or stale authority, 404 unknown target, 409 state conflict.
 
-The direct CLI works with the server running or stopped, but does not
-participate in API deduplication:
-never repeat an uncertain API write through the CLI. Startup does not migrate
+The CLI retries a disconnected tracking request once with the original
+operation ID. **A new CLI invocation has a new ID.** Never repeat an
+uncertain write through a new invocation; inspect `show` and `log` first.
+Startup does not migrate
 storage; the first successful operation adds a receipt table to the existing
 version 30 database. Preserve it with the database.
 

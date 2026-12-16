@@ -8,14 +8,18 @@ mod herdr;
 mod history;
 pub(crate) mod import;
 mod install;
+mod issues;
+mod lifecycle;
 mod list;
 mod observe;
 mod project;
+mod queries;
 mod relations;
 mod repo;
 mod show;
 pub(crate) mod show_snapshot;
 mod state;
+pub(crate) mod tracking;
 mod upgrade;
 
 use std::io::Read;
@@ -43,24 +47,12 @@ fn read_value(v: &str) -> Result<String> {
     Ok(v.to_string())
 }
 
-fn with_open<T>(env: &Env, f: impl FnOnce(&mut trk_core::Store) -> Result<T>) -> Result<T> {
-    let mut s = env.store()?;
-    f(&mut s)
-}
-
 const SHOWN: With = With {
     deps: true,
     notes: false,
     events: false,
     claims: false,
 };
-
-fn show_one(env: &Env, store: &trk_core::Store, id: &str) -> Result<Out> {
-    let actor = env.actor.clone();
-    Ok(Out::Issue(
-        store.read(actor.as_deref(), |c| c.show(id, SHOWN))?,
-    ))
-}
 
 pub(super) fn dispatch(
     g: &Global,
@@ -186,7 +178,36 @@ pub(super) fn dispatch(
     } else {
         Env::new(g)?
     };
-    if !readonly {
+    let tracking = matches!(
+        cmd,
+        Cmd::Whoami { .. }
+            | Cmd::Fields { .. }
+            | Cmd::Agent { .. }
+            | Cmd::Tag { .. }
+            | Cmd::Gates { .. }
+            | Cmd::Repo { .. }
+            | Cmd::List { .. }
+            | Cmd::Ready { .. }
+            | Cmd::Show { .. }
+            | Cmd::Observe { .. }
+            | Cmd::Runs { .. }
+            | Cmd::Create { .. }
+            | Cmd::Edit { .. }
+            | Cmd::Epic { .. }
+            | Cmd::Claim { .. }
+            | Cmd::Release { .. }
+            | Cmd::Renew { .. }
+            | Cmd::Close { .. }
+            | Cmd::Wait { .. }
+            | Cmd::Reopen { .. }
+            | Cmd::Note { .. }
+            | Cmd::Log { .. }
+            | Cmd::Dep { .. }
+            | Cmd::Link { .. }
+            | Cmd::Unlink { .. }
+            | Cmd::Resume { .. }
+    );
+    if !readonly && !tracking {
         // This dispatch is called only by main, before source SQLite connections.
         // Runtime configuration reloads must not take these process-wide file locks.
         show_snapshot::check_upgrade(&env.loc.home.db).map_err(|error| {
@@ -221,27 +242,12 @@ pub(super) fn dispatch(
             repo: _,
             issue_type,
             verbose,
-        } => {
-            if let Some(checkout) = &checkout {
-                env.store()?.read(None, |c| c.repository_id(checkout))?;
-            }
-            fields::run(&env, issue_type.as_deref(), verbose)
-        }
+        } => fields::run(&env, checkout, issue_type, verbose),
         Cmd::Gates { issue } => crate::gates::run(&env, &issue),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
         Cmd::Tag {
             cmd: crate::TagCmd::List,
-        } => {
-            let tags: Vec<_> = env
-                .user
-                .tags
-                .iter()
-                .map(|(name, description)| {
-                    serde_json::json!({ "name": name, "description": description })
-                })
-                .collect();
-            Ok(Out::Text(r.tags(&env.user.tags), serde_json::json!(tags)))
-        }
+        } => queries::tags(&env, r),
         Cmd::Claim { .. } | Cmd::Release { .. } | Cmd::Renew { .. } => claims::run(&env, cmd),
         Cmd::Close { .. } | Cmd::Wait { .. } | Cmd::Reopen { .. } => state::run(&env, cmd),
         Cmd::Note { .. } | Cmd::Log { .. } => history::run(&env, cmd),
@@ -256,18 +262,15 @@ pub(super) fn dispatch(
             expect_wait_id,
         } => {
             let message = message.or(message_option).expect("clap requires a message");
-            if chat_reply {
-                crate::chat_resume::resume(&env, &id, &message)
-            } else {
-                run::resume(
-                    &env,
-                    &id,
-                    &message,
-                    allow_pass_wake,
-                    start_if_gone,
-                    expect_wait_id.as_deref(),
-                )
-            }
+            tracking::resume(
+                &env,
+                id,
+                message,
+                chat_reply,
+                allow_pass_wake,
+                start_if_gone,
+                expect_wait_id,
+            )
         }
         Cmd::Queue {
             cmd: None | Some(QueueCmd::List),
@@ -401,8 +404,8 @@ pub(super) fn dispatch(
         Cmd::Send { id, text } => run::send(&env, &id, &text),
         Cmd::Reap => run::reap(&env),
         Cmd::Session { .. } => unreachable!(),
-        Cmd::Agent { cmd, .. } => agents::agent_cmd(&env, cmd),
-        Cmd::Whoami { .. } => project::whoami(&env, checkout.as_ref()),
+        Cmd::Agent { cmd, .. } => agents::agent_cmd(&env, cmd, checkout),
+        Cmd::Whoami { .. } => project::whoami(&env, checkout),
         Cmd::Backup { path } => project::backup(&env, &path),
     }
 }

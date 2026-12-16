@@ -18,7 +18,9 @@ use uuid::Uuid;
 use super::{Mode, auth::Pairing, socket};
 use crate::env::Env;
 
-pub(super) const PROTOCOL: u32 = 1;
+pub(crate) mod tracking;
+
+pub(super) const PROTOCOL: u32 = 2;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const RECOVERY: &str = "Use the binary that started this home to run `trk server stop` (or stop the foreground server with Ctrl-C), then run `trk server start` and `trk dashboard` with the same new binary and TRK_HOME. For Tailscale restart `trk dashboard --tailscale` instead.";
 
@@ -97,45 +99,76 @@ impl Hello {
     }
 }
 
-// Small, close-delimited HTTP/1.0 responses on the validated home socket.
+// Close-delimited HTTP/1.0 on the validated home socket.
 fn request<T: DeserializeOwned>(
-    mut stream: UnixStream,
+    stream: UnixStream,
     route: &str,
     instance: Option<&str>,
 ) -> Result<T> {
-    let deadline = Instant::now() + TIMEOUT;
+    exchange(stream, route, instance, &[], None, None)
+}
+
+fn exchange<T: DeserializeOwned>(
+    mut stream: UnixStream,
+    route: &str,
+    instance: Option<&str>,
+    body: &[u8],
+    token: Option<&str>,
+    key: Option<Uuid>,
+) -> Result<T> {
+    let timeout = if token.is_some() {
+        Duration::from_secs(120)
+    } else {
+        TIMEOUT
+    };
+    let deadline = Instant::now() + timeout;
     stream.set_write_timeout(Some(TIMEOUT))?;
     // Set both options before sending. Darwin can reject setsockopt once
     // the peer has closed, even when the complete response is buffered.
-    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
     let method = if instance.is_some() { "POST" } else { "GET" };
     write!(
         stream,
-        "{method} /api/v1/{route} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n"
+        "{method} /api/v1/{route} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
     )?;
     if let Some(id) = instance {
         write!(stream, "If-Match: \"{id}\"\r\n")?;
     }
+    if let Some(token) = token {
+        write!(stream, "Authorization: Bearer {token}\r\n")?;
+    }
+    if let Some(key) = key {
+        write!(stream, "Idempotency-Key: {key}\r\n")?;
+    }
     stream.write_all(b"\r\n")?;
-    let mut buf = [0; 8192];
-    let mut len = 0;
+    stream.write_all(body)?;
+    let mut buf = Vec::new();
+    let mut chunk = [0; 8192];
     let invalid = || incompatible("unexpected or obsolete private API response");
     loop {
-        if Instant::now() >= deadline || len == buf.len() {
+        if Instant::now() >= deadline || (token.is_none() && buf.len() >= chunk.len()) {
             return Err(invalid());
         }
-        let n = stream.read(&mut buf[len..])?;
+        let n = stream.read(&mut chunk)?;
         if n == 0 {
             break;
         }
-        len += n;
+        buf.extend_from_slice(&chunk[..n]);
     }
-    std::str::from_utf8(&buf[..len])
-        .ok()
-        .and_then(|response| response.split_once("\r\n\r\n"))
-        .filter(|(headers, _)| headers.starts_with("HTTP/1.0 200 "))
-        .and_then(|(_, body)| serde_json::from_str(body).ok())
-        .ok_or_else(invalid)
+    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err(Error::Io(ErrorKind::UnexpectedEof.into()));
+    };
+    if !buf.starts_with(b"HTTP/1.0 200 ") {
+        return Err(invalid());
+    }
+    serde_json::from_slice(&buf[end + 4..]).map_err(|e| {
+        if e.is_eof() {
+            Error::Io(ErrorKind::UnexpectedEof.into())
+        } else {
+            invalid()
+        }
+    })
 }
 
 fn pause(deadline: Instant) -> Result<()> {

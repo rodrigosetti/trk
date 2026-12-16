@@ -8,8 +8,18 @@ use crate::env::Env;
 use crate::render::Out;
 use crate::{install_source, skill};
 
-pub(super) fn whoami(env: &Env, checkout: Option<&Checkout>) -> Result<Out> {
-    let store = env.store()?;
+pub(super) fn whoami(env: &Env, checkout: Option<Checkout>) -> Result<Out> {
+    Ok(Out::Data(crate::server::read(
+        env,
+        trk_app::tracking::queries::Read::Whoami { checkout },
+    )?))
+}
+
+pub(super) fn identity(
+    env: &Env,
+    store: &trk_core::Store,
+    checkout: Option<&Checkout>,
+) -> Result<serde_json::Value> {
     let (counts, lock, queue, repository) = store.read(None, |c| {
         let repository = match checkout {
             None => serde_json::Value::Null,
@@ -42,7 +52,7 @@ pub(super) fn whoami(env: &Env, checkout: Option<&Checkout>) -> Result<Out> {
         "queue_running": lock.map(|(pid, host, started, pgid)| json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})),
         "queue": queue,
     });
-    Ok(Out::Data(data))
+    Ok(data)
 }
 
 pub(super) fn backup(env: &Env, path: &Path) -> Result<Out> {

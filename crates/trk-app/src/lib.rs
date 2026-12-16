@@ -4,6 +4,7 @@ pub mod issues;
 pub mod launch;
 pub mod operations;
 pub mod sessions;
+pub mod tracking;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

@@ -105,6 +105,7 @@ pub(super) struct Auth {
     instance: String,
     paired: Principal,
     credentials: Arc<Mutex<Credentials>>,
+    pub grants: super::tracking::Grants,
 }
 
 impl Auth {
@@ -128,6 +129,7 @@ impl Auth {
             paired,
             service,
             credentials: Default::default(),
+            grants: Default::default(),
         }
     }
 
@@ -265,6 +267,26 @@ pub(super) async fn guard(
         return Err(StatusCode::FORBIDDEN);
     }
     let authorization = single(headers, "authorization")?;
+    // Only the OS user's private socket may establish CLI attribution.
+    // An ordinary paired bearer (including a delegated agent) never works.
+    if !browser
+        && auth.mode == Mode::Local
+        && req.method() == Method::POST
+        && path.starts_with("/api/v1/tracking/")
+    {
+        if single(headers, "if-match")? != Some(format!("\"{}\"", auth.instance).as_str()) {
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
+        if path == "/api/v1/tracking/session" {
+            if authorization.is_some() {
+                return Err(StatusCode::FORBIDDEN);
+            }
+        } else {
+            let caller = auth.grants.take(authorization)?;
+            req.extensions_mut().insert(caller);
+        }
+        return Ok(next.run(req).await);
+    }
     let stop = !browser && auth.mode == Mode::Local && path == "/api/v1/server/stop";
     let bootstrap = !browser && path == "/api/v1/bootstrap";
     let private_control = req.method() == Method::POST && (bootstrap || stop);

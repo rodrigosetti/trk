@@ -1,0 +1,155 @@
+//! Tracking uses a separate credential namespace. Neither browser bearers nor
+//! delegated sessions can select CLI attribution or use these private routes.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::{DefaultBodyLimit, Extension, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use trk_app::tracking::{Caller, Change, Read};
+use trk_core::error::Coded;
+use trk_core::{Error, Result};
+use uuid::Uuid;
+
+use super::auth::{Auth, Failure};
+use crate::commands::tracking::execute;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Request {
+    Read(Read),
+    Write {
+        key: Uuid,
+        change: Change,
+        dry_run: bool,
+    },
+}
+
+// Domain failures retain their exact code, message, hint and structured detail.
+// Transport failures still go through the server's redacting middleware.
+pub(super) type Reply<T> = Result<T, Box<Coded>>;
+fn reply<T>(result: Result<T>) -> Reply<T> {
+    result.map_err(|e| match e {
+        Error::Coded(c) => c,
+        other => Box::new(Coded {
+            code: other.code(),
+            message: other.to_string(),
+            issue: None,
+            hint: None,
+            detail: Default::default(),
+        }),
+    })
+}
+
+/// Stopped installations keep their offline semantics: the child has its own
+/// maintenance guard, private pipes and no listener, and exits after one call.
+pub(crate) fn serve_request() {
+    let result = (|| {
+        let (caller, request): (Caller, Request) =
+            serde_json::from_reader(std::io::stdin().lock())?;
+        crate::commands::show_snapshot::check_upgrade(&crate::env::installed_home()?.db)?;
+        execute(caller, request, true)
+    })();
+    let _ = serde_json::to_writer(std::io::stdout().lock(), &reply(result));
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Grants(Arc<Mutex<HashMap<String, (Instant, Caller)>>>);
+
+impl Grants {
+    fn issue(&self, caller: Caller) -> String {
+        let mut grants = self.0.lock().unwrap();
+        let now = Instant::now();
+        grants.retain(|_, (until, _)| *until > now);
+        let token = Uuid::new_v4().simple().to_string();
+        grants.insert(token.clone(), (now + Duration::from_secs(60), caller));
+        token
+    }
+
+    pub fn take(&self, header: Option<&str>) -> Result<Caller, StatusCode> {
+        header
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .and_then(|token| self.0.lock().unwrap().remove(token))
+            .filter(|(until, _)| *until > Instant::now())
+            .map(|(_, caller)| caller)
+            .ok_or(StatusCode::UNAUTHORIZED)
+    }
+}
+
+pub(super) fn router(auth: Auth) -> Router {
+    Router::new()
+        .route("/api/v1/tracking/session", post(session))
+        .route("/api/v1/tracking/read", post(read))
+        .route("/api/v1/tracking/write", post(write))
+        // A local note or an editor document can exceed the browser limit.
+        .layer(DefaultBodyLimit::disable())
+        .with_state(auth)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Grant {
+    pub token: String,
+    pub generation: Option<i64>,
+}
+
+async fn session(
+    State(auth): State<Auth>,
+    Json(mut caller): Json<Caller>,
+) -> Result<Json<Grant>, Failure> {
+    // The next CLI invocation follows a wake. An already-issued credential
+    // must not acquire its successor's authority while in flight.
+    let mut generation = None;
+    if let Some(run) = &mut caller.authority {
+        if run.generation.is_none() {
+            run.generation = Some(auth.service.generation(run.run_id.clone()).await?);
+        }
+        generation = run.generation;
+    }
+    Ok(Json(Grant {
+        token: auth.grants.issue(caller),
+        generation,
+    }))
+}
+
+async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Failure> {
+    // Do not block the shared dashboard cursor on Git, SQLite locks, or a
+    // launcher that can itself invoke a tracking command during delivery.
+    tokio::task::spawn_blocking(move || Json(reply(execute(caller, request, false))))
+        .await
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
+}
+
+async fn read(
+    Extension(caller): Extension<Caller>,
+    Json(request): Json<Read>,
+) -> Result<Json<Reply<Value>>, Failure> {
+    call(caller, Request::Read(request)).await
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Write {
+    pub change: Change,
+    pub dry_run: bool,
+}
+
+async fn write(
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    Json(write): Json<Write>,
+) -> Result<Json<Reply<Value>>, Failure> {
+    let key = super::reads::request_id(&headers)?;
+    call(
+        caller,
+        Request::Write {
+            key,
+            change: write.change,
+            dry_run: write.dry_run,
+        },
+    )
+    .await
+}

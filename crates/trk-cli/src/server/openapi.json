@@ -1,12 +1,43 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "trk dashboard API",
-    "version": "1.5.0",
+    "title": "trk local API",
+    "version": "1.6.0",
     "description": "Use a bearer at its exact paired loopback or Tailscale HTTPS origin (Origin required for writes). Pairing can authorize code execution on the host. Private sockets use Host: localhost and no Origin. Only the local server socket also supports API calls, including reads with filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
   },
   "security": [{"session": []}],
   "paths": {
+    "/api/v1/tracking/session": {
+      "post": {
+        "operationId":"trackingSession","security":[],
+        "summary":"Local private socket only. Establish OS-user CLI attribution, not a browser principal. Never forward a browser bearer.",
+        "parameters":[{"$ref":"#/components/parameters/TrackingOwner"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"properties":{
+          "actor":{"$ref":"#/components/schemas/OptionalText"},
+          "authority":{"type":["object","null"],"required":["run_id"],"properties":{"run_id":{"type":"string"},"generation":{"type":["integer","null"]}}},
+          "now":{"type":["string","null"],"description":"Explicit CLI test clock (TRK_NOW). Never applied to other sessions."}
+        }}}}},
+        "responses":{"200":{"description":"One-use bearer for this instance, expires in 60 seconds. Preserve the resolved generation across a retry.","content":{"application/json":{"schema":{"type":"object","required":["token","generation"],"properties":{"token":{"type":"string","pattern":"^[0-9a-f]{32}$"},"generation":{"type":["integer","null"]}}}}}},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/api/v1/tracking/read": {
+      "post": {
+        "operationId":"trackingRead","security":[{"tracking":[]}],
+        "summary":"Local private socket only. Read one tracking projection. Observation returns one sample, not a blocking wait.",
+        "parameters":[{"$ref":"#/components/parameters/TrackingOwner"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/TrackingRead"}}}},
+        "responses":{"200":{"description":"Result of the requested read or structured domain failure","content":{"application/json":{"schema":{"$ref":"#/components/schemas/TrackingReadResult"}}}},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/api/v1/tracking/write": {
+      "post": {
+        "operationId":"trackingWrite","security":[{"tracking":[]}],
+        "summary":"Local private socket only. Retry a lost reply with a fresh grant, same attribution, UUIDv4 and change. Never repeat an uncertain delivery.",
+        "parameters":[{"$ref":"#/components/parameters/TrackingOwner"},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","format":"uuid","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["change","dry_run"],"properties":{"change":{"$ref":"#/components/schemas/TrackingChange"},"dry_run":{"type":"boolean"}}}}}},
+        "responses":{"200":{"description":"Issue, lease, relationship, epic, repository, note or delivery receipt, or structured domain failure","content":{"application/json":{"schema":{"$ref":"#/components/schemas/TrackingWriteResult"}}}},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
     "/api/v1/server": {
       "get": {
         "operationId": "serverIdentity", "security": [],
@@ -258,9 +289,99 @@
     }
   },
   "components": {
-    "securitySchemes": {"session": {"type": "http", "scheme": "bearer"}},
+    "securitySchemes": {"session": {"type": "http", "scheme": "bearer"}, "tracking":{"type":"http","scheme":"bearer","description":"Single-use private CLI credential"}},
+    "parameters":{"TrackingOwner":{"name":"If-Match","in":"header","required":true,"description":"Quoted instance UUID from the negotiated private server","schema":{"type":"string"}}},
     "responses": {"Error": {"description": "400/422 invalid input, 401 unauthenticated, 403 denied, 404 not found, 503 busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}},
     "schemas": {
+      "OptionalText":{"type":["string","null"]},
+      "OptionalNames":{"anyOf":[{"type":"null"},{"$ref":"#/components/schemas/Names"}]},
+      "OptionalCount":{"type":["integer","null"],"minimum":0},
+      "Checkout":{"type":"object","required":["primary_root","git_common_dir","git_identity"],"properties":{"primary_root":{"type":"string"},"git_common_dir":{"type":"string"},"git_identity":{"type":"string"}}},
+      "OptionalCheckout":{"anyOf":[{"type":"null"},{"$ref":"#/components/schemas/Checkout"}]},
+      "Repository":{"allOf":[{"$ref":"#/components/schemas/Checkout"}],"required":["id"],"properties":{"id":{"type":"string"},"label":{"$ref":"#/components/schemas/OptionalText"},"unavailable_since":{"$ref":"#/components/schemas/OptionalText"}}},
+      "IssueId":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
+      "Empty":{"type":"object","maxProperties":0},
+      "TrackingRead":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "queries":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+          "list":{"type":"object","additionalProperties":false,"required":["query","ready"],"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"},"query":{"type":"string"},"fields":{"$ref":"#/components/schemas/OptionalNames"},"sort":{"$ref":"#/components/schemas/OptionalText"},"limit":{"$ref":"#/components/schemas/OptionalCount"},"ready":{"type":"boolean"}}},
+          "show":{"type":"object","additionalProperties":false,"required":["ids","with","verbose","mentions"],"properties":{"ids":{"$ref":"#/components/schemas/Names","minItems":1},"with":{"type":"string"},"verbose":{"type":"boolean"},"mentions":{"type":"boolean"}}},
+          "observe":{"type":"object","additionalProperties":false,"required":["target"],"properties":{"target":{"type":"string"},"observer":{"$ref":"#/components/schemas/OptionalText"}}},
+          "log":{"type":"object","additionalProperties":false,"properties":{"id":{"$ref":"#/components/schemas/OptionalText"}}},
+          "runs":{"$ref":"#/components/schemas/IssueId"},
+          "whoami":{"type":"object","additionalProperties":false,"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"}}},
+          "fields":{"type":"object","additionalProperties":false,"required":["verbose"],"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"},"issue_type":{"$ref":"#/components/schemas/OptionalText"},"verbose":{"type":"boolean"}}},
+          "tags":{"$ref":"#/components/schemas/Empty"},
+          "complete":{"type":"object","additionalProperties":false,"required":["prefix"],"properties":{"prefix":{"type":"string"}}},
+          "graph":{"type":"object","additionalProperties":false,"required":["dependents"],"oneOf":[{"required":["id"],"properties":{"id":{"type":"string"}}},{"required":["query"],"properties":{"query":{"type":"string"}}}],"properties":{"id":{"$ref":"#/components/schemas/OptionalText"},"query":{"$ref":"#/components/schemas/OptionalText"},"depth":{"$ref":"#/components/schemas/OptionalCount"},"dependents":{"type":"boolean"}}}
+        }},
+        "issues":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+          "create_editor":{"type":"object","additionalProperties":false,"properties":{"repository":{"$ref":"#/components/schemas/OptionalCheckout"},"issue_type":{"$ref":"#/components/schemas/OptionalText"}}},
+          "edit_editor":{"$ref":"#/components/schemas/IssueId"},"edit_repository":{"$ref":"#/components/schemas/IssueId"},
+          "epics":{"type":"object","additionalProperties":false,"required":["all","query"],"properties":{"all":{"type":"boolean"},"query":{"type":"string"},"repository":{"$ref":"#/components/schemas/OptionalCheckout"},"sort":{"$ref":"#/components/schemas/OptionalText"},"limit":{"$ref":"#/components/schemas/OptionalCount"}}}
+        }},
+        "lifecycle":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{"gates":{"$ref":"#/components/schemas/IssueId"},"gate_origin":{"type":"object","additionalProperties":false,"required":["id","name"],"properties":{"id":{"type":"string"},"name":{"type":"string"}}}}},
+        "catalog":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"},"action":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+          "list":{"$ref":"#/components/schemas/Empty"},"check":{"$ref":"#/components/schemas/Empty"},"preview":{"type":"object","additionalProperties":false,"required":["agent"],"properties":{"agent":{"type":"string"},"issue":{"$ref":"#/components/schemas/OptionalText"}}}
+        }}}},
+        "repositories":{"$ref":"#/components/schemas/Empty"}
+      }},
+      "Authored":{"type":"object","properties":{
+        "repository":{"$ref":"#/components/schemas/OptionalCheckout"},"title":{"$ref":"#/components/schemas/OptionalText"},"description":{"$ref":"#/components/schemas/OptionalText"},
+        "priority":{"$ref":"#/components/schemas/OptionalText"},"difficulty":{"$ref":"#/components/schemas/OptionalText"},"issue_type":{"$ref":"#/components/schemas/OptionalText"},
+        "epic":{"$ref":"#/components/schemas/OptionalText"},"tags":{"$ref":"#/components/schemas/OptionalNames"},"blocker_mode":{"enum":["all","any",null]},
+        "answers":{"type":["array","null"],"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"string"}}}
+      }},
+      "TrackingNew":{"allOf":[{"$ref":"#/components/schemas/Authored"}],"unevaluatedProperties":false,"required":["title","description","tags","blocker_mode","blocked_by","blocks"],"properties":{
+        "id":{"$ref":"#/components/schemas/OptionalText"},"title":{"type":"string"},"description":{"type":"string"},"tags":{"$ref":"#/components/schemas/Names"},"blocker_mode":{"enum":["all","any"]},"blocked_by":{"$ref":"#/components/schemas/Names"},"blocks":{"$ref":"#/components/schemas/Names"}
+      }},
+      "TrackingPatch":{"description":"Omit repository, difficulty or epic to preserve; null clears.","allOf":[{"$ref":"#/components/schemas/Authored"}],"unevaluatedProperties":false,"required":["add_tags","remove_tags","clear_tags"],"properties":{"add_tags":{"$ref":"#/components/schemas/Names"},"remove_tags":{"$ref":"#/components/schemas/Names"},"clear_tags":{"type":"boolean"}}},
+      "Dependency":{"type":"object","additionalProperties":false,"required":["blocker","blocked"],"properties":{"blocker":{"type":"string"},"blocked":{"type":"string"}}},
+      "EpicInput":{"type":"object","additionalProperties":false,"required":["name","description"],"properties":{"name":{"type":"string"},"description":{"type":"string"}}},
+      "TrackingIssues":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "create":{"type":"object","additionalProperties":false,"required":["new"],"properties":{"new":{"$ref":"#/components/schemas/TrackingNew"}}},
+        "edit":{"type":"object","additionalProperties":false,"required":["id","edit"],"properties":{"id":{"type":"string"},"edit":{"$ref":"#/components/schemas/TrackingPatch"},"expected_repository":{"description":"Required for edits using the current catalog. Null means independent.","anyOf":[{"type":"null"},{"$ref":"#/components/schemas/Repository"}]}}},
+        "dep_add":{"$ref":"#/components/schemas/Dependency"},"dep_remove":{"$ref":"#/components/schemas/Dependency"},
+        "link":{"type":"object","additionalProperties":false,"required":["id","url"],"properties":{"id":{"type":"string"},"url":{"type":"string"},"label":{"$ref":"#/components/schemas/OptionalText"}}},
+        "unlink":{"type":"object","additionalProperties":false,"required":["id","url"],"properties":{"id":{"type":"string"},"url":{"type":"string"}}},
+        "epic_create":{"$ref":"#/components/schemas/EpicInput"},"epic_edit":{"$ref":"#/components/schemas/EpicInput"},
+        "epic_rename":{"type":"object","additionalProperties":false,"required":["old","new"],"properties":{"old":{"type":"string"},"new":{"type":"string"}}},
+        "epic_archive":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string"}}}
+      }},
+      "GateOrigin":{"type":"object","additionalProperties":false,"required":["revision","definition"],"properties":{"revision":{"type":"integer"},"claim":{"type":["integer","null"]},"definition":{"type":"string"}}},
+      "TrackingGate":{"type":["object","null"],"additionalProperties":false,"required":["name"],"properties":{
+        "name":{"type":"string"},"every":{"$ref":"#/components/schemas/OptionalText"},"on_pass":{"enum":["wake","close",null]},
+        "params":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"string"},{}]}},
+        "script":{"type":["object","null"],"additionalProperties":false,"required":["origin","input"],"properties":{"origin":{"$ref":"#/components/schemas/GateOrigin","description":"Request gate_origin before opening the local file."},"input":{"type":"object","required":["content","sha256"],"properties":{"content":{"type":"string"},"sha256":{"type":"string"}}}}}
+      }},
+      "TrackingLifecycle":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "claim":{"type":"object","additionalProperties":false,"required":["id","force"],"properties":{"id":{"type":"string"},"lease":{"$ref":"#/components/schemas/OptionalText"},"force":{"type":"boolean"},"worktree":{"type":["object","null"],"minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{"explicit":{"type":"string"},"implicit":{"type":"object","additionalProperties":false,"required":["primary","toplevel"],"properties":{"primary":{"type":"string"},"toplevel":{"type":"string"}}}}}}},
+        "renew":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"},"lease":{"$ref":"#/components/schemas/OptionalText"}}},
+        "release":{"type":"object","additionalProperties":false,"required":["id","force"],"properties":{"id":{"type":"string"},"force":{"type":"boolean"},"message":{"$ref":"#/components/schemas/OptionalText"}}},
+        "wait":{"type":"object","additionalProperties":false,"required":["id","force"],"properties":{"id":{"type":"string"},"force":{"type":"boolean"},"reason":{"$ref":"#/components/schemas/OptionalText"},"gate":{"$ref":"#/components/schemas/TrackingGate"}}},
+        "close":{"type":"object","additionalProperties":false,"required":["id","abandoned","force"],"properties":{"id":{"type":"string"},"abandoned":{"type":"boolean"},"force":{"type":"boolean"},"message":{"$ref":"#/components/schemas/OptionalText"}}},
+        "reopen":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"},"message":{"$ref":"#/components/schemas/OptionalText"}}}
+      }},
+      "TrackingChange":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "issues":{"$ref":"#/components/schemas/TrackingIssues"},"lifecycle":{"$ref":"#/components/schemas/TrackingLifecycle"},
+        "note":{"type":"object","additionalProperties":false,"required":["id","body"],"properties":{"id":{"type":"string"},"body":{"type":"string"},"amends":{"type":["integer","null"]}}},
+        "move_repository":{"type":"object","additionalProperties":false,"required":["old","new"],"properties":{"old":{"type":"string"},"new":{"$ref":"#/components/schemas/Checkout"}}},
+        "chat_reply":{"type":"object","additionalProperties":false,"required":["id","message"],"properties":{"id":{"type":"string"},"message":{"type":"string"}}},
+        "resume":{"type":"object","additionalProperties":false,"required":["id","message","allow_pass_wake","start_if_gone"],"properties":{"id":{"type":"string"},"message":{"type":"string"},"allow_pass_wake":{"type":"boolean"},"start_if_gone":{"type":"boolean"},"expect_wait_id":{"$ref":"#/components/schemas/OptionalText"}}}
+      }},
+      "TrackingFailure":{"type":"object","required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"issue":{"type":"string"},"hint":{"type":"string"}}},
+      "TrackingReadResult":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "Err":{"$ref":"#/components/schemas/TrackingFailure"},
+        "Ok":{"anyOf":[{"type":"null"},{"type":"object","required":["items","fields"],"properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Issue"}},"fields":{"$ref":"#/components/schemas/OptionalNames"}}},
+          {"type":"array","items":{"$ref":"#/components/schemas/Issue"}},{"$ref":"#/components/schemas/Events"},{"$ref":"#/components/schemas/Names"},
+          {"type":"array","items":{"type":"object"}},{"type":"object","required":["claim","revision"],"properties":{"revision":{"type":["integer","null"]},"claim":{"type":["object","null"],"required":["issue","id","generation"]}}},
+          {"$ref":"#/components/schemas/GateOrigin"},
+          {"type":"object","required":["issue","manual","gates"],"properties":{"gates":{"type":"array","items":{"type":"object","required":["name","parameters","availability"]}}}},
+          {"type":"object","description":"Catalog, editor, graph, tag map, repository or CLI identity projection"}]}
+      }},
+      "TrackingWriteResult":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "Err":{"$ref":"#/components/schemas/TrackingFailure"},
+        "Ok":{"type":"object","anyOf":[{"$ref":"#/components/schemas/Issue"},{"$ref":"#/components/schemas/Repository"},{"required":["seq"],"properties":{"seq":{"type":"integer"}}},{"required":["issue_id","actor","lease_until"]},{"required":["blocker","blocked"]},{"required":["id","links"]},{"required":["name","description"]},{"required":["issue","delivered"]},{"required":["outcome","terminal"]}]}
+      }},
       "AutomationState": {"type": "object", "required": ["enabled","status","set_at","set_by","last_failure"], "properties": {
         "enabled": {"type": "boolean"}, "status": {"type": "string"}, "set_at": {"type": ["string","null"]}, "set_by": {"type": ["string","null"]},
         "last_failure": {"type": ["object","null"], "properties": {"at": {"type": "string"}, "message": {"type": "string"}, "next_retry_at": {"type": ["string","null"]}, "consecutive_failures": {"type": "integer"}}}

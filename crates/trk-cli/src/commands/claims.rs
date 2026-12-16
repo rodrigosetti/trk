@@ -1,13 +1,13 @@
-use trk_core::error::Result;
+use trk_app::tracking::lifecycle::{Change, Worktree};
+use trk_core::{Code, Error, Result};
 
 use crate::Cmd;
 use crate::env::Env;
 use crate::render::Out;
-
-use super::{show_one, with_open};
-use trk_core::ops::ClaimOpts;
+use crate::server::write;
 
 pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
+    env.actor()?;
     match cmd {
         Cmd::Claim {
             id,
@@ -15,69 +15,40 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             worktree,
             force,
         } => {
-            let actor = env.actor()?.to_string();
-            let lease = lease
-                .map(|l| trk_core::config::parse_duration(&l))
-                .transpose()?;
-            let explicit = worktree.map(|p| {
-                std::fs::canonicalize(&p)
-                    .unwrap_or(p)
-                    .to_string_lossy()
-                    .to_string()
-            });
-            with_open(env, |s| {
-                s.write(&actor, false, |c| {
-                    let id = c.resolve_id(&id)?;
-                    let worktree = match (explicit, &env.loc.git) {
-                        (None, Some(_)) => c
-                            .issue(&id)?
-                            .repository_id
-                            .map(|repo| c.repository(&repo))
-                            .transpose()?
-                            .and_then(|repo| env.here(&repo.checkout))
-                            .map(|path| path.to_string_lossy().into_owned()),
-                        (path, _) => path,
-                    };
-                    c.claim(
-                        &id,
-                        ClaimOpts {
-                            lease,
-                            force,
-                            worktree,
-                            host: trk_core::system::hostname().map(str::to_owned),
-                            ..Default::default()
-                        },
-                    )
-                    .map(|_| ())
-                })?;
-                show_one(env, s, &id)
-            })
+            let worktree = match worktree {
+                Some(path) => Some(Worktree::Explicit(
+                    std::fs::canonicalize(&path)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .into_owned(),
+                )),
+                None => env.loc.git.as_ref().map(|git| Worktree::Implicit {
+                    primary: git.primary.to_string_lossy().into_owned(),
+                    toplevel: git.toplevel.to_string_lossy().into_owned(),
+                }),
+            };
+            write(
+                env,
+                Change::Claim {
+                    id,
+                    lease,
+                    worktree,
+                    force,
+                },
+                false,
+            )
+            .map(Out::Issue)
         }
         Cmd::Release { id, force, message } => {
-            let actor = env.actor()?.to_string();
-            with_open(env, |s| {
-                s.write(&actor, false, |c| {
-                    c.release_claim(&id, force, message.as_deref())
-                })?;
-                show_one(env, s, &id)
-            })
+            write(env, Change::Release { id, force, message }, false).map(Out::Issue)
         }
         Cmd::Renew { id, lease } => {
-            let actor = env.actor()?.to_string();
-            let lease = lease
-                .map(|l| trk_core::config::parse_duration(&l))
-                .transpose()?;
-            with_open(env, |s| {
-                let c = s.write(&actor, false, |c| c.renew(&id, lease))?;
-                Ok(Out::Text(
-                    format!(
-                        "{} lease until {}",
-                        c.issue_id,
-                        c.lease_until.clone().unwrap_or_else(|| "(no lease)".into())
-                    ),
-                    serde_json::to_value(&c)?,
-                ))
-            })
+            let claim = write(env, Change::Renew { id, lease }, false)?;
+            let id = claim["issue_id"]
+                .as_str()
+                .ok_or_else(|| Error::new(Code::Internal, "renewal response missing issue ID"))?;
+            let until = claim["lease_until"].as_str().unwrap_or("(no lease)");
+            Ok(Out::Text(format!("{id} lease until {until}"), claim))
         }
         _ => unreachable!(),
     }

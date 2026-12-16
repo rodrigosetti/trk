@@ -8,6 +8,9 @@ mod log;
 mod reads;
 mod socket;
 mod tailscale;
+pub(crate) mod tracking;
+pub(crate) use client::tracking::{complete, read, write};
+pub(crate) use tracking::serve_request;
 
 use std::io::Write;
 use std::sync::Arc;
@@ -143,7 +146,7 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: ServerCmd) -> Result<O
         }
         ServerCmd::Start => Some(Client::ensure(&env, Mode::Local)?),
         ServerCmd::Status => Client::status(&env)?,
-        ServerCmd::Stop | ServerCmd::Logs => unreachable!(),
+        ServerCmd::Request | ServerCmd::Stop | ServerCmd::Logs => unreachable!(),
     };
     let (queue, workers) = store.read(None, |c| Ok((c.queue()?, c.worker_settings()?)))?;
     let enabled = workers.iter().filter(|w| w.enabled).count();
@@ -319,16 +322,19 @@ fn routes(auth: &Auth, reads: Router, hello: Hello, stop: Arc<Notify>) -> (Route
         .with_state(auth.clone())
         .merge(reads);
     let private = match auth.mode {
-        Mode::Local => bootstrap.merge(api.clone()).route(
-            "/api/v1/server/stop",
-            post(async move |body: axum::body::Bytes| {
-                if !body.is_empty() {
-                    return Err(axum::http::StatusCode::BAD_REQUEST);
-                }
-                stop.notify_one();
-                Ok(axum::Json(instance))
-            }),
-        ),
+        Mode::Local => bootstrap
+            .merge(api.clone())
+            .merge(tracking::router(auth.clone()))
+            .route(
+                "/api/v1/server/stop",
+                post(async move |body: axum::body::Bytes| {
+                    if !body.is_empty() {
+                        return Err(axum::http::StatusCode::BAD_REQUEST);
+                    }
+                    stop.notify_one();
+                    Ok(axum::Json(instance))
+                }),
+            ),
         Mode::Tailscale => bootstrap,
     };
     (private, api)

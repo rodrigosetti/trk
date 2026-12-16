@@ -290,14 +290,15 @@ pub fn parse_duration(s: &str) -> Result<jiff::SignedDuration> {
     }
     let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
     let n: i64 = num.parse().map_err(|_| bad())?;
-    let secs = match unit {
-        "s" | "" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        "d" => n * 86400,
-        "w" => n * 7 * 86400,
+    let seconds_per_unit = match unit {
+        "s" | "" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        "w" => 7 * 86400,
         _ => return Err(bad()),
     };
+    let secs = n.checked_mul(seconds_per_unit).ok_or_else(bad)?;
     Ok(jiff::SignedDuration::from_secs(secs))
 }
 

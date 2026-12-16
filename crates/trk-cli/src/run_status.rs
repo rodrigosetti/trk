@@ -271,6 +271,7 @@ mod tests {
             )
             .unwrap(),
             actor: Some(HUMAN.into()),
+            caller: None,
         };
         (dir, store, env, run)
     }

@@ -8,6 +8,8 @@ use super::*;
 mod lifecycle;
 #[path = "server/tailscale.rs"]
 mod tailscale;
+#[path = "server/tracking.rs"]
+mod tracking;
 #[path = "server/writes.rs"]
 mod writes;
 

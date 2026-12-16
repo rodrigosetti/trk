@@ -227,6 +227,13 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Lock<'a>, V
 
 /// Human resume serializes claim restoration and delivery with gate subprocesses.
 pub(crate) fn with_queue_lock<T>(env: &Env, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    // The durable queue lock treats our own PID as recoverable. Two HTTP
+    // requests in the same process must not recover one another's lock.
+    static RESUMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = RESUMING.try_lock().map_err(|_| {
+        Error::new(Code::Busy, "another resume is in progress")
+            .with_hint("wait for the in-flight resume to finish before retrying")
+    })?;
     let actor = env.actor()?.to_string();
     let mut lock = lock(env, &actor)?.map_err(|holder| {
         Error::new(Code::InvalidState, "waiting queue is busy; resume refused")

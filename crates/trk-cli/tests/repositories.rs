@@ -531,11 +531,30 @@ fn filing_in_an_agent_checkout_needs_an_independent_selector() {
     e.trk(&api, &["epic", "create", "delivery"]);
     let parent = e.create(&api, ".", "Parent", &["--epic", "delivery"]);
     let parent = parent["id"].as_str().unwrap();
+    let run = trk_core::Store::open(&e.root.join("tracker/trk.db"), Default::default())
+        .unwrap()
+        .write("agent:omp:fixture", false, |c| {
+            let claim = c.claim(
+                parent,
+                trk_core::ops::ClaimOpts {
+                    agent: Some("implementer".into()),
+                    ..Default::default()
+                },
+            )?;
+            let run = c.prepare_run(claim.id, Default::default())?;
+            c.run_phase(&run.id, "launching")?;
+            c.run_phase(&run.id, "started")?;
+            Ok(run)
+        })
+        .unwrap();
     let followup = || {
         let mut cmd = e.cli(&api);
         cmd.env("TRK_ACTOR", "agent:omp:fixture")
-            .env("TRK_RUN_ID", "fixture-run")
-            .env("TRK_AUTHORITY_GENERATION", "1")
+            .env("TRK_RUN_ID", &run.id)
+            .env(
+                "TRK_AUTHORITY_GENERATION",
+                run.authority_generation.to_string(),
+            )
             .env("TRK_ISSUE", parent)
             .env("TRK_REPO", &api)
             .args([

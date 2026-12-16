@@ -9,8 +9,7 @@ pub(crate) fn issue_ids(current: &OsStr) -> Vec<CompletionCandidate> {
     if prefix.contains(':') || std::env::var_os("TRK_DIR").is_some() {
         return Vec::new();
     }
-    crate::env::read_installation()
-        .and_then(|store| store.read(None, |c| c.complete_issue_ids(prefix)))
+    crate::server::complete(prefix)
         .unwrap_or_default()
         .into_iter()
         .filter(|id| !id.contains(':'))

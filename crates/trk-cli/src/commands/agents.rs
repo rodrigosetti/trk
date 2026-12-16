@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
+use trk_app::tracking::{Catalog, Read};
+use trk_core::Store;
 use trk_core::error::{Code, Error, Result};
+use trk_core::repository::Checkout;
 use trk_core::view::With;
 
 use crate::AgentCmd;
@@ -10,6 +13,7 @@ use crate::render::Out;
 
 fn schema2_plan(
     env: &Env,
+    store: &Store,
     issue: &Value,
     epics: &[trk_core::model::Epic],
     overrides: trk_agent::plan::Overrides,
@@ -46,7 +50,7 @@ fn schema2_plan(
             trk_env: &trk_env,
             gate_discovery: Some(
                 if issue["claim"].is_object() || issue["state"] == "waiting" {
-                    crate::gates::for_issue(env, id)?
+                    crate::gates::for_issue_from_store(env, id, store)?
                 } else {
                     crate::gates::current(
                         env,
@@ -104,7 +108,26 @@ fn schema2_exports(schema2: &crate::schema2::Schema2, diagnostics: &mut Vec<Valu
     exports
 }
 
-pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
+pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd, checkout: Option<Checkout>) -> Result<Out> {
+    let action = match cmd {
+        AgentCmd::List => Catalog::List {},
+        AgentCmd::Check => Catalog::Check {},
+        AgentCmd::Preview { agent, issue } => Catalog::Preview { agent, issue },
+    };
+    let heading = if matches!(&action, Catalog::List {}) {
+        "Prospective schema-2 plans per active issue type"
+    } else {
+        "Prospective schema-2 plans"
+    };
+    let data: Value = crate::server::read(env, Read::Catalog { checkout, action })?;
+    let text = format!(
+        "{heading} (availability unresolved; no probes run)\n{}",
+        serde_json::to_string_pretty(&data)?
+    );
+    Ok(Out::Text(text, data))
+}
+
+pub(super) fn inspect(env: &Env, store: &Store, cmd: Catalog) -> Result<Value> {
     use trk_agent::plan::{Difficulty, Overrides};
     let schema2 = &env.schema2;
     let has_repository = env.loc.project_git.is_some();
@@ -116,31 +139,22 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                 .then_some(name)
         })
     };
-    let heading = if matches!(&cmd, AgentCmd::List) {
-        "Prospective schema-2 plans per active issue type"
-    } else {
-        "Prospective schema-2 plans"
-    };
-
     let data = match cmd {
-        AgentCmd::Preview { agent, issue } => {
+        Catalog::Preview { agent, issue } => {
             let (issue, epics) = match issue {
-                Some(id) => {
-                    let (_snapshot, store) = env.snapshot_store()?;
-                    store.read(env.actor.as_deref(), |c| {
-                        Ok((
-                            c.show(
-                                &id,
-                                With {
-                                    deps: true,
-                                    notes: true,
-                                    ..Default::default()
-                                },
-                            )?,
-                            c.epics(false)?,
-                        ))
-                    })?
-                }
+                Some(id) => store.read(env.actor.as_deref(), |c| {
+                    Ok((
+                        c.show(
+                            &id,
+                            With {
+                                deps: true,
+                                notes: true,
+                                ..Default::default()
+                            },
+                        )?,
+                        c.epics(false)?,
+                    ))
+                })?,
                 None => {
                     let name = &schema2
                         .catalog
@@ -158,6 +172,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             let selected = env.for_issue(&issue)?;
             schema2_plan(
                 selected.as_ref().unwrap_or(env),
+                store,
                 &issue,
                 &epics,
                 Overrides {
@@ -166,15 +181,21 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                 },
             )?
         }
-        AgentCmd::List => {
+        Catalog::List {} => {
             let plans = compatible_types()
                 .map(|name| {
-                    schema2_plan(env, &schema2_sample(env, name), &[], Overrides::default())
+                    schema2_plan(
+                        env,
+                        store,
+                        &schema2_sample(env, name),
+                        &[],
+                        Overrides::default(),
+                    )
                 })
                 .collect::<Result<Vec<_>>>()?;
             json!(plans)
         }
-        AgentCmd::Check => {
+        Catalog::Check {} => {
             let mut diagnostics = Vec::new();
             let exports = schema2_exports(schema2, &mut diagnostics);
             let mut plans = Vec::new();
@@ -187,7 +208,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                     Some(Difficulty::Hard),
                 ] {
                     issue["difficulty"] = json!(difficulty);
-                    match schema2_plan(env, &issue, &[], Overrides::default()) {
+                    match schema2_plan(env, store, &issue, &[], Overrides::default()) {
                         Ok(plan) => plans.push(plan),
                         Err(error) => {
                             let mut diagnostic = error.to_json();
@@ -218,10 +239,5 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             json!({"ok": true, "diagnostics": diagnostics, "context": env.catalog_context(&env.user.issues.default_type), "resources": {"exports": exports}, "plans": plans})
         }
     };
-    // Human and machine output share the exact same redacted inspection view.
-    let text = format!(
-        "{heading} (availability unresolved; no probes run)\n{}",
-        serde_json::to_string_pretty(&data)?
-    );
-    Ok(Out::Text(text, data))
+    Ok(data)
 }

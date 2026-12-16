@@ -16,7 +16,7 @@ pub enum Error {
 }
 
 /// A domain error with a stable code and optional structured detail.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct Coded {
     pub code: Code,
     pub message: String,
@@ -29,7 +29,7 @@ pub struct Coded {
     pub detail: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
     Internal,

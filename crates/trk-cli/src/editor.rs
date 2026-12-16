@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::process::Command;
 
+use trk_app::tracking::issues::EditorCatalog;
 use trk_core::error::{Code, Error, Result};
 use trk_core::repository::{Checkout, Repository};
 
@@ -255,7 +256,7 @@ pub fn parse(doc: &str) -> Result<Doc> {
 
 /// Open `$EDITOR` on the document until `apply` accepts it. Returns `apply`'s result.
 pub fn edit_loop<T>(
-    env: &crate::env::Env,
+    catalog: &EditorCatalog,
     initial: &Doc,
     target: Target<'_>,
     mut apply: impl FnMut(Doc) -> Result<T>,
@@ -271,7 +272,7 @@ pub fn edit_loop<T>(
     let mut displayed_type = initial.issue_type.trim().to_owned();
     let mut displayed_fields = initial.answers.is_some();
     let (checkout, header) = target.context();
-    let mut doc = document(&header, initial, &env.user.tags);
+    let mut doc = document(&header, initial, &catalog.tags);
     loop {
         std::fs::File::create(path)?.write_all(doc.as_bytes())?;
         let status = Command::new("sh")
@@ -307,15 +308,14 @@ pub fn edit_loop<T>(
                 d.answers = Some(Vec::new());
             }
             if d.issue_type.trim() != displayed_type
-                && let Some(fields) = env.schema2.type_field(d.issue_type.trim())
-                && fields.repository.allows(checkout.is_some())
+                && let Some(fields) = catalog.fields.get(d.issue_type.trim())
             {
-                d.set_fields(&fields.fields);
+                d.set_fields(fields);
                 displayed_type = d.issue_type.trim().to_owned();
                 displayed_fields = true;
                 // Prepare missing target sections without dropping historical
                 // text, but let validation accept a complete draft on this save.
-                cleaned = document("", &d, &env.user.tags);
+                cleaned = document("", &d, &catalog.tags);
             }
             if let Some(checkout) = checkout {
                 checkout.check_metadata()?;

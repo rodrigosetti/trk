@@ -4,9 +4,10 @@ use crate::Cmd;
 use crate::env::Env;
 use crate::render::Out;
 
-use super::{SHOWN, read_value};
-use crate::editor;
-use trk_core::error::{Code, Error, bad_args};
+use super::read_value;
+use crate::{editor, server};
+use trk_app::tracking::issues::{Change, EditEditor, Read, empty, needs_stored};
+use trk_core::error::bad_args;
 use trk_core::model::BlockerMode;
 use trk_core::ops::Edit;
 use trk_core::repository::Checkout;
@@ -70,73 +71,34 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
 }
 
 fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
-    let actor = env.actor()?.to_string();
-    let nothing = e.title.is_none()
-        && e.repository.is_none()
-        && e.description.is_none()
-        && e.answers.is_none()
-        && e.priority.is_none()
-        && e.difficulty.is_none()
-        && e.issue_type.is_none()
-        && e.epic.is_none()
-        && e.blocker_mode.is_none()
-        && e.tags.is_none()
-        && e.add_tags.is_empty()
-        && e.remove_tags.is_empty()
-        && !e.clear_tags;
-    let mut store = env.store()?;
-    // Explicit destinations (including the user catalog on detach) were
-    // selected at dispatch. Never consult the old checkout for a move.
-    let needs_stored = e.repository.is_none()
-        && (nothing || e.issue_type.is_some() || e.answers.is_some() || !e.add_tags.is_empty());
-    let stored = |c: &trk_core::Ctx<'_>| {
-        let issue = c.issue(&id)?;
-        let repository = issue
-            .repository_id
-            .as_deref()
-            .map(|id| c.repository(id))
-            .transpose()?;
-        Ok((issue, repository))
-    };
-    let (current, repository) = if needs_stored {
-        let (issue, repository) = store.read(None, stored)?;
-        (Some(issue), repository)
-    } else {
-        (None, None)
-    };
-    let selected = match &repository {
-        Some(repo) => env.for_stored_checkout(&repo.checkout)?,
-        None => None,
-    };
-    let env = if let Some(selected) = &selected {
-        store.opts = selected.store_opts()?;
-        selected
-    } else {
-        env
-    };
-    let mut apply = |edit: Edit| {
-        store.write(&actor, dry_run, |c| {
-            // Catalog loading and an interactive editor can outlive a
-            // concurrent move. Never save answers against the wrong contract.
-            if needs_stored && stored(c)?.1 != repository {
-                return Err(Error::new(
-                    Code::InvalidState,
-                    "repository changed during edit; retry with the current issue",
-                ));
-            }
-            c.edit(&id, edit)?;
-            c.show(&id, SHOWN)
-        })
-    };
-    if !nothing {
-        return apply(e).map(Out::Issue);
+    env.actor()?;
+    if !empty(&e) {
+        let expected_repository = if needs_stored(&e) {
+            Some(server::read(env, Read::EditRepository { id: id.clone() })?)
+        } else {
+            None
+        };
+        return server::write(
+            env,
+            Change::Edit {
+                id,
+                edit: e,
+                expected_repository,
+            },
+            dry_run,
+        )
+        .map(Out::Issue);
     }
+    let EditEditor {
+        issue: cur,
+        repository,
+        catalog,
+    } = server::read(env, Read::EditEditor { id: id.clone() })?;
     if !editor::is_tty() {
         return Err(bad_args("nothing to change").with_hint(
             "pass --repo PATH, --clear-repo, -t TITLE, -d DESCRIPTION, --field NAME=TEXT, -p PRIORITY, --difficulty small|standard|hard, --clear-difficulty, --type NAME, --epic NAME, --clear-epic, --add-tag NAME, --remove-tag NAME, --clear-tags or --blocker-mode all|any",
         ));
     }
-    let cur = current.expect("interactive edit loaded the stored issue");
     let doc = editor::Doc {
         title: cur.title.clone(),
         priority: cur.priority.clone(),
@@ -158,12 +120,12 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         },
     };
     let target = editor::Target::Edit(repository.as_ref());
-    let v = editor::edit_loop(env, &doc, target, |d| {
+    let v = editor::edit_loop(&catalog, &doc, target, |d| {
         if d.answers.is_some() && !d.description.is_empty() {
             return Err(bad_args("named answers replace the generic description")
                 .with_hint("preserve needed legacy text in the named fields, then explicitly remove the body below +++"));
         }
-        apply(Edit {
+        let edit = Edit {
             title: Some(d.title),
             description: d.answers.is_none().then_some(d.description),
             answers: (d.answers != doc.answers || d.issue_type.trim() != cur.issue_type)
@@ -182,7 +144,16 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
             blocker_mode: None,
             tags: (d.tags != cur.tags).then_some(d.tags),
             ..Default::default()
-        })
+        };
+        server::write(
+            env,
+            Change::Edit {
+                id: id.clone(),
+                edit,
+                expected_repository: Some(repository.clone().map(Box::new)),
+            },
+            dry_run,
+        )
     })?;
     Ok(Out::Issue(v))
 }

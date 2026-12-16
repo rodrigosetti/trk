@@ -24,6 +24,7 @@ pub struct Env {
     pub user: UserConfig,
     pub schema2: Schema2,
     pub actor: Option<String>,
+    pub caller: Option<trk_app::tracking::Caller>,
 }
 
 #[derive(Debug, Clone)]
@@ -411,11 +412,16 @@ impl Env {
     pub fn for_repository(&self, checkout: &Checkout) -> Result<Self> {
         let mut loc = self.loc.clone();
         loc.select_repository(checkout);
-        Self::resolve(loc, self.config.clone(), self.actor.clone())
+        let mut selected = Self::resolve(loc, self.config.clone(), self.actor.clone())?;
+        selected.caller = self.caller.clone();
+        Ok(selected)
     }
 
     pub fn reload(&self) -> Result<Self> {
-        Self::resolve(self.loc.clone(), self.config.clone(), self.actor.clone())
+        let mut selected =
+            Self::resolve(self.loc.clone(), self.config.clone(), self.actor.clone())?;
+        selected.caller = self.caller.clone();
+        Ok(selected)
     }
 
     /// Select from persisted identity, never from cwd or a previous issue in a batch.
@@ -476,6 +482,7 @@ impl Env {
             user,
             schema2,
             actor,
+            caller: None,
         })
     }
 
@@ -534,8 +541,17 @@ impl Env {
 
     pub fn store_opts(&self) -> Result<StoreOpts> {
         let mut opts = self.installation_opts()?;
-        opts.now = std::env::var("TRK_NOW").ok().and_then(|s| s.parse().ok());
-        opts.run_authority = std::env::var("TRK_RUN_ID")
+        let caller = match &self.caller {
+            Some(caller) => caller.clone(),
+            None => self.invocation()?,
+        };
+        opts.now = caller.now.and_then(|s| s.parse().ok());
+        opts.run_authority = caller.authority;
+        Ok(opts)
+    }
+
+    pub fn invocation(&self) -> Result<trk_app::tracking::Caller> {
+        let authority = std::env::var("TRK_RUN_ID")
             .ok()
             .filter(|id| !id.is_empty())
             .map(|run_id| -> Result<_> {
@@ -551,7 +567,11 @@ impl Env {
                 Ok(trk_core::run::RunAuthority { run_id, generation })
             })
             .transpose()?;
-        Ok(opts)
+        Ok(trk_app::tracking::Caller {
+            actor: self.actor.clone(),
+            authority,
+            now: std::env::var("TRK_NOW").ok(),
+        })
     }
 
     /// Server requests supply their own authority, independent of the CLI
@@ -617,13 +637,6 @@ impl Env {
                 .as_ref()
                 .map_or_else(String::new, |git| detect_base(&git.primary))
         })
-    }
-
-    /// An implicit manual worktree is valid only in the issue's own checkout.
-    pub fn here(&self, checkout: &Checkout) -> Option<&Path> {
-        let git = self.loc.git.as_ref()?;
-        (git.primary == Path::new(&checkout.primary_root) && checkout.check_metadata().is_ok())
-            .then_some(&git.toplevel)
     }
 
     /// `[run] worktrees`: absolute, `~/…`, or relative to TRK_HOME.
