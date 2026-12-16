@@ -27,6 +27,18 @@ pub(crate) fn execute(caller: Caller, request: Request, standalone: bool) -> Res
                 let (dir, store) = env.snapshot_store()?;
                 _snapshot = dir;
                 store
+            } else if standalone
+                && !matches!(
+                    read,
+                    Read::Queries(trk_app::tracking::queries::Read::Observe { .. })
+                )
+            {
+                // A read-only SQLite handle can create WAL/SHM but cannot
+                // clean them up on last close. Use normal installation
+                // ownership for one-shot queries, without allowing writes.
+                let store = env.store()?;
+                store.conn().pragma_update(None, "query_only", true)?;
+                store
             } else {
                 Store::open_read_only(&env.loc.home.db, env.store_opts()?)?
             };

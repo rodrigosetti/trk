@@ -168,24 +168,37 @@ fn check_search(db: &Connection) -> Result<()> {
 fn verify_existing(candidate: &Connection, destination: &Connection, table: &str) -> Result<()> {
     // Tables come from the admitted installation layout, not the project.
     // Rowid matters for e.g. latest gate result and inbox delivery order.
+    // The API journal is WITHOUT ROWID: replay is keyed by the request UUID.
+    let key = if table == "api_operation" {
+        "id"
+    } else {
+        "rowid"
+    };
     let table = table.replace('"', "\"\"");
     let mut input =
-        destination.prepare(&format!("SELECT rowid,* FROM \"{table}\" ORDER BY rowid"))?;
-    let mut output = candidate.prepare(&format!("SELECT * FROM \"{table}\" WHERE rowid=?1"))?;
+        destination.prepare(&format!("SELECT {key},* FROM \"{table}\" ORDER BY {key}"))?;
+    let mut output = candidate.prepare(&format!("SELECT * FROM \"{table}\" WHERE {key}=?1"))?;
     let columns = output.column_count();
     let mut rows = input.query([])?;
     while let Some(old) = rows.next()? {
-        let id = old.get::<_, i64>(0)?;
-        let mut found = output.query([id])?;
+        let id = old.get_ref(0)?;
+        let label = || match id {
+            ValueRef::Integer(row) => row.to_string(),
+            ValueRef::Blob(uuid) => data_encoding::HEXLOWER.encode(uuid),
+            _ => "with invalid key".to_owned(),
+        };
+        let mut found = output.query([ToSqlOutput::Borrowed(id)])?;
         let Some(new) = found.next()? else {
             return Err(invalid(format!(
-                "candidate lost destination {table} row {id}"
+                "candidate lost destination {table} row {}",
+                label()
             )));
         };
         for i in 0..columns {
             if old.get_ref(i + 1)? != new.get_ref(i)? {
                 return Err(invalid(format!(
-                    "candidate changed destination {table} row {id}"
+                    "candidate changed destination {table} row {}",
+                    label()
                 )));
             }
         }

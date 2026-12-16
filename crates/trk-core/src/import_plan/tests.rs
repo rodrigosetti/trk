@@ -1,6 +1,36 @@
 use super::*;
 use crate::{Store, import_snapshot};
 
+#[test]
+fn import_verifies_durable_api_results_even_when_counts_match() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("destination");
+    let mut store = Store::install(&path, Default::default())?;
+    store.operation::<()>(
+        "human:owner@example.org",
+        uuid::Uuid::new_v4(),
+        &"note",
+        |_| Ok(()),
+        |_| {
+            Ok(crate::operation::Outcome::Recorded(
+                serde_json::json!({"seq":1}),
+            ))
+        },
+    )?;
+    drop(store);
+    let copy = temp.path().join("candidate");
+    std::fs::copy(&path, &copy)?;
+    let destination = Connection::open(&path)?;
+    let candidate = Connection::open(&copy)?;
+    let plan = translate(&destination, &[])?;
+    verify(&candidate, &destination, &[], &plan)?;
+    candidate.execute("UPDATE api_operation SET response=NULL", [])?;
+    let err = verify(&candidate, &destination, &[], &plan).unwrap_err();
+    assert_eq!(err.code(), Code::InvalidState);
+    assert!(err.message().contains("api_operation"));
+    Ok(())
+}
+
 // A terminal and a matching agent ID are ordinarily enough for chat resume.
 // Neither that route nor the human session list may adopt archived evidence.
 #[test]

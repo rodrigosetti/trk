@@ -140,7 +140,7 @@ fn project_steps(conn: &Connection, from: i64, to: i64) -> Result<()> {
 // and FTS: in particular the only v27 -> v28 change is a trigger predicate.
 const SHAPE: &str = r#"
     SELECT type || ' ' || name, tbl_name,
-      CASE WHEN type = 'table' AND name <> 'search' AND name NOT GLOB 'schema25_*' THEN
+      CASE WHEN type = 'table' AND name NOT IN ('search', 'api_operation') AND name NOT GLOB 'schema25_*' THEN
         (SELECT json_group_array(json_array(name, type, "notnull", dflt_value, pk, hidden) ORDER BY name)
          FROM pragma_table_xinfo(s.name))
       ELSE sql END,
@@ -218,6 +218,14 @@ fn admit_shape(conn: &Connection, path: &Path, project: bool, version: i64) -> R
             )
         })?;
         expected.execute_batch(include_str!("schema.sql"))?;
+        // Receipts appear on the first API write. Match their pinned DDL
+        // (including WITHOUT ROWID), never SQL supplied by the snapshot.
+        if conn
+            .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='api_operation'")?
+            .exists([])?
+        {
+            expected.execute_batch(crate::operation::RECEIPT_SCHEMA)?;
+        }
         expected.execute_batch(&format!(
             "CREATE VIEW ready AS SELECT i.* FROM issue i WHERE {}",
             crate::query::ready_predicate()
@@ -409,6 +417,21 @@ mod tests {
             .query_row("SELECT src FROM dep", [], |r| r.get(0))
             .unwrap();
         assert_eq!(src, "missing-111");
+    }
+
+    #[test]
+    fn rejects_receipts_with_an_incompatible_primary_key_layout() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("installation.db");
+        let store = Store::install(&path, StoreOpts::default())?;
+        store.conn().execute_batch(
+            "CREATE TABLE api_operation (id BLOB PRIMARY KEY NOT NULL, binding BLOB NOT NULL, response TEXT)",
+        )?;
+        drop(store);
+        let err = inspect_fixture(&path, false).err().unwrap();
+        assert_eq!(err.code(), Code::UnsupportedDatabase);
+        assert!(err.message().contains("api_operation"));
+        Ok(())
     }
 
     #[test]

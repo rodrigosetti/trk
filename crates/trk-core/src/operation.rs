@@ -9,6 +9,11 @@ use uuid::Uuid;
 use crate::model::ActorId;
 use crate::{Code, Ctx, Error, Result, Store};
 
+// Kept byte-stable for offline installation schema admission.
+pub(crate) const RECEIPT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS api_operation (
+                id BLOB PRIMARY KEY NOT NULL, binding BLOB NOT NULL, response TEXT
+             ) WITHOUT ROWID";
+
 /// An external action may only be dispatched by the first committer. There
 /// is deliberately no timeout or takeover of an uncertain reservation.
 pub enum Outcome<T> {
@@ -41,11 +46,7 @@ impl Store {
         authorize(&ctx)?;
         // Additive, lazy extension of installation storage: read-only startup
         // and existing v30 CLI clients require neither migration nor a sidecar.
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS api_operation (
-                id BLOB PRIMARY KEY NOT NULL, binding BLOB NOT NULL, response TEXT
-             ) WITHOUT ROWID",
-        )?;
+        tx.execute_batch(RECEIPT_SCHEMA)?;
         if let Some((saved, response)) = tx
             .query_row(
                 "SELECT binding, response FROM api_operation WHERE id = ?1",
