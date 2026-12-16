@@ -69,9 +69,7 @@
     {#if issue.references.length}<button class="inline" onclick={() => document.getElementById('mentions')?.focus()}>Mentions</button>{/if}
   </div>
   {#if steer}
-    {#key sessionNotice}
-      <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} />
-    {/key}
+    <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} />
   {/if}
   {#if actor}
     <div class="actions issue-actions">

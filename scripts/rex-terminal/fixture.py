@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import select
 import tty
+import time
 
 
 tty.setraw(0)
@@ -17,6 +18,9 @@ def emit(text):
     os.write(1, data)
 
 
+if Path('long-history').exists():
+    for i in range(2048):
+        emit(f'older {i:04}\r\n')
 for i in range(46):
     emit(f'history {i:02}\r\n')
 emit(f'\033[?2004h\033[38;2;255;112;64mBEFORE\033[0m pid={pid}\r\n'
@@ -24,6 +28,14 @@ emit(f'\033[?2004h\033[38;2;255;112;64mBEFORE\033[0m pid={pid}\r\n'
 Path('ready').touch()
 
 while True:
+    if Path('query').exists():
+        Path('query').unlink()
+        emit('\r\nDEVICE QUERY\033[6n')
+    if Path('burst').exists() and not Path('finished').exists():
+        for i in range(12):
+            emit(f'\r\nBURST {i:02} pid={pid}')
+            time.sleep(0.07)
+        Path('finished').touch()
     if Path('away').exists() and not Path('written').exists():
         for i in range(5):
             emit(f'\r\nAWAY {i} pid={pid}')
@@ -44,5 +56,7 @@ while True:
         if data == b'a':
             for i in range(5):
                 emit(f'\r\nLIVE {i}')
+        if data == b's':
+            emit('\r\n\033[1;3;4;31mstyled\033[0m 界e\u0301 <b>literal</b>\033[6 q')
         size = os.get_terminal_size()
         emit(f'\r\n{size.columns}x{size.lines} RX {len(received)} {received.hex()}')

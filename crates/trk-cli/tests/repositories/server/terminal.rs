@@ -266,55 +266,143 @@ fn size(ws: &mut Client, expected: Option<(u16, u16, bool)>) {
     }
 }
 
+fn rex(e: &Fixture, endpoint: &str, args: &[&str]) -> Value {
+    let output = e
+        .command("rex", &e.root)
+        .args(["--autostart=false", "-S", endpoint])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()
+}
+
+fn shell(e: &Fixture, endpoint: &str) -> (Value, RexTarget) {
+    fs::write(
+        e.root.join("fixture.py"),
+        include_str!("../../../../../scripts/rex-terminal/fixture.py"),
+    )
+    .unwrap();
+    let created = rex(
+        e,
+        endpoint,
+        &[
+            "new",
+            "trial",
+            "--shell=none",
+            "--json",
+            "-c",
+            e.root.to_str().unwrap(),
+            "--",
+            "/usr/bin/python3",
+            "-I",
+            "fixture.py",
+        ],
+    );
+    wait_file(e, "ready");
+    let info = rex(e, endpoint, &["whoami", "--json"]);
+    let pin = RexTarget {
+        endpoint: endpoint.into(),
+        host_id: info["host_id"].as_str().unwrap().into(),
+        instance_id: info["instance_id"].as_str().unwrap().into(),
+        session_id: created["session_id"].as_str().unwrap().into(),
+    };
+    (created, pin)
+}
+
+#[test]
+#[ignore = "needs Rex, /usr/bin/python3 and web's Playwright Chromium headless shell"]
+fn isolated_terminal_browser() {
+    let e = setup();
+    let endpoint = format!("unix://{}/r%20s", e.root.display());
+    let server = daemon(&e, &endpoint);
+    fs::write(e.root.join("long-history"), "").unwrap();
+    let (created, pin) = shell(&e, &endpoint);
+    let block = created["initial_windows"][0]["block_ids"][0]
+        .as_str()
+        .unwrap();
+    let (mut store, target) = record(&e, &pin, block, true);
+    let (_server, origin) = serve(&e);
+    let legacy = setup();
+    let (_, legacy_id) = managed(&legacy);
+    let (_legacy, legacy_origin) = serve(&legacy);
+    let reader = setup();
+    fs::write(
+        reader.root.join("tracker/config.toml"),
+        "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
+    )
+    .unwrap();
+    let (_reader, reader_origin) = serve(&reader);
+    let before = local(&e, "issues/00001");
+    let mut cmd = e.command("node", &e.root);
+    if let Some(path) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH") {
+        cmd.env("PLAYWRIGHT_BROWSERS_PATH", path);
+    }
+    let mut browser = Process(
+        cmd.arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web/terminal-smoke.mjs"
+        ))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap(),
+    );
+    let mut input = browser.0.stdin.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "origin":origin, "run":target["run_id"], "code":code(&e, &origin),
+            "second":code(&e, &origin), "legacy":legacy_origin, "legacyId":legacy_id,
+            "legacyCode":code(&legacy, &legacy_origin), "reader":reader_origin,
+            "readerCode":code(&reader, &reader_origin)
+        })
+    )
+    .unwrap();
+    let mut lines = BufReader::new(browser.0.stdout.take().unwrap()).lines();
+    assert_eq!(lines.next().unwrap().unwrap(), "waiting");
+    assert_eq!(local(&e, "issues/00001"), before);
+    store
+        .write(AGENT, false, |c| {
+            c.wait(
+                ISSUE,
+                WaitOpts {
+                    reason: Some("browser fixture".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let waiting = local(&e, "issues/00001");
+    writeln!(input, "waiting").unwrap();
+    assert_eq!(lines.next().unwrap().unwrap(), "stale");
+    assert_eq!(local(&e, "issues/00001"), waiting);
+    store
+        .write(AGENT, false, |c| c.resume_chat(ISSUE, "fixture"))
+        .unwrap();
+    writeln!(input, "stale").unwrap();
+    assert_eq!(lines.next().unwrap().unwrap(), "unavailable");
+    drop(server);
+    assert!(browser.0.wait().unwrap().success());
+}
+
 #[test]
 #[ignore = "needs Rex 1.0.1 and /usr/bin/python3; runs its own isolated daemon"]
 fn isolated_rex_terminal_round_trip() {
     let e = setup();
     let endpoint = format!("unix://{}/r%20s", e.root.display());
     let daemon1 = daemon(&e, &endpoint);
-    let rex = |args: &[&str]| {
-        let output = e
-            .command("rex", &e.root)
-            .args(["--autostart=false", "-S", &endpoint])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
-    };
-    fs::write(
-        e.root.join("fixture.py"),
-        include_str!("../../../../../scripts/rex-terminal/fixture.py"),
-    )
-    .unwrap();
-    let created = rex(&[
-        "new",
-        "trial",
-        "--shell=none",
-        "--json",
-        "-c",
-        e.root.to_str().unwrap(),
-        "--",
-        "/usr/bin/python3",
-        "-I",
-        "fixture.py",
-    ]);
-    wait_file(&e, "ready");
-    let session = created["session_id"].as_str().unwrap();
+    let (created, pin) = shell(&e, &endpoint);
+    let rex = |args: &[&str]| rex(&e, &endpoint, args);
+    let session = pin.session_id.as_str();
     let block = created["initial_windows"][0]["block_ids"][0]
         .as_str()
         .unwrap();
-    let info = rex(&["whoami", "--json"]);
-    let pin = RexTarget {
-        endpoint: endpoint.clone(),
-        host_id: info["host_id"].as_str().unwrap().into(),
-        instance_id: info["instance_id"].as_str().unwrap().into(),
-        session_id: session.into(),
-    };
     // Even a real, reachable socket and live block do not compensate for
     // absent registration, a different peer, or a historical run.
     for mismatch in ["unregistered", "host", "instance", "historical"] {
@@ -560,7 +648,7 @@ fn isolated_rex_terminal_round_trip() {
     let _daemon2 = daemon(&e, &endpoint);
     assert_ne!(
         rex(&["whoami", "--json"])["instance_id"],
-        info["instance_id"]
+        sibling_pin.instance_id
     );
     closed(&mut handshake(&origin, &token, target), 4409);
 }

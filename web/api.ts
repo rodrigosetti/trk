@@ -79,6 +79,10 @@ export async function runs(id: string, token: string, signal: AbortSignal): Prom
   return response.json();
 }
 
+export function terminalAvailability(token: string, issue: string, run_id: string, generation: number) {
+  return post<{ available: boolean }>('terminal/availability', token, JSON.stringify({ issue, run_id, generation }));
+}
+
 export async function gates(id: string, token: string): Promise<Gates> {
   const response = await read(`issues/${encodeURIComponent(id)}/gates`, token, AbortSignal.timeout(15000));
   return response.json();

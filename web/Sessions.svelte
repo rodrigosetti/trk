@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { runs } from './api';
+  import { tick } from 'svelte';
+  import { Rejection, runs, terminalAvailability } from './api';
+  import Terminal from './Terminal.svelte';
   import { issueLink, timestamp, type Detail, type Runs, type SessionAction, type SessionNotice } from './model';
 
   let { issue, route, token, expire, steer, notice }: {
@@ -12,6 +14,26 @@
   const selected = $derived(route.get('run'));
   const run = $derived(data?.runs.find(item => item.id === selected));
   const current = $derived(data?.current);
+  const active = $derived(current && current.run_id === run?.id && current.generation === run.authority_generation ? current : null);
+  let availability = $state.raw<{ run_id: string; generation: number; available: boolean }>();
+  const supported = $derived(active && availability?.run_id === active.run_id && availability.generation === active.generation && availability.available);
+  let terminal = $state.raw<{ issue: string; run_id: string; generation: number }>();
+  let opener = $state<HTMLButtonElement>();
+  let stale = $state(false);
+
+  async function closeTerminal() {
+    terminal = undefined;
+    await tick();
+    opener?.focus();
+  }
+
+  $effect(() => {
+    if (terminal && (selected !== terminal.run_id || !active || active.generation !== terminal.generation)) {
+      stale = selected === terminal.run_id;
+      terminal = undefined;
+    }
+    if (!selected) stale = false;
+  });
   const receipt = $derived(notice?.issue === issue.id ? notice.receipt : undefined);
   let expanded = $state<Record<string, boolean>>({});
   const launchDelivery = $derived.by(() => {
@@ -25,9 +47,9 @@
 
   $effect(() => {
     // Issue replacements include SSE resync and explicit refresh after an action.
-    // Terminal presence can also change without any tracker write.
-    const id = issue.id;
-    const watching = selected !== null;
+    // A probe is advisory and never attaches. Do not poll a live stream.
+    const id = issue.id, attempt = selected;
+    void notice;
     void retry;
     const controller = new AbortController();
     let timer: number;
@@ -35,15 +57,33 @@
       try {
         const result = await runs(id, token, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
         if (controller.signal.aborted) return;
-        data = result;
         error = '';
+        data = result;
+        const target = result.current;
+        const candidate = result.runs.find(item => item.id === attempt);
+        if (target && candidate && target.run_id === candidate.id && target.generation === candidate.authority_generation
+            && candidate.terminal?.startsWith('block:') && !candidate.ended_at && candidate.claim_authority !== 'expired') {
+          if (terminal?.run_id === target.run_id && terminal.generation === target.generation) return;
+          const { run_id, generation } = target;
+          let available = false;
+          try {
+            ({ available } = await terminalAvailability(token, id, run_id, generation));
+          } catch (e) {
+            if (controller.signal.aborted) return;
+            if (e instanceof Rejection && e.status === 401) return expire();
+          }
+          if (!controller.signal.aborted) availability = { run_id, generation, available };
+          return;
+        }
+        availability = undefined;
       } catch (status) {
         if (controller.signal.aborted) return;
         if (status === 401) return expire();
-        data = undefined;
         error = 'Could not read sessions.';
+        if (terminal) return; // the relay independently enforces current authority
+        data = undefined;
       }
-      if (watching) timer = window.setTimeout(refresh, 10000);
+      if (attempt && !controller.signal.aborted) timer = window.setTimeout(refresh, 10000);
     }
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
@@ -86,11 +126,11 @@
   {/if}
   {#if error}
     <span role="alert">{error}</span> <button class="inline" onclick={() => retry++}>Retry sessions</button>
-  {:else if !data}
-    <div class="hint" role="status">Loading sessions…</div>
+  {/if}
+  {#if !data}
+    {#if !error}<div class="hint" role="status">Loading sessions…</div>{/if}
   {:else if selected !== null}
     {#if run}
-      {@const active = current && current.run_id === run.id && current.generation === run.authority_generation ? current : null}
       {@const evidence = run.waiting?.result ?? run.result}
       <div class="relation">
         <b>{active ? 'Current' : 'Historical'} · {run.phase} {run.outcome ?? ''}</b>
@@ -115,10 +155,27 @@
         {@render record('Accepted wait', run.waiting)}
       {/if}
       {#if run.recovery}<p class="reason">{run.recovery}</p>{/if}
+      {#if stale}<p role="alert">Terminal disconnected. This attempt is no longer current.</p>{/if}
+      {#if active && supported}
+        <div class="actions issue-actions">
+          <button bind:this={opener} disabled={!!terminal} onclick={() => {
+            stale = false;
+            terminal = { issue: issue.id, run_id: run.id, generation: run.authority_generation };
+          }}>Terminal</button>
+          <span class="hint">Typing does not restore authority.</span>
+        </div>
+        {#if terminal && terminal.run_id === run.id && terminal.generation === active.generation}
+          <Terminal target={terminal} {token} {expire} close={closeTerminal} />
+        {/if}
+      {:else if active && run.terminal?.startsWith('block:')}
+        <p class="hint">{availability?.run_id === run.id || run.ended_at || run.claim_authority === 'expired' ? 'Browser terminal unavailable for this attempt.' : 'Checking terminal…'}</p>
+      {/if}
       {#if active && run.terminal && !run.ended_at && run.terminal_presence !== false && run.harness_ready !== false && run.claim_authority !== 'expired'}
         <div class="actions issue-actions">
           <button onclick={() => steer({ kind: 'send', issue, current: active })}>Send message</button>
-          <button class="secondary" onclick={() => steer({ kind: 'focus', issue, current: active })}>Focus terminal</button>
+          {#if !supported && (!run.terminal.startsWith('block:') || availability?.run_id === run.id)}
+            <button class="secondary" onclick={() => steer({ kind: 'focus', issue, current: active })}>Focus terminal</button>
+          {/if}
           {#if active.wait_id && active.wait_id === run.waiting?.wait_id && active.wait_id === issue.waiting?.wait_id}
             <button onclick={() => steer({ kind: 'resume', issue, current: active })}>Resume session</button>
           {/if}

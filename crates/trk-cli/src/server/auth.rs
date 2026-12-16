@@ -320,7 +320,12 @@ pub(super) async fn guard(
         }
     }
     let pairing = private_control || (req.method() == Method::POST && path == "/api/v1/session");
-    let asset = browser && !write && matches!(path, "/" | "/console.js" | "/console.css");
+    let asset = browser
+        && !write
+        && matches!(
+            path,
+            "/" | "/console.js" | "/console.css" | "/terminal-worker.js" | "/ghostty-vt.wasm"
+        );
     if pairing && authorization.is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -354,6 +359,7 @@ impl IntoResponse for Failure {
 }
 
 pub(super) async fn headers(req: Request, next: Next) -> Response {
+    let terminal_worker = req.uri().path() == "/terminal-worker.js";
     let mut response = next.run(req).await;
     let status = response.status();
     if status.is_client_error() || status.is_server_error() {
@@ -377,7 +383,14 @@ pub(super) async fn headers(req: Request, next: Next) -> Response {
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    headers.insert(header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'".parse().unwrap());
+    // Only the dedicated decoder worker can compile WebAssembly. Neither
+    // context permits JS evaluation, inline scripts or third-party imports.
+    let policy = if terminal_worker {
+        "default-src 'none'; script-src 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    } else {
+        "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    };
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy.parse().unwrap());
     headers.insert(
         "cross-origin-resource-policy",
         "same-origin".parse().unwrap(),

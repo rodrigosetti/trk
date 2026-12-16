@@ -364,6 +364,24 @@ fn assets() -> Router {
                 )
             }),
         )
+        .route(
+            "/terminal-worker.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../../../web/terminal-worker.js"),
+                )
+            }),
+        )
+        .route(
+            "/ghostty-vt.wasm",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "application/wasm")],
+                    include_bytes!("../../../web/vendor/ghostty-vt-1.1.0-small.wasm").as_slice(),
+                )
+            }),
+        )
 }
 
 fn secure(router: Router, auth: Auth, browser: bool) -> Router {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { build } from 'esbuild';
@@ -24,10 +25,23 @@ const result = await build({
     },
   }],
 });
-const output = 'console.js';
-const bytes = result.outputFiles[0].contents;
-if (process.argv.includes('--check')) {
-  if (!(await readFile(output)).equals(bytes)) throw new Error('Stale console.js; run npm run build');
-} else {
-  await writeFile(output, bytes);
+// https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0-small.wasm
+const wasm = await readFile('vendor/ghostty-vt-1.1.0-small.wasm');
+const digest = createHash('sha256').update(wasm).digest();
+if (digest.toString('hex') !== '88a0576be140e0e2202b8308973f72dc4a218a0802f3223593fadcb816a2101b') {
+  throw new Error('Unexpected libghostty-vt binary');
+}
+const worker = await build({
+  entryPoints: ['terminal-worker.ts'], target: 'es2022', format: 'esm',
+  bundle: true, minify: true, write: false,
+  define: { VT_INTEGRITY: JSON.stringify('sha256-' + digest.toString('base64')) },
+  banner: { js: `/* libghostty-vt 1.1.0\n${await readFile('vendor/ghostty-LICENSE', 'utf8')}*/` },
+});
+for (const [output, build] of [['console.js', result], ['terminal-worker.js', worker]]) {
+  const bytes = build.outputFiles[0].contents;
+  if (process.argv.includes('--check')) {
+    if (!(await readFile(output)).equals(bytes)) throw new Error(`Stale ${output}; run npm run build`);
+  } else {
+    await writeFile(output, bytes);
+  }
 }

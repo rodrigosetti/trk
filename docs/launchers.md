@@ -226,7 +226,13 @@ Use **Desktop notifications** for new attention items in a paired browser
 tab. `W` opens Automation for queue diagnostics. Viewing an issue does not
 dismiss attention; resolving the underlying state does.
 
-`trk attach ID` or **Focus terminal** selects the pinned block's current session and
+For a current registered local Rex run, **Terminal** in the paired dashboard
+opens the existing shell in the browser, including its scrollback. Choose
+**Fullscreen** for more room. Switching issues or closing the panel disconnects
+without interrupting the process. After a connection loss, **Reconnect** reads
+a fresh snapshot; check the screen before repeating any uncertain input.
+
+`trk attach ID` selects the pinned block's current session and
 tab in Rex.app, including while its issue is waiting. This needs a connected app
 with Remote Control enabled. `REX_CLIENT` explicitly selects the app. Otherwise,
 attach uses the invoking terminal's connected app owner when the caller is
