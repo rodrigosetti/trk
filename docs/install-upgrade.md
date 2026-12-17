@@ -140,9 +140,10 @@ configured [launcher and harness](launchers.md).
    Reloading loses in-memory drafts and retry information. If the tab or
    server is gone, inspect the list, issue and actor history before deciding
    what remains; see [API recovery](json.md#sessions-and-writes).
-9. **Sessions:** on a ready issue, choose **Preview launch**, a profile and,
-   for Rex, the full destination session ID. **Check destination** before
-   trusting the primary checkout, workspace and landing. **Launch session**
+9. **Sessions:** on a ready issue, choose **Preview launch**, select a profile,
+   then **Check destination**. For Rex, review which named project session will
+   be created or reused. Review the primary checkout, workspace and landing
+   before trusting the plan. **Launch session**
    starts real work. The resulting link selects this attempt even if a
    later run replaces it. Sending text never restores a claim. Use **Resume
    session** only to authorize the original live waiting agent to continue.

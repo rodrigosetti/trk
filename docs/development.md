@@ -52,6 +52,10 @@ without starting a worker or queue. Inspect
 `target/console-graph-{wide,small}.png`; the trial substitutes the browser's
 desktop notification boundary so it can check denied and granted permission
 and notification clicks without showing real desktop alerts.
+Run `npm run smoke -- /absolute/path/to/trk --rex-launch` to preview, create
+and reuse a project-named Rex session from Chrome against an isolated
+launcher fixture. This mode requires Python 3 and does not use a live Rex
+server or a real agent.
 No Node toolchain is needed to build the Rust package or run it.
 
 #### Terminal release check

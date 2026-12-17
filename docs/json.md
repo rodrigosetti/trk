@@ -609,19 +609,22 @@ without an idempotency key. Choose one returned profile, then preview again:
 {"issue":"04kq7","destination":{"profile":"tmux"}}
 ```
 
-For Rex include `session_id` inside `destination`: the full `session:UUID`
-on the configured server. Never a pane, label or worker name. Preview resolves
-the exact session but creates nothing. Check repository, trusted manifests,
-workspace and landing. Launch trusts executable settings, including ignored
-primary checkout configuration. POST to `/api/v1/session-actions` with a
-fresh `Idempotency-Key` as above and the exact reviewed destination and approval:
+For Rex submit the profile only. The response includes `rex_session` with
+`name` (the stored primary checkout's folder name, or `trk-independent`) and
+`decision` (`create` or `reuse`). Preview creates nothing. Conflicting project
+folder names or duplicate exact Rex session labels are refused; the API does
+not accept session IDs or labels. Check repository, trusted manifests, workspace
+and landing. Launch trusts executable settings, including ignored primary
+checkout configuration. POST to `/api/v1/session-actions` with a fresh
+`Idempotency-Key` as above and the exact reviewed destination and approval:
 
 ```json
 {"launch":{"issue":"04kq7","destination":{"profile":"tmux"},"approval":"…"}}
 ```
 
-Review again after a changed issue, configuration, Rex identity or server
-restart. No fallback to another profile or the dashboard's terminal. Running
+Review again after a changed issue, configuration, Rex server identity, or
+matching session, or after a dashboard server restart. No fallback to another
+profile or the dashboard's terminal. Running
 sessions have independent supervisors. After restarting, pair again and use
 the original issue and run IDs. Retry lost responses with the **same key and
 body**. A successful receipt is replayable; `outcome_unknown` means inspect

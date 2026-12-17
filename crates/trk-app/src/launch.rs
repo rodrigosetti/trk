@@ -12,12 +12,6 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[serde(deny_unknown_fields)]
 pub struct Destination {
     pub profile: String,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub session_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -623,8 +623,7 @@ fn validate_destination(
     Ok(())
 }
 
-/// Resolve the browser's explicit destination without consulting an invoking
-/// pane or a worker. The launch approval binds all four attested fields.
+/// Validate a human's explicit worker binding without consulting a caller pane.
 pub(crate) fn explicit_destination(server: &str, session: Option<&str>) -> Result<RexTarget> {
     let session = session
         .filter(|value| full_id(value, "session"))
@@ -641,6 +640,164 @@ pub(crate) fn explicit_destination(server: &str, session: Option<&str>) -> Resul
         session_id: session.to_owned(),
     };
     validate_destination(&rex, &target, &target.host_id, &target.instance_id)?;
+    Ok(target)
+}
+
+const INDEPENDENT_SESSION: &str = "trk-independent";
+
+fn checkout_basename(root: &str) -> Option<&str> {
+    Path::new(root).file_name()?.to_str()
+}
+
+pub(crate) fn project_session_name(
+    ctx: &trk_core::store::Ctx<'_>,
+    repository: Option<&trk_core::repository::Repository>,
+) -> Result<String> {
+    let Some(repo) = repository else {
+        return Ok(INDEPENDENT_SESSION.into());
+    };
+    let name = checkout_basename(&repo.checkout.primary_root)
+        .filter(|name| {
+            !name.is_empty()
+                && name.trim() == *name
+                && name.chars().count() <= 128
+                && !name.chars().any(char::is_control)
+        })
+        .ok_or_else(|| invalid("the primary checkout folder is not a valid Rex session name"))?;
+    if name == INDEPENDENT_SESSION
+        || ctx.repositories()?.iter().any(|other| {
+            other.id != repo.id && checkout_basename(&other.checkout.primary_root) == Some(name)
+        })
+    {
+        return Err(Error::new(
+            Code::AmbiguousReference,
+            format!("Rex session name {name:?} is shared by multiple projects or reserved"),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct ProjectSession {
+    pub name: String,
+    endpoint: String,
+    host_id: String,
+    instance_id: String,
+    session_id: Option<String>,
+}
+
+impl ProjectSession {
+    pub(crate) fn decision(&self) -> &'static str {
+        if self.session_id.is_some() {
+            "reuse"
+        } else {
+            "create"
+        }
+    }
+}
+
+fn exact_session(rex: &Rex<'_>, name: &str) -> Result<Option<String>> {
+    let reply = rex.call("session.list", &json!({}))?;
+    let sessions = match reply.get("sessions") {
+        Some(Value::Null) => return Ok(None),
+        Some(Value::Array(sessions)) => sessions,
+        _ => return Err(invalid("Rex returned no session list")),
+    };
+    let mut matched = None;
+    for session in sessions {
+        let label = session["label"]
+            .as_str()
+            .ok_or_else(|| invalid("Rex session list entry has no label"))?;
+        if label == name {
+            if matched.is_some() {
+                return Err(Error::new(
+                    Code::AmbiguousReference,
+                    format!("more than one Rex session is named {name:?}; make the labels unique"),
+                ));
+            }
+            matched = Some(required_id(session, "session_id", "session")?.to_owned());
+        }
+    }
+    Ok(matched)
+}
+
+/// Browser previews attest the configured server and exact label without
+/// consulting a pane, worker or browser-supplied identity.
+pub(crate) fn project_session(server: &str, name: String) -> Result<ProjectSession> {
+    local_endpoint(server)?;
+    let rex = Rex { server };
+    let (host_id, instance_id) = rex.identity()?;
+    let session_id = exact_session(&rex, &name)?;
+    Ok(ProjectSession {
+        name,
+        endpoint: server.to_owned(),
+        host_id,
+        instance_id,
+        session_id,
+    })
+}
+
+fn project_target(
+    rex: &Rex<'_>,
+    plan: &ProjectSession,
+    host: &str,
+    instance: &str,
+) -> Result<RexTarget> {
+    let stale = || {
+        Error::new(
+            Code::StaleIssue,
+            "Rex destination changed; review a fresh preview",
+        )
+    };
+    if rex.server != plan.endpoint
+        || host != plan.host_id
+        || instance != plan.instance_id
+        || exact_session(rex, &plan.name)? != plan.session_id
+    {
+        return Err(stale());
+    }
+    let session_id = match &plan.session_id {
+        Some(id) => id.clone(),
+        None => {
+            let create = rex.describe("session.create")?;
+            if create["name"] != "session.create" || create["invoke"]["method"] != "session.create"
+            {
+                return Err(invalid("Rex lacks the qualified session.create operation"));
+            }
+            check_property(&create["input_schema"], "label", "string")?;
+            check_property(&create["input_schema"], "idempotency_key", "string")?;
+            check_property(&create["output_schema"], "session_id", "string")?;
+            // The dashboard serializes dispatches. Use a name-scoped key
+            // across requests as well, in case Rex accepted a lost reply.
+            // No bootstrap runs until the new full session ID is pinned.
+            use sha2::{Digest, Sha256};
+            let mut key = "trk-project:".to_owned();
+            data_encoding::HEXLOWER.encode_append(&Sha256::digest(plan.name.as_bytes()), &mut key);
+            let reply = rex.call(
+                "session.create",
+                &json!({
+                    "label": plan.name,
+                    "idempotency_key": key,
+                }),
+            )?;
+            let id = required_id(&reply, "session_id", "session")?;
+            let (new_host, new_instance) = rex.identity()?;
+            if new_host != host
+                || new_instance != instance
+                || exact_session(rex, &plan.name)?.as_deref() != Some(id)
+            {
+                return Err(stale());
+            }
+            id.to_owned()
+        }
+    };
+    let target = RexTarget {
+        endpoint: rex.server.to_owned(),
+        host_id: host.to_owned(),
+        instance_id: instance.to_owned(),
+        session_id,
+    };
+    validate_destination(rex, &target, host, instance)?;
     Ok(target)
 }
 
@@ -871,20 +1028,20 @@ pub(crate) fn start(
     };
     let (host, instance, supports_label) = rex.preflight().map_err(worker_error)?;
     let caller;
-    let target = match launcher.rex_target.as_ref().or(bound.as_ref()) {
-        Some(target) => {
-            validate_destination(&rex, target, &host, &instance).map_err(worker_error)?;
-            target
-        }
-        None => {
-            caller = RexTarget {
-                endpoint: server.to_owned(),
-                host_id: host,
-                instance_id: instance,
-                session_id: invoking_session(&rex).map_err(worker_error)?,
-            };
-            &caller
-        }
+    let target = if let Some(plan) = &launcher.project_session {
+        caller = project_target(&rex, plan, &host, &instance).map_err(worker_error)?;
+        &caller
+    } else if let Some(target) = &bound {
+        validate_destination(&rex, target, &host, &instance).map_err(worker_error)?;
+        target
+    } else {
+        caller = RexTarget {
+            endpoint: server.to_owned(),
+            host_id: host,
+            instance_id: instance,
+            session_id: invoking_session(&rex).map_err(worker_error)?,
+        };
+        &caller
     };
     let session = target.session_id.as_str();
     let prepared = store

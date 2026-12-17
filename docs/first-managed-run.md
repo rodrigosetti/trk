@@ -14,8 +14,9 @@ replacing a binary or starting new work.
   Git, Rex with its `rex` CLI, and `omp`.
   Start Rex on this machine and run the following commands from a live Rex
   terminal. New manual runs open in the session containing that terminal;
-  browser launches require an explicit session ID. A worker's first human start
-  captures that session as its durable destination; later starts reuse it.
+  browser launches open a new tab in a Rex session named for the issue's
+  primary checkout folder. A worker's first human start captures its invoking
+  session as its durable destination; later starts reuse it.
   Native Rex requires API revision 31 or later, window idempotency keys,
   background focus, and terminal command/cwd/environment support. It does not
   support arbitrary harness commands or shell wrappers.
