@@ -99,7 +99,7 @@
       {#each views as view (view)}
         <button class="choice" onclick={() => pickView(view)}>@{view}</button>
       {:else}{#if index}<p>{index.views.length ? 'No matching views.' : 'No saved views. Define [views.NAME] in your trk configuration.'}</p>{/if}{/each}
-      {#if index?.views.length}<p class="hint">Configured trk queries. Repository, epic and text filters narrow their results.</p>{/if}
+      {#if index?.views.length}<p class="hint">Configured trk queries. Issue filters and search narrow their results.</p>{/if}
       {#if save}
         <h3>Browser views</h3>
         {#each localViews as view (view.name)}

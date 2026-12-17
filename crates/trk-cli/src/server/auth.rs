@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::Mode;
 use super::reads::Service;
 
-pub(super) const CONSOLE_VERSION: u8 = 9;
+pub(super) const CONSOLE_VERSION: u8 = 10;
 
 const PAIRED_IDLE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const MANAGED_SESSION_TTL: Duration = Duration::from_secs(60 * 60);

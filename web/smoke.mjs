@@ -37,6 +37,17 @@ const code = text => {
   return match[1];
 };
 const navigationOnly = process.argv.includes('--navigation');
+
+async function chooseRepository(page, ...values) {
+  await page.locator('#work-repo').click();
+  const panel = page.getByRole('group', { name: 'Repository options' });
+  for (const value of values) {
+    if (value) await panel.locator(`input[value="${value}"]`).click();
+    else await panel.getByRole('button', { name: /^All repositories/ }).click();
+  }
+  await panel.getByRole('button', { name: 'Done' }).click();
+}
+
 let server, browser, proxy;
 let loseNextOperation = false;
 const browserArgs = [];
@@ -125,6 +136,7 @@ agent = "std.agents.implementer"
 workflow = "std.workflows.repository_change"
 [tags]
 timetable = "Verify the published timetable."
+boarding = "Check boarding time."
 `);
   const scoped = (title, repo, ...args) => cli('create', title, '--repo', repo, ...args,
     '--field', 'scope=Publish times', '--field', 'acceptance_criteria=Verified route');
@@ -266,20 +278,45 @@ limit = 1
   assert((await aside.locator('.eyebrow').innerText()).startsWith('#' + first + ' '));
   assert.equal(deep, url + '#issue=' + first);
   await page.keyboard.press('Escape');
-  const repoFilter = page.getByLabel('Repository');
-  const epicFilter = page.getByLabel('Epic');
   const allRows = page.locator('.row');
   const issueRow = id => page.locator(`.row[data-id="${id}"]`);
-  const assertEpics = (names, value) => page.waitForFunction(({ names, value }) => {
-    const select = document.querySelector('select[aria-label="Epic"]');
-    return select.value === value &&
-      JSON.stringify(Array.from(select.options, option => option.value)) ===
-      JSON.stringify(['', 'none', ...names.map(name => ':' + name)]);
-  }, { names, value });
+  const panel = page.locator('#facet-panel');
+  const epicFilter = page.locator('#work-epic');
+  const option = value => panel.locator(`input[value="${value}"]`);
+  const count = value => panel.locator('label').filter({ has: page.locator(`input[value="${value}"]`) }).locator('.facet-count').innerText();
+  const finish = () => panel.getByRole('button', { name: 'Done' }).click();
+  const assertEpics = async (names, ...selected) => {
+    await epicFilter.click();
+    await option('none').waitFor();
+    const values = selector => panel.locator(selector).evaluateAll(items => items.map(item => item.value));
+    assert.deepEqual(await values('[type=checkbox]'), ['none', ...names.map(name => ':' + name)]);
+    assert.deepEqual(await values(':checked'), selected);
+    await finish();
+  };
   const allEpics = ['independent', 'retired', 'routing'];
-  await assertEpics(allEpics, '');
-  await epicFilter.selectOption(':routing');
-  await repoFilter.selectOption(blocked.repository.id);
+  await assertEpics(allEpics);
+  await epicFilter.click();
+  assert.equal(await count(':routing'), '2');
+  assert.equal(await count(':retired'), '1');
+  await option(':routing').check();
+  await option(':retired').check();
+  await option(':independent').check();
+  await finish();
+  assert.equal(await allRows.count(), 4);
+  await chooseRepository(page, blocked.repository.id, inland.repository.id);
+  await assertEpics(['retired', 'routing'], ':retired', ':routing');
+  await page.locator('#work-repo').click();
+  assert.equal(await count(blocked.repository.id), '2');
+  assert.equal(await count(inland.repository.id), '0');
+  assert.equal(await count('none'), '1');
+  await finish();
+  await epicFilter.click();
+  await page.screenshot({ path: target + '/console-filters-wide.png' });
+  await finish();
+  assert.equal(await allRows.count(), 2);
+  await issueRow(inland.id).waitFor({ state: 'hidden' });
+  await chooseRepository(page, inland.repository.id);
+  await page.getByRole('button', { name: 'Remove Epic: retired' }).click();
   await assertEpics(['retired', 'routing'], ':routing');
   await issueRow(blocked.id).waitFor();
   assert.equal(await allRows.count(), 1);
@@ -288,18 +325,59 @@ limit = 1
   await issueRow(blocked.id).waitFor({ state: 'hidden' });
   await assertEpics(['retired', 'routing'], ':routing');
   await search.clear();
-  await repoFilter.selectOption('none');
+  await chooseRepository(page, 'none', blocked.repository.id);
   await assertEpics(['independent', 'routing'], ':routing');
   await issueRow(first).waitFor();
   assert.equal(await allRows.count(), 1);
-  await repoFilter.selectOption(inland.repository.id);
-  await assertEpics([], '');
+  await chooseRepository(page, inland.repository.id, 'none');
+  await assertEpics([]);
   await issueRow(inland.id).waitFor();
   assert(!new URLSearchParams(new URL(page.url()).hash.slice(1)).has('epic'));
-  await repoFilter.selectOption('');
-  await assertEpics(allEpics, '');
-  await repoFilter.selectOption(blocked.repository.id);
-  await assertEpics(['retired', 'routing'], '');
+  await chooseRepository(page, '');
+  await assertEpics(allEpics);
+  await page.locator('#work-status').click();
+  assert.equal(await count('closed'), '2');
+  await option('open').check();
+  await option('closed').check();
+  await finish();
+  assert.equal(await allRows.count(), 5);
+  await page.locator('#work-type').click();
+  assert.equal(await count('change'), '3');
+  assert.equal(await count('research'), '2');
+  await option('research').check();
+  await issueRow(blocked.id).waitFor({ state: 'hidden' });
+  await page.locator('.closed .row').getByText('Independent survey').waitFor();
+  assert.equal(await allRows.count(), 2);
+  await option('change').check();
+  await issueRow(blocked.id).waitFor();
+  assert.equal(await allRows.count(), 5);
+  await panel.getByRole('button', { name: 'All types 5' }).click();
+  await page.locator('#work-priority').click();
+  assert.equal(await count('P3'), '1');
+  await option('P3').check();
+  await issueRow(first).waitFor({ state: 'hidden' });
+  await issueRow(inland.id).waitFor();
+  assert.equal(await allRows.count(), 1);
+  await option('P2').check();
+  await issueRow(first).waitFor();
+  assert.equal(await allRows.count(), 5);
+  await panel.getByRole('button', { name: 'All priorities 5' }).click();
+  await page.locator('#work-status').click();
+  await panel.getByRole('button', { name: 'All statuses 6' }).click();
+  await issueRow(busy).waitFor();
+  assert.equal(await allRows.count(), 6);
+  await epicFilter.click();
+  await option(':retired').check();
+  await issueRow(first).waitFor({ state: 'hidden' });
+  assert.equal(await allRows.count(), 1);
+  await panel.getByRole('button', { name: 'All epics 6' }).click();
+  await page.locator('#work-status').click();
+  await panel.getByRole('button', { name: 'Active only 4' }).click();
+  await page.locator('.closed').waitFor({ state: 'hidden' });
+  assert.equal(await allRows.count(), 4);
+  await page.getByRole('button', { name: 'Reset filters' }).click();
+  await chooseRepository(page, blocked.repository.id);
+  await assertEpics(['retired', 'routing']);
   await page.locator('.blocked .row').click();
   await aside.getByRole('link', { name: /Select a route/ }).click();
   await aside.getByText(unsafe, { exact: true }).waitFor();
@@ -476,7 +554,7 @@ async function exerciseWrites(page, repository) {
   });
 
   // A board filter must not opt the user into a checkout, even on mobile.
-  await page.getByLabel('Repository').selectOption(repository.id);
+  await chooseRepository(page, repository.id);
   await page.locator('.ready .row').first().waitFor({ state: 'hidden' });
   await click('New issue');
   const independent = 'Compare ferry timetables';
@@ -639,7 +717,7 @@ async function exerciseSession(page, id) {
   const button = (root, name) => root.getByRole('button', { name, exact: true });
   const row = page.locator(`.row[data-id="${id}"]`);
   const actions = '**/api/v1/session-actions';
-  await page.getByLabel('Repository').selectOption('');
+  await chooseRepository(page, '');
   await row.click();
   await button(panel, 'Preview launch').click();
   const profile = dialog.getByLabel('Launcher profile');

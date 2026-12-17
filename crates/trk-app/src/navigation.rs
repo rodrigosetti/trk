@@ -18,6 +18,8 @@ struct Node {
     state: String,
     close_reason: Option<String>,
     priority: String,
+    #[serde(rename = "type")]
+    issue_type: String,
     epic: Option<String>,
     repository_id: Option<String>,
     blocker_mode: String,
@@ -26,7 +28,7 @@ struct Node {
 
 pub fn index(c: &Ctx<'_>) -> Result<Navigation> {
     let mut statement = c.conn.prepare(
-        "SELECT id, title, state, close_reason, priority, epic, repository_id, blocker_mode, tags
+        "SELECT id, title, state, close_reason, priority, epic, repository_id, blocker_mode, tags, type
          FROM issue ORDER BY id",
     )?;
     let mut rows = statement.query([])?;
@@ -42,6 +44,7 @@ pub fn index(c: &Ctx<'_>) -> Result<Navigation> {
             repository_id: r.get(6)?,
             blocker_mode: r.get(7)?,
             tags: serde_json::from_str(&r.get::<_, String>(8)?)?,
+            issue_type: r.get(9)?,
         });
     }
     let mut edges = c

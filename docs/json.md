@@ -426,7 +426,7 @@ private socket. An incompatible or unresponsive owner is an error, not
 permission to open the database directly. [Try it in isolation](install-upgrade.md#try-the-tracking-cli).
 
 Native release archives include `api/openapi.json` (OpenAPI 3.1, document
-1.10.0), `api/client.mjs`, its TypeScript declarations and generated route
+1.11.0), `api/client.mjs`, its TypeScript declarations and generated route
 table. Keep these files together. The server publishes the same contract at
 `/api/v1/openapi.json`. In Node, use `createClient({socketPath})` with the
 private `server/api.sock` and call `serverIdentity()` first (protocol 3).
@@ -734,7 +734,7 @@ Authenticated GETs return JSON directly, without the CLI envelope:
 | --- | --- |
 | `/api/v1/openapi.json` | OpenAPI 3.1 contract |
 | `/api/v1/dashboard` | `dashboard --json` snapshot without worker log paths; optional `?repo=` takes a recorded repository **ID**, not a path. Send the returned weak `ETag` in `If-None-Match` for a 304 on unchanged content. |
-| `/api/v1/navigation` | Issue index including closed issues, assigned tag names, dependency edges, epics and configured view names |
+| `/api/v1/navigation` | Issue index including closed issues, issue types, assigned tag names, dependency edges, epics and configured view names |
 | `/api/v1/navigation/views/{name}` | Ordered issue IDs for a configured view |
 | `/api/v1/issues/{id}` | Exact string ID; issue including opaque `revision`, dependencies, notes, events, claims and runs |
 | `/api/v1/sessions` | Active and waiting session diagnostics |

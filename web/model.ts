@@ -84,6 +84,7 @@ export interface Snapshot {
 }
 
 export interface GraphIssue {
+  type: string;
   id: string; title: string; state: string; close_reason: string | null;
   priority: string; repository_id: string | null; epic: string | null; blocker_mode: 'all' | 'any';
   tags: string[];
