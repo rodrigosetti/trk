@@ -43,7 +43,7 @@ the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing
 ## Prerequisites
 
 - Building from source: Rust **1.89+** and Cargo ([rustup](https://rustup.rs));
-  Git to clone the source checkout.
+  Python 3.9+, Git and tar for the source installer.
 - Tracking only: no Git checkout, launcher or agent harness required.
   Configure global Git `user.email` before setup or set `[user] email` in the tracker config.
 - Agent runs: an installed, authenticated harness. The optional
@@ -61,8 +61,12 @@ cd trk
 ./install.sh
 ```
 
-The binary goes in `$CARGO_HOME/bin` when set, otherwise `~/.cargo/bin`;
-put that directory on `PATH`.
+Run from a human terminal. The binary goes in `$CARGO_HOME/bin` by default
+(`~/.cargo/bin`); put that directory on `PATH`. On an existing per-user
+installation, **finish sessions first** and follow the
+[attended source upgrade](docs/install-upgrade.md#source--cargo-installation).
+The same command stops only a running server, backs up and validates offline,
+then offers to restart it. Enabled automation can run immediately on startup.
 
 For native macOS arm64 and Linux x86-64 archives, check the notes on
 [GitHub Releases](https://github.com/rodrigosetti/trk/releases) for **per-user** support.

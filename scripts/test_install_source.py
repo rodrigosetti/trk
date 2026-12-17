@@ -1,0 +1,424 @@
+"""Exercise the attended installer with private Git, Cargo and tracker homes."""
+
+from contextlib import redirect_stdout
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import install_source as installer
+
+
+RUN = subprocess.run
+LOCAL = 'build'
+REPO = 'repo:projects:build'
+DISABLED = 'repo:projects:other'
+
+# Exact retired #ekpnp hook, installed only in independent Git fixtures.
+LEGACY = '''#!/bin/sh
+# Reinstall trk whenever main advances by a merge in the primary checkout
+# (trk check landings, manual merges, pulls). Hooks are shared by every
+# worktree, so issue worktrees and other branches are skipped.
+# A failed install never fails the merge: git ignores this hook's exit status.
+# TRK_HOOK_DRY=1 prints what would run instead of installing.
+
+[ \"$(git rev-parse --absolute-git-dir)\" = \"$(git rev-parse --path-format=absolute --git-common-dir)\" ] || exit 0
+[ \"$(git branch --show-current)\" = main ] || exit 0
+
+root=$(git rev-parse --show-toplevel) || exit 0
+[ -x \"$root/install.sh\" ] || exit 0
+
+if [ -n \"$TRK_HOOK_DRY\" ]; then
+  echo \"post-merge: would run $root/install.sh\"
+  exit 0
+fi
+
+# Git exports these to hooks; they must not leak into the build.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+
+echo \"post-merge: main advanced, reinstalling trk\"
+\"$root/install.sh\" || echo \"post-merge: install.sh failed; run ./install.sh by hand\" >&2
+exit 0
+'''
+
+
+class SourceInstall(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.home = self.root / 'user home'
+        self.tracker = self.home / 'private tracker'
+        self.cargo = self.home / 'cargo'
+        self.binary = self.cargo / 'bin/trk'
+        self.binary.parent.mkdir(parents=True)
+        self.pending = self.binary.with_name('.trk-upgrade-pending')
+        self.repo = self.root / 'checkout'
+        self.repo.mkdir()
+        self.hook = self.repo / '.git/hooks/post-merge'
+        self.tools = self.home / 'tools'
+        self.tools.mkdir()
+        self.env = dict(HOME=str(self.home), TRK_HOME=os.path.relpath(self.tracker),
+                        CARGO_HOME=os.path.relpath(self.cargo), TMPDIR=str(self.root),
+                        PATH=f'{self.tools}:{self.binary.parent}:/usr/bin:/bin',
+                        GIT_CONFIG_NOSYSTEM='1', GIT_CEILING_DIRECTORIES=str(self.root))
+        (self.tools / 'python3').symlink_to(sys.executable)
+        self.env_patch = patch.dict(os.environ, self.env, clear=True)
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        self.git('init', '-q', '-b', 'main')
+        self.tool(self.tools / 'cargo', '''
+[ "$1 $2 $3 $4 $5" = "install --locked --path crates/trk-cli --root" ]
+[ "$6" != "$CARGO_HOME" ]
+mkdir -p "$6/bin"
+cp "$HOME/candidate" "$6/bin/trk"
+''')
+        self.tool(self.home / 'candidate', 'echo trk new')
+        self.server = True
+        self.queue = True
+        self.auto_resume = True
+        self.activity = dict(claimed=0, sessions=0, worker_attempts=0, queue_locked=False, queue_active=False)
+        self.workers = {LOCAL: True, REPO: True, DISABLED: False}
+        self.sessions = []
+        self.attempts = []
+        self.running = None
+        self.commands = []
+        self.failure = None
+        self.database = 'current'
+        self.risks = []
+        self.output = io.StringIO()
+
+    def git(self, *args):
+        subprocess.run(['git', '-C', self.repo, *args], check=True)
+
+    def tool(self, path, body):
+        path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
+        path.chmod(0o755)
+
+    def existing(self):
+        self.tool(self.binary, 'echo trk old')
+        self.tracker.mkdir()
+        for name in ['home-version', 'trk.db', 'config.toml', 'worktree contents']:
+            (self.tracker / name).write_text('original')
+
+    def run_command(self, argv, **kwargs):
+        # Keep real file replacement, backup and version invocations;
+        # model only the service protocol. Never issue a real lifecycle action.
+        if Path(argv[0]).name != 'trk' or '--json' not in argv:
+            return RUN(argv, **kwargs)
+        self.assertEqual(os.environ['TRK_HOME'], str(self.tracker))
+        binary = Path(argv[0])
+        owner = 'old' if 'trk old' in binary.read_text() else 'new'
+        args = [str(arg) for arg in argv[1:-1]]
+        command = f"{owner} {' '.join(args)}"
+        self.commands.append(command)
+        if command == self.failure:
+            return subprocess.CompletedProcess(argv, 4, b'{"ok":false,"error":"incompatible"}\n')
+        data = self.response(args, owner)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(dict(ok=True, data=data)).encode())
+
+    def response(self, args, owner):
+        op = ' '.join(args[:2])
+        if op == 'server status':
+            live = self.server and (owner == 'old' or self.auto_resume)
+            status = ('running' if live else 'down') if self.queue else 'stopped'
+            return dict(running=self.server, socket=str(self.tracker / 'server/api.sock'),
+                        automation=dict(queue=dict(enabled=self.queue, status=status),
+                                        workers_enabled=sum(self.workers.values())))
+        if not self.server:
+            self.assertIn(args[0], ('server', 'backup', 'upgrade', 'install'),
+                          'ordinary reads can restart automation')
+        if op == 'queue status':
+            live = self.queue and self.server
+            status = ('running' if live else 'down') if self.queue else 'stopped'
+            watcher = dict(pid=101, host='test', busy=False) if live else None
+            return dict(enabled=self.queue, status=status, runner=watcher, supervisor=watcher)
+        if op == 'worker list':
+            workers = []
+            for name, enabled in self.workers.items():
+                if ('--repo' in args and name == LOCAL) or ('--repo' not in args and name == DISABLED):
+                    continue
+                workers.append(dict(name=name, worker=name, configured=True, enabled=enabled,
+                                    status='running' if enabled else 'disabled', selection=dict(error=None),
+                                    occupied=len(self.attempts), attempts=self.attempts))
+            return dict(workers=workers)
+        if args[0] == 'whoami':
+            return dict(home=str(self.tracker), db=str(self.tracker / 'trk.db'), actor='human:test',
+                        version=owner, issues={}, queue_running=None, skill='custom', default_type='change')
+        if op == 'sessions':
+            return self.sessions
+        if op == 'queue schedule':
+            return dict(running=self.running)
+        if op == 'server stop':
+            self.server = False
+            return dict(running=False)
+        if args[0] == 'backup':
+            self.assertFalse(self.server)
+            shutil.copyfile(self.tracker / 'trk.db', args[1])
+            return {}
+        if op == 'upgrade':
+            self.assertFalse(self.server)
+            for name in ('server', 'tailscale'):
+                fd = os.open(self.tracker / name, os.O_RDONLY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+            return dict(home=str(self.tracker), read_only=True, database=dict(status=self.database),
+                        activity=self.activity, resources=dict(status='available'), apply=dict(supported=True),
+                        semantic_migration=dict(status='review_required', candidate=dict(diagnostics=[]),
+                            identities=dict(artifact_sha256='reviewed'),
+                            types=[dict(new=dict(status='available'), changes=[], risks=self.risks)]))
+        if op == 'install':
+            self.assertFalse(self.server)
+            return dict(home=str(self.tracker), db_created=False, warnings=[], skill=dict(state='custom'))
+        if op == 'server start':
+            self.server = True
+        else:
+            self.fail(f'unexpected {args}')
+        return {}
+
+    def install(self, *options, answers=('upgrade', 'restart')):
+        with patch.object(installer, 'ROOT', self.repo), patch.object(sys, 'argv', ['install.sh', *options]), \
+                patch.object(sys.stdin, 'isatty', return_value=True), patch('builtins.input', side_effect=answers), \
+                patch.object(subprocess, 'run', self.run_command), redirect_stdout(self.output):
+            installer.main()
+
+    def test_new_binary_does_not_initialize_a_tracker(self):
+        os.environ['CARGO_INSTALL_ROOT'] = str(self.root / 'bin root')
+        self.install()
+        self.assertTrue((self.root / 'bin root/bin/trk').is_file())
+        self.assertFalse(self.tracker.exists())
+        self.assertIn('trk install', self.output.getvalue())
+
+    def test_cutover_order_backup_and_exact_restoration(self):
+        self.existing()
+        self.install()
+        archive, = self.home.glob('trk-before-upgrade.*')
+        before = json.loads((archive / 'intent.json').read_text())
+        self.assertTrue(before['running'])
+        self.assertEqual(before['automation']['workers_enabled'], 2)
+        self.assertIn('trk old', (archive / 'trk').read_text())
+        self.assertIn('trk new', self.binary.read_text())
+        self.assertFalse(self.pending.exists())
+        with tarfile.open(archive / 'home.tar.gz') as tar:
+            self.assertIn('private tracker/worktree contents', tar.getnames())
+        expected = ['old worker list', 'old server stop', 'new upgrade', 'new install', 'new server start',
+                    'new worker list']
+        self.assertEqual(self.commands.count('new server start'), 1)
+        indices = [self.commands.index(command) for command in expected]
+        self.assertEqual(indices, sorted(indices))
+        self.assertEqual(self.workers, {LOCAL: True, REPO: True, DISABLED: False})
+
+    def test_stopped_and_disabled_stay_off(self):
+        self.existing()
+        self.queue = self.server = False
+        self.workers = dict.fromkeys(self.workers, False)
+        self.install(answers=['upgrade'])
+        self.assertFalse(any(' start' in c or ' stop' in c for c in self.commands))
+
+    def test_stopped_server_with_enabled_work_stays_offline(self):
+        self.existing()
+        self.server = False
+        self.install()
+        self.assertFalse(self.server)
+        self.assertTrue(self.queue and self.workers[REPO])
+        self.assertFalse(any(' start' in c or ' stop' in c for c in self.commands))
+
+    def test_stopped_home_with_uncertain_launch_is_not_replaced(self):
+        self.existing()
+        self.server = False
+        self.activity['worker_attempts'] = 1
+        with self.assertRaisesRegex(RuntimeError, 'uncertain'):
+            self.install()
+        self.assertIn('trk old', self.binary.read_text())
+        self.assertFalse(self.server)
+
+    def test_restart_keeps_disabled_automation_off(self):
+        self.existing()
+        self.queue = False
+        self.workers = dict.fromkeys(self.workers, False)
+        self.install()
+        self.assertTrue(self.server)
+        self.assertFalse(self.queue or any(self.workers.values()))
+
+    def test_no_auto_resume_is_not_repaired_by_installer(self):
+        self.existing()
+        self.auto_resume = False
+        with patch.object(installer, 'time') as clock:
+            clock.monotonic.side_effect = [0, 6]
+            with self.assertRaisesRegex(RuntimeError, 'did not resume'):
+                self.install()
+        self.assertTrue(self.server and self.queue)
+        self.check_pending()
+
+    def test_managed_legacy_and_git_environments_refused(self):
+        for key in ['TRK_RUN_ID', 'TRK_DIR', 'TRK_ACTOR', 'GIT_PREFIX']:
+            with patch.dict(os.environ, {key: 'agent:fixture'}), self.assertRaisesRegex(RuntimeError, 'human terminal'):
+                self.install()
+        self.assertFalse(self.binary.exists())
+
+    def test_build_and_ownership_failures_do_not_stop_anything(self):
+        self.existing()
+        self.failure = 'old server status'
+        with self.assertRaisesRegex(RuntimeError, 'exited 4'):
+            self.install()
+        (self.home / 'candidate').unlink()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.install()
+        self.assertEqual(self.commands, ['old server status'])
+        self.assertIn('trk old', self.binary.read_text())
+        self.binary.unlink()
+        with self.assertRaisesRegex(RuntimeError, 'matching old executable'):
+            self.install()
+        (self.tracker / 'home-version').unlink()
+        with self.assertRaisesRegex(RuntimeError, 'Partial'):
+            self.install()
+
+    def test_active_and_uncertain_work_prevents_cutover(self):
+        self.existing()
+        for attribute, value in [('sessions', ['waiting']), ('attempts', ['launching']), ('running', {'issue': 'a'})]:
+            with patch.object(self, attribute, value), self.assertRaisesRegex(RuntimeError, 'uncertain'):
+                self.install()
+        self.assertFalse(any(' stop' in c for c in self.commands))
+
+    def test_stop_error_preserves_owner_and_recovery_intent(self):
+        self.existing()
+        self.failure = 'old server stop'
+        with self.assertRaisesRegex(RuntimeError, 'exited 4'):
+            self.install()
+        self.assertIn('trk old', self.binary.read_text())
+        self.assertNotIn('new upgrade', self.commands)
+        self.check_pending()
+
+    def check_pending(self):
+        archive = Path(self.pending.read_text())
+        before = json.loads((archive / 'intent.json').read_text())
+        self.assertTrue(before['automation']['queue']['enabled'])
+        self.assertEqual(before['automation']['workers_enabled'], 2)
+        with self.assertRaisesRegex(RuntimeError, 'Unfinished'):
+            self.install()
+
+    def test_pending_database_requires_manual_review(self):
+        self.existing()
+        self.database = 'pending'
+        with self.assertRaisesRegex(RuntimeError, 'no migration'):
+            self.install()
+        self.assertIn('trk old', self.binary.read_text())
+        self.check_pending()
+
+    def test_authority_risk_never_auto_accepted(self):
+        self.existing()
+        self.risks = ['authority changed']
+        with self.assertRaisesRegex(RuntimeError, 'no migration'):
+            self.install()
+        self.assertNotIn('new install', self.commands)
+
+    def test_post_publish_failure_leaves_automation_paused(self):
+        self.existing()
+        self.failure = 'new install'
+        with self.assertRaisesRegex(RuntimeError, 'exited 4'):
+            self.install()
+        self.assertFalse(self.server)
+        self.assertTrue(self.queue and self.workers[REPO])
+        self.check_pending()
+
+    def test_partial_restart_keeps_both_binaries_and_original_intent(self):
+        self.existing()
+        self.failure = 'new server start'
+        with self.assertRaisesRegex(RuntimeError, 'exited 4'):
+            self.install()
+        self.assertIn('trk new', self.binary.read_text())
+        self.assertIn('trk old', (Path(self.pending.read_text()) / 'trk').read_text())
+        self.assertFalse(self.server)
+        self.assertTrue(self.queue and self.workers[LOCAL] and self.workers[REPO])
+        self.check_pending()
+
+    def test_hook_exact_match_only_in_shared_git_dir(self):
+        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'init', '--allow-empty')
+        linked = self.root / 'linked'
+        self.git('worktree', 'add', '-q', str(linked))
+        self.repo = linked
+        self.tool(self.hook, './install.sh')
+        disabled = self.hook.with_suffix('.disabled')
+        disabled.write_text(LEGACY)
+        self.install('--remove-legacy-hook')
+        self.assertTrue(self.hook.exists())
+        self.hook.unlink()
+        self.hook.symlink_to(disabled)
+        self.install('--remove-legacy-hook')
+        self.assertTrue(self.hook.is_symlink())
+        self.hook.unlink()
+        self.hook.write_text(LEGACY)
+        self.assertEqual(hashlib.sha256(self.hook.read_bytes()).hexdigest(), installer.LEGACY_HOOK)
+        self.install('--remove-legacy-hook')
+        self.assertFalse(self.hook.exists())
+        self.assertEqual(disabled.read_text(), LEGACY)
+        self.assertFalse(self.binary.exists())
+
+    def test_git_hook_cannot_upgrade(self):
+        self.copy_installer()
+        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'init', '--allow-empty')
+        self.hook.write_text(LEGACY)
+        self.hook.chmod(0o755)
+        result = RUN(['git', 'hook', 'run', 'post-merge'], cwd=self.repo, capture_output=True, check=True)
+        self.assertIn(b'human terminal', result.stderr)
+        self.assertTrue(self.hook.exists())
+        self.assertFalse(self.binary.exists())
+
+    def copy_installer(self):
+        (self.repo / 'scripts').mkdir()
+        shutil.copy2(installer.ROOT / 'install.sh', self.repo)
+        shutil.copy2(installer.__file__, self.repo / 'scripts')
+
+    @unittest.skipUnless(os.environ.get('TRK_TEST_BINARY'), 'set TRK_TEST_BINARY to a disposable build')
+    def test_real_stopped_and_running_homes_with_custom_guidance(self):
+        self.copy_installer()
+        shutil.copyfile(REAL_BINARY, self.home / 'candidate')
+        os.environ['TRK_HOME'] = str(self.tracker)
+        os.environ['CARGO_HOME'] = str(self.cargo)
+        self.git('config', '--global', 'user.email', 'fixture@example.org')
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        def attended():
+            RUN([self.repo / 'install.sh'], cwd=self.repo, stdin=slave, check=True, timeout=30)
+        attended()
+        RUN([self.binary, 'install', '--json'], cwd=self.repo, check=True, stdout=subprocess.DEVNULL)
+        config = (self.tracker / 'config.toml').read_bytes()
+        skill = self.home / '.agents/skills/trk/SKILL.md'
+        skill.write_text('custom')
+        os.write(master, b'upgrade\n')
+        attended()
+        self.assertEqual(config, (self.tracker / 'config.toml').read_bytes())
+        self.assertEqual(skill.read_text(), 'custom')
+        self.assertFalse(self.pending.exists())
+
+        def server(action):
+            result = RUN([self.binary, 'server', action, '--json'], cwd=self.repo,
+                         stdout=subprocess.PIPE, check=True, timeout=15)
+            return json.loads(result.stdout)['data']
+
+        self.assertFalse(server('status')['running'])
+        self.addCleanup(server, 'stop')
+        server('start')
+        os.write(master, b'upgrade\nrestart\n')
+        attended()
+        state = server('status')
+        self.assertTrue(state['running'])
+        self.assertFalse(state['automation']['queue']['enabled'])
+        self.assertEqual(state['automation']['workers_enabled'], 0)
+
+
+REAL_BINARY = os.environ.get('TRK_TEST_BINARY')

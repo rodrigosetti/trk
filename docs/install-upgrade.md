@@ -316,26 +316,83 @@ For automatic skill upgrades, use the shell installer instead of this procedure.
 
 #### Source / Cargo installation
 
-From a checkout of the desired revision:
+From a human terminal in the reviewed checkout (Rust, Cargo, Git, tar and
+Python 3.9+), run:
 
 ```sh
 ./install.sh
 ```
 
-This builds a release binary with locked dependencies and installs the `trk-cli`
-package's `trk` binary to `$CARGO_HOME/bin/trk` when `CARGO_HOME` is set, otherwise
-`~/.cargo/bin/trk`. Put that directory on `PATH`. It does **not** initialize
-the tracker. The equivalent direct Cargo install is:
+This stages a locked release build separately, then publishes the executable
+in `$CARGO_INSTALL_ROOT/bin`, otherwise `$CARGO_HOME/bin` (default
+`~/.cargo/bin`). If you configured Cargo's `install.root`, export the matching
+`CARGO_INSTALL_ROOT` explicitly. Check `command -v trk` and `trk --version`.
+Do not mix release packages and source installs. With an empty home and no
+previous binary, [initialize once](#initialize-one-tracker) with `trk install`.
+The script does not choose a new tracker or configuration for you.
+
+**Existing per-user home:** keep the original executable in that destination
+and select the original absolute `TRK_HOME`. Suspend external starts, close
+clients (including remote dashboards), and finish sessions, handoffs and
+uncertain work first. Ordinary reads can start a server and run enabled
+automation. Review [stop and back up](#stop-and-back-up)
+for resources outside the home, including Git metadata, custom guidance and
+launcher settings. Review the stored checkout paths and their trusted manifests.
+Keep other clients out until finished. Do not use a direct `cargo install
+--force` to upgrade: it can discard the only CLI able to stop the old server.
+
+1. `./install.sh` stages the release before any downtime. It checks the old
+   owner and, if running, inspects sessions, worker attempts and queue activity
+   before stopping **only the server**. It never starts or stops the queue or
+   workers, changes their options or rebinds destinations. A stopped server
+   stays stopped even with enabled automation.
+2. Keep the printed private `~/trk-before-upgrade.*` directory. It contains
+   the matching `trk`, original server status (`intent.json`), database backup,
+   stopped home archive and checksums. While offline, inspect `review.json`,
+   including the database, activity, resources and representative plans. Don't
+   run ordinary commands such as `whoami` or `worker list` during review. Compare
+   trusted contexts, defaults and launcher profiles against your prior plans.
+   Only type `upgrade` if compatible. Pending storage changes, unresolved plans
+   or unknown sources require the manual procedure. No semantic migration is
+   accepted. Active claims, sessions, launches, queue owners or locks block cutover.
+3. After replacement the script runs plain `trk install` to **refresh shared
+   guidance**, not reinitialize or rewrite settings. It preserves custom skills
+   and links; inspect warnings and [refresh stale guidance](#refreshing-stale-generated-guidance)
+   separately. For a previously running server, type `restart` only when ready
+   for enabled workers and gates (including merges) to run immediately. The
+   server owns resumption. Pair dashboards again after restart.
+
+**Source recovery:** if interrupted, read `.trk-upgrade-pending` beside the
+destination executable for the recovery directory. Keep it private. Check
+`intent.json` against `--version` and `server status` in the same home.
+Do not use ordinary reads until it is safe for automation to run. Before replacement
+use the old CLI; afterward use the new one. For exit 4 or an unknown owner,
+recover its exact matching build and use that build's `server status`, `server
+logs` and `server stop`; never kill a PID or delete runtime files. Resolve active
+work and check the failed step before continuing. A partial restart may already
+have launched work. If the original server was running, restart it with
+`server start` only once safe. If an enabled queue stays down, check `server
+logs` and, once running, `queue status` and `worker list`. Older binaries
+without automatic resumption need operator recovery; the installer reports
+this as incomplete rather than issuing new enable commands.
+For rollback [restore the whole stopped backup and matching executable](#recovery--rollback),
+not one without the other. Move the pending marker into the recovery directory
+only after reconciling intent and verifying the installation.
+
+**Retire the old local merge hook:** run `./install.sh --remove-legacy-hook`
+to remove it without building or controlling services. A normal attended
+install does this too. Git hook invocations are refused. Before updating an
+older checkout, the equivalent immediate command there is:
 
 ```sh
-cargo install --path crates/trk-cli --locked --force
+hook=$(git rev-parse --git-common-dir)/hooks/post-merge &&
+test ! -L \"$(dirname \"$hook\")\" && test -f \"$hook\" && test ! -L \"$hook\" &&
+test \"$(shasum -a 256 < \"$hook\")\" = '96255c4a80bb8747af999c51260271f0c31e22f8388ea21f5d4825fe5deeea34  -' &&
+rm -- \"$hook\"
 ```
 
-Select the intended tag or commit before rebuilding; see the
-[release steps](development.md#releasing-trk). Use the original Cargo installation
-root if you customized it. Do not install an archive over a Cargo-managed binary:
-remove the old channel's binary first if changing channels.
-Source/Cargo binaries installed this way are standalone and use the embedded copy.
+Only the exact legacy shared hook qualifies. Leave custom hooks and
+`core.hooksPath` alone; review any other automatic installer separately.
 
 #### Previously installed Herdr panels
 
@@ -1057,6 +1114,11 @@ combine trackers or translate project IDs. Use the [human runbook](#human-cutove
 for project databases. The [storage baseline](#supported-sqlite-baseline)
 and schema-2 configuration must both be supported.
 
+For the attended [source upgrade](#source--cargo-installation), use the
+installer **instead of** the manual shutdown and replacement sequence. It
+keeps persisted automation settings intact. Finish work and preserve external
+resources first; the manual steps below are for other channels and recovery.
+
 #### Stop and back up
 
 1. In a human shell, use the **old binary** to confirm the installation
@@ -1102,7 +1164,8 @@ and schema-2 configuration must both be supported.
 5. Stage the reviewed binary separately from the old executable and package.
    Use a new release `--bin-dir`, or build the reviewed source with
    `cargo build --release --locked -p trk-cli` and keep the resulting `trk`
-   in a separate directory. Do not run `./install.sh` over the old version yet.
+   in a separate directory. This is the manual alternative to the attended
+   source installer; do not combine the two procedures.
    In the following commands use that exact new `trk`; verify `command -v trk`,
    `trk --version` and the build commit. Keep the same absolute `TRK_HOME`.
 
@@ -1155,6 +1218,9 @@ files. Unsupported configuration remains unsupported. JSON includes
 `database`, `install_source`, `selected_source`, `resources`, `semantic_migration`,
 `apply`, and `warnings`; an incomplete source comparison is reported separately
 from database readiness.
+For current storage, `activity` reports claimed issues, sessions, outstanding
+worker attempts and queue ownership/lock indicators from the private snapshot.
+It is null for other storage states. This is a point-in-time check, not a lock.
 An available-source report supplies an install command as an argument array, not
 an instruction to execute automatically. Review configuration errors before applying.
 The preview neither stops writers nor replaces the [full backup](#stop-and-back-up).
@@ -1797,7 +1863,8 @@ Removing trk does not uninstall Herdr or change its files.
 | Binary channel | Removal |
 | --- | --- |
 | Release shell installer | Use its printed package removal command |
-| Source installed by `./install.sh` / Cargo | `cargo uninstall trk-cli` |
+| Source installed by `./install.sh` | Remove only the printed `bin/trk` (staging does not register a Cargo package); for an older Cargo registration use `cargo uninstall trk-cli` |
+| Direct Cargo install | `cargo uninstall trk-cli` |
 
 Use the removal command for the exact installed bin directory. If you installed
 just the executable manually, remove only that file. For a custom Cargo root,
