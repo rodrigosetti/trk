@@ -116,8 +116,10 @@ async function fullscreenTrial(client, engine) {
     }
     await until(() => phase === 'fullscreen' ? size()[0] > 100 : size()[0] < wide[0] && size()[1] < wide[1], phase);
     if (phase === 'fullscreen') wide = size();
+    // The server's resize acknowledgement can precede the worker's redraw.
+    await page.locator('.terminal-tools').getByText(size().join(' × '), {exact: true}).waitFor();
     await output.waitFor();
-    const text = await output.boundingBox();
+    const text = await output.evaluate(el => el.getBoundingClientRect().toJSON());
     const screenshot = await shot(page, `${engine}-${phase}`);
     // Screenshot pixels catch clipping even when layout reports full bounds.
     const painted = await page.evaluate(async ({png, text}) => {
@@ -140,8 +142,9 @@ async function fullscreenTrial(client, engine) {
   await restore.click();
   await page.setViewportSize({width: 1380, height: 900});
   await until(() => size().every((n, i) => n === initial[i]), 'embedded resize');
+  await page.locator('.terminal-tools').getByText(initial.join(' × '), {exact: true}).waitFor();
   await output.waitFor();
-  assert((await output.boundingBox()).x >= detail.x);
+  assert(await output.evaluate(el => el.getBoundingClientRect().x) >= detail.x);
   assert.equal(streams.at(-1), stream, 'restore keeps the same connection');
   await grid.hover();
   await page.mouse.wheel(0, -1000);
