@@ -3,6 +3,7 @@
 //! Validation failures reopen the document without saving any issue changes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::process::Command;
 
@@ -10,14 +11,14 @@ use trk_app::tracking::issues::EditorCatalog;
 use trk_core::error::{Code, Error, Result};
 use trk_core::repository::{Checkout, Repository};
 
-pub fn is_tty() -> bool {
+pub(crate) fn is_tty() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
 /// The destination is selected before opening the editor, never parsed from
 /// the draft. First-use checkouts have a path but no inventory entry yet.
-pub enum Target<'a> {
+pub(crate) enum Target<'a> {
     Create {
         checkout: Option<&'a Checkout>,
         label: Option<&'a str>,
@@ -58,7 +59,7 @@ impl<'a> Target<'a> {
 
 /// The authored fields of an issue, as edited.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Doc {
+pub(crate) struct Doc {
     pub title: String,
     pub priority: String,
     pub issue_type: String,
@@ -76,7 +77,7 @@ fn toml_str(s: &str) -> String {
 impl Doc {
     /// Retain unmatched historical answers until the author explicitly removes
     /// them. Validation rejects them rather than silently discarding text.
-    pub fn set_fields(&mut self, fields: &[String]) {
+    pub(crate) fn set_fields(&mut self, fields: &[String]) {
         let mut old = self.answers.take().unwrap_or_default();
         let mut answers = Vec::with_capacity(fields.len() + old.len());
         for field in fields {
@@ -101,20 +102,23 @@ fn multiline(s: &str) -> String {
 
 fn document(header: &str, d: &Doc, catalog: &BTreeMap<String, String>) -> String {
     let mut s = format!("+++\n{header}");
-    s.push_str(&format!("title    = {}\n", toml_str(&d.title)));
-    s.push_str(&format!(
-        "priority = {}  # P0 urgent, P1 high, P2 normal, P3 low\n",
+    let _ = writeln!(s, "title    = {}", toml_str(&d.title));
+    let _ = writeln!(
+        s,
+        "priority = {}  # P0 urgent, P1 high, P2 normal, P3 low",
         toml_str(&d.priority)
-    ));
-    s.push_str(&format!("type     = {}\n", toml_str(&d.issue_type)));
-    s.push_str(&format!(
-        "epic     = {}  # existing active epic; empty clears it\n",
+    );
+    let _ = writeln!(s, "type     = {}", toml_str(&d.issue_type));
+    let _ = writeln!(
+        s,
+        "epic     = {}  # existing active epic; empty clears it",
         toml_str(&d.epic)
-    ));
-    s.push_str(&format!(
-        "difficulty = {}  # small, standard or hard; empty clears it (not priority)\n",
+    );
+    let _ = writeln!(
+        s,
+        "difficulty = {}  # small, standard or hard; empty clears it (not priority)",
         toml_str(&d.difficulty)
-    ));
+    );
     s.push_str("tags     = [");
     for (index, tag) in d.tags.iter().enumerate() {
         if index > 0 {
@@ -128,15 +132,16 @@ fn document(header: &str, d: &Doc, catalog: &BTreeMap<String, String>) -> String
         s.push_str("#   none configured\n");
     }
     for (name, instructions) in catalog {
-        s.push_str(&format!("#   {name}\n"));
+        let _ = writeln!(s, "#   {name}");
         for line in instructions.lines() {
-            s.push_str(&format!("#     {line}\n"));
+            let _ = writeln!(s, "#     {line}");
         }
     }
     for name in d.tags.iter().filter(|name| !catalog.contains_key(*name)) {
-        s.push_str(&format!(
-            "#   {name}: definition removed; retain or remove this assignment\n"
-        ));
+        let _ = writeln!(
+            s,
+            "#   {name}: definition removed; retain or remove this assignment"
+        );
     }
     if let Some(answers) = &d.answers {
         s.push_str(
@@ -146,11 +151,12 @@ fn document(header: &str, d: &Doc, catalog: &BTreeMap<String, String>) -> String
             s.push_str("fields = []\n");
         }
         for (name, text) in answers {
-            s.push_str(&format!(
-                "\n[[fields]]\nname = {}\ntext = {}\n",
+            let _ = writeln!(
+                s,
+                "\n[[fields]]\nname = {}\ntext = {}",
                 toml_str(name),
                 multiline(text)
-            ));
+            );
         }
     }
     s.push_str("+++\n");
@@ -161,7 +167,7 @@ fn document(header: &str, d: &Doc, catalog: &BTreeMap<String, String>) -> String
     s
 }
 
-pub fn parse(doc: &str) -> Result<Doc> {
+pub(crate) fn parse(doc: &str) -> Result<Doc> {
     let bad = |m: String| Error::new(Code::BadArgs, m);
     let rest = doc
         .trim_start()
@@ -255,7 +261,7 @@ pub fn parse(doc: &str) -> Result<Doc> {
 }
 
 /// Open `$EDITOR` on the document until `apply` accepts it. Returns `apply`'s result.
-pub fn edit_loop<T>(
+pub(crate) fn edit_loop<T>(
     catalog: &EditorCatalog,
     initial: &Doc,
     target: Target<'_>,
@@ -311,7 +317,7 @@ pub fn edit_loop<T>(
                 && let Some(fields) = catalog.fields.get(d.issue_type.trim())
             {
                 d.set_fields(fields);
-                displayed_type = d.issue_type.trim().to_owned();
+                d.issue_type.trim().clone_into(&mut displayed_type);
                 displayed_fields = true;
                 // Prepare missing target sections without dropping historical
                 // text, but let validation accept a complete draft on this save.
@@ -346,11 +352,10 @@ pub fn edit_loop<T>(
                 if let Some(h) = e.hint() {
                     errors.push(format!("hint: {h}"));
                 }
-                let notes: String = errors
-                    .iter()
-                    .flat_map(|e| e.lines())
-                    .map(|e| format!("# error: {e}\n"))
-                    .collect();
+                let mut notes = String::new();
+                for line in errors.iter().flat_map(|error| error.lines()) {
+                    let _ = writeln!(notes, "# error: {line}");
+                }
                 // Keep what the user typed; put the errors where they will be seen.
                 doc = match cleaned.trim_start().strip_prefix("+++") {
                     Some(rest) => {

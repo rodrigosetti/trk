@@ -1,4 +1,10 @@
 //! Consumer-facing checks for the shipped authoring resources, not a second resolver.
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "catalog fixtures must load and render successfully"
+)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +32,10 @@ fn environment() -> Environment<'static> {
     env
 }
 
+#[allow(
+    clippy::panic,
+    reason = "a non-file contract fails this conformance test"
+)]
 fn render_contract(
     env: &Environment<'_>,
     manifest: &Manifest,
@@ -62,7 +72,7 @@ fn filing_examples_supply_exact_required_text_and_reach_every_contract() {
         let fields = definition.fields.as_ref().unwrap();
         let expected = fields
             .iter()
-            .map(|name| name.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<BTreeSet<_>>();
         assert_eq!(expected.len(), fields.len(), "{name}: duplicate field");
         let answers = example["answers"].as_table().unwrap();
@@ -71,13 +81,13 @@ fn filing_examples_supply_exact_required_text_and_reach_every_contract() {
             expected,
             "{name}: filing inputs must match the declared required fields"
         );
-        assert!(!example["title"].as_str().unwrap().trim().is_empty());
+        assert_ne!(example["title"].as_str().unwrap().trim(), "");
         let issue = json!({
             "id": "sample-abc",
             "title": example["title"].as_str().unwrap(),
             "content": {
                 "kind": "fields",
-                "fields": fields.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
+                "fields": fields.iter().map(trk_core::config_v2::Name::as_str).collect::<Vec<_>>(),
                 "answers": answers,
             }
         });

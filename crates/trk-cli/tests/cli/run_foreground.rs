@@ -186,7 +186,10 @@ fn missing_foreground_harness_is_rejected_before_claiming() {
     assert_eq!(issue["state"], "open");
     assert_eq!(issue["derived"]["ready"], true);
     assert!(issue["claim"].is_null());
-    assert!(issue["notes"].as_array().unwrap().is_empty());
+    assert_eq!(
+        issue["notes"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]

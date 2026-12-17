@@ -25,7 +25,7 @@ pub(super) type Files = BTreeMap<PathBuf, Entry>;
 pub(super) fn hash(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut digest = Sha256::new();
-    let mut buffer = [0; 65536];
+    let mut buffer = [0; 16 * 1024];
     loop {
         let n = file.read(&mut buffer)?;
         if n == 0 {
@@ -93,8 +93,8 @@ pub(super) fn inventory(
 ) -> Result<Files> {
     let mut files = Files::new();
     for input in std::iter::once(destination).chain(sources) {
-        let db = Path::new(input["database"].as_str().unwrap());
-        let parent = db.parent().unwrap();
+        let db = Path::new(super::text(input, "database")?);
+        let parent = super::parent(db)?;
         // For a detached trk.db the containing directory is NOT a tracker.
         if input["home"].is_string() || parent.ends_with(super::DIR_NAME) {
             collect(&mut files, parent, true, blockers)?;

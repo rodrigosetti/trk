@@ -75,6 +75,7 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
+    #[must_use]
     pub fn namespace(self) -> &'static str {
         match self {
             Self::Composition => "compositions",
@@ -192,6 +193,9 @@ impl fmt::Debug for ImportGraph<'_> {
 impl<'a> ImportGraph<'a> {
     /// The caller selects an absolute entry file; graph resolution never consults
     /// cwd, user configuration, ancestors, or legacy resource search paths.
+    ///
+    /// # Errors
+    /// Reports relative paths, unreadable or invalid manifests, cycles and broken exports.
     pub fn load(path: &Path, provider: &'a dyn ResourceProvider) -> Result<Self, GraphError> {
         if !path.is_absolute() {
             return Err(GraphError {
@@ -210,6 +214,9 @@ impl<'a> ImportGraph<'a> {
 
     /// Resolve prospective root bytes without publishing a file. Imports and
     /// assets retain the root's real declaring directory and normal semantics.
+    ///
+    /// # Errors
+    /// Reports invalid paths or manifests, import cycles and broken exports.
     pub fn from_text(
         path: &Path,
         text: &str,
@@ -233,27 +240,30 @@ impl<'a> ImportGraph<'a> {
                 .parent()
                 .ok_or_else(|| fail("root manifest has no parent".into()))?;
             let mut ancestor = parent;
-            let real_parent = loop {
-                match ancestor.canonicalize() {
-                    Ok(real) => {
-                        break real.join(parent.strip_prefix(ancestor).expect("parent ancestor"));
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        ancestor = ancestor.parent().ok_or_else(|| {
-                            fail(format!(
+            let real_parent =
+                loop {
+                    match ancestor.canonicalize() {
+                        Ok(real) => {
+                            break real.join(parent.strip_prefix(ancestor).map_err(|e| {
+                                fail(format!("cannot resolve manifest parent: {e}"))
+                            })?);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            ancestor = ancestor.parent().ok_or_else(|| {
+                                fail(format!(
+                                    "cannot resolve manifest parent {}: {error}",
+                                    parent.display()
+                                ))
+                            })?;
+                        }
+                        Err(error) => {
+                            return Err(fail(format!(
                                 "cannot resolve manifest parent {}: {error}",
                                 parent.display()
-                            ))
-                        })?;
+                            )));
+                        }
                     }
-                    Err(error) => {
-                        return Err(fail(format!(
-                            "cannot resolve manifest parent {}: {error}",
-                            parent.display()
-                        )));
-                    }
-                }
-            };
+                };
             real_parent.join(
                 path.file_name()
                     .ok_or_else(|| fail("root manifest has no filename".into()))?,
@@ -268,11 +278,11 @@ impl<'a> ImportGraph<'a> {
         provider: &'a dyn ResourceProvider,
     ) -> Result<Self, GraphError> {
         let mut graph = Self {
-            root: root.clone(),
+            root,
             provider,
             nodes: BTreeMap::new(),
         };
-        graph.load_bundle(root, &mut Vec::new(), &mut Vec::new(), text)?;
+        graph.load_bundle(&graph.root.clone(), &mut Vec::new(), &mut Vec::new(), text)?;
         // Validate every explicit public name, including unused re-exports. Other
         // references are checked by catalog/compiler stages in the owner's scope.
         for (id, node) in &graph.nodes {
@@ -293,6 +303,7 @@ impl<'a> ImportGraph<'a> {
         Ok(graph)
     }
 
+    #[must_use]
     pub fn manifest(&self, id: &BundleId) -> &Manifest {
         &self.nodes[id].manifest
     }
@@ -303,6 +314,7 @@ impl<'a> ImportGraph<'a> {
 
     /// Resolve every declared export and its inheritance without activating it.
     /// Failures remain independent so inspection reports all invalid exports.
+    #[must_use]
     pub fn inspect_exports(&self) -> Vec<Result<DeclaredExport<'_>, GraphError>> {
         let resolver = super::effective::Resolver::new(self);
         let mut exports = Vec::new();
@@ -347,6 +359,7 @@ impl<'a> ImportGraph<'a> {
         exports
     }
 
+    #[must_use]
     pub fn source(&self, id: &BundleId) -> &str {
         &self.nodes[id].text
     }
@@ -356,6 +369,7 @@ impl<'a> ImportGraph<'a> {
     }
 
     /// Lookup for an external selector, not for references within manifests.
+    #[must_use]
     pub fn declares(&self, kind: ResourceKind, spelling: &str) -> bool {
         let mut parts = spelling.split('.');
         match (parts.next(), parts.next(), parts.next()) {
@@ -367,6 +381,7 @@ impl<'a> ImportGraph<'a> {
 
     /// Returns the exact value/table span, or the nearest enclosing declaration
     /// for omitted fields. Field components are not split on dots (quoted keys).
+    #[must_use]
     pub fn location(&self, id: &BundleId, field: &[&str]) -> SourceLocation {
         let node = &self.nodes[id];
         let mut key: Vec<String> = field.iter().map(|s| (*s).into()).collect();
@@ -386,6 +401,9 @@ impl<'a> ImportGraph<'a> {
         )
     }
 
+    ///
+    /// # Errors
+    /// Rejects unresolved names, private imports and references of the wrong kind.
     pub fn resolve(
         &self,
         declaring: &BundleId,
@@ -419,6 +437,9 @@ impl<'a> ImportGraph<'a> {
         })
     }
 
+    ///
+    /// # Errors
+    /// Reports inaccessible resources and paths outside the declaring bundle.
     pub fn read_asset(
         &self,
         declaring: &BundleId,
@@ -445,14 +466,10 @@ impl<'a> ImportGraph<'a> {
         let node = &self.nodes[declaring];
         let context = node.context.clone();
         let mut provider = BTreeMap::new();
-        if let ResourceContext::Embedded { identifier, .. } = &context {
-            provider.insert(
-                identifier.clone(),
-                self.provider
-                    .bundle(identifier)
-                    .expect("loaded embedded bundle")
-                    .clone(),
-            );
+        if let ResourceContext::Embedded { identifier, .. } = &context
+            && let Some(bundle) = self.provider.bundle(identifier)
+        {
+            provider.insert(identifier.clone(), bundle.clone());
         }
         let origin = self.location(declaring, field);
         let import_chain = node.chain.clone();
@@ -540,12 +557,12 @@ impl<'a> ImportGraph<'a> {
 
     fn load_bundle(
         &mut self,
-        id: BundleId,
+        id: &BundleId,
         active: &mut Vec<BundleId>,
         chain: &mut Vec<ImportHop>,
         supplied_text: Option<&str>,
     ) -> Result<(), GraphError> {
-        if active.contains(&id) {
+        if active.contains(id) {
             return Err(GraphError {
                 origin: chain.last().map(|h| Box::new(h.origin.clone())),
                 import_chain: chain.clone(),
@@ -554,7 +571,7 @@ impl<'a> ImportGraph<'a> {
                 ),
             });
         }
-        if self.nodes.contains_key(&id) {
+        if self.nodes.contains_key(id) {
             return Ok(());
         }
         let error = |message| GraphError {
@@ -562,7 +579,7 @@ impl<'a> ImportGraph<'a> {
             import_chain: chain.clone(),
             message,
         };
-        let (text, context, parse_path) = match &id {
+        let (text, context, parse_path) = match id {
             BundleId::File(path) => (
                 match supplied_text {
                     Some(text) => text.to_owned(),
@@ -597,7 +614,7 @@ impl<'a> ImportGraph<'a> {
         };
         let spans = source_spans(&text).map_err(|e| GraphError {
             origin: Some(Box::new(location(
-                &id,
+                id,
                 &text,
                 vec![],
                 e.span().unwrap_or(0..0),
@@ -607,7 +624,7 @@ impl<'a> ImportGraph<'a> {
         })?;
         let manifest = Manifest::parse(&parse_path, &text).map_err(|e| GraphError {
             origin: Some(Box::new(location(
-                &id,
+                id,
                 &text,
                 field_at(&spans, &e.span),
                 e.span,
@@ -633,9 +650,9 @@ impl<'a> ImportGraph<'a> {
         );
         active.push(id.clone());
         for (alias, spelling) in imports {
-            let origin = self.location(&id, &["imports", &alias]);
+            let origin = self.location(id, &["imports", &alias]);
             let target = self
-                .import_target(&id, &spelling)
+                .import_target(id, &spelling)
                 .map_err(|message| GraphError {
                     origin: Some(Box::new(origin.clone())),
                     import_chain: chain.clone(),
@@ -648,12 +665,16 @@ impl<'a> ImportGraph<'a> {
                 target: target.clone(),
             };
             self.nodes
-                .get_mut(&id)
-                .unwrap()
+                .get_mut(id)
+                .ok_or_else(|| GraphError {
+                    origin: Some(Box::new(hop.origin.clone())),
+                    import_chain: chain.clone(),
+                    message: format!("missing declaring bundle {id:?}"),
+                })?
                 .imports
                 .insert(alias, hop.clone());
             chain.push(hop);
-            self.load_bundle(target, active, chain, None)?;
+            self.load_bundle(&target, active, chain, None)?;
             chain.pop();
         }
         active.pop();
@@ -665,14 +686,17 @@ impl<'a> ImportGraph<'a> {
             return self
                 .provider
                 .bundle(spelling)
-                .map(|b| b.identity())
+                .map(super::resources::EmbeddedBundle::identity)
                 .ok_or_else(|| {
                     format!("unavailable builtin API {spelling:?}; no fallback API is selected")
                 });
         }
         match &self.nodes[declaring].context {
             ResourceContext::File { manifest } => {
-                let path = manifest.parent().unwrap().join(spelling);
+                let path = manifest
+                    .parent()
+                    .ok_or_else(|| format!("manifest {} has no parent", manifest.display()))?
+                    .join(spelling);
                 canonical_manifest(&path).map(BundleId::File).map_err(|e| {
                     format!(
                         "import {spelling:?}, anchored at {}: {e}",
@@ -685,7 +709,10 @@ impl<'a> ImportGraph<'a> {
                 manifest,
             } => {
                 let path = embedded_path(manifest, spelling)?;
-                let bundle = self.provider.bundle(identifier).unwrap();
+                let bundle = self
+                    .provider
+                    .bundle(identifier)
+                    .ok_or_else(|| format!("unavailable builtin API {identifier:?}"))?;
                 bundle.text(&path)?;
                 Ok(BundleId::Builtin {
                     identifier: identifier.clone(),
@@ -761,7 +788,7 @@ fn export_names(manifest: &Manifest, kind: ResourceKind) -> String {
         kind,
         map,
         map.keys()
-            .map(|name| name.as_str())
+            .map(super::Name::as_str)
             .collect::<Vec<_>>()
             .join(", ")
     )

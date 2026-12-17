@@ -118,6 +118,7 @@ esac
 
     fn git_at(&self, directory: &Path, args: &[&str]) -> String {
         let output = StdCommand::new("git")
+            .env("HOME", self.e.dir.path().join("home"))
             .current_dir(directory)
             .args(args)
             .output()
@@ -280,7 +281,7 @@ esac
                     },
                 )?;
                 context.launch_id = Some(uuid::Uuid::parse_str(session).unwrap());
-                let run = context.prepare_run(claim.id, Default::default())?;
+                let run = context.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
                 context.record_resources(&trk_core::run::RunResources::capture(&run, &path)?)?;
                 Ok(())
             })
@@ -314,7 +315,7 @@ esac
                     },
                 )?;
                 context.launch_id = Some(uuid::Uuid::parse_str(&session).unwrap());
-                let run = context.prepare_run(claim.id, Default::default())?;
+                let run = context.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
                 context.record_resources(&trk_core::run::RunResources::capture(&run, &path)?)?;
                 Ok(())
             })

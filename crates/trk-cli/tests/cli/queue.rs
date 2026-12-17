@@ -1,4 +1,5 @@
 use super::*;
+use rustix::process::{Pid, Signal, getpgid, getsid, kill_process_group};
 use std::time::{Duration, Instant};
 
 const QUEUE_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -10,8 +11,7 @@ struct QueueCommand(std::process::Child);
 
 impl Drop for QueueCommand {
     fn drop(&mut self) {
-        // SAFETY: this group belongs to a test subprocess, never the test runner.
-        unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
+        let _ = kill_process_group(Pid::from_child(&self.0), Signal::KILL);
         let _ = self.0.kill();
         let deadline = Instant::now() + Duration::from_secs(1);
         while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < deadline {
@@ -151,7 +151,12 @@ fn queue_settings_round_trip_through_all_read_only_json_surfaces() {
         .unwrap()
         .parse::<jiff::Timestamp>()
         .unwrap();
-    assert_eq!(store.read(None, |c| c.queue_setting()).unwrap(), setting);
+    assert_eq!(
+        store
+            .read(None, |c: &trk_core::Ctx<'_>| c.queue_setting())
+            .unwrap(),
+        setting
+    );
     drop(store);
     assert_queue_surfaces(
         &e,
@@ -591,14 +596,9 @@ fn lifecycle_start_uses_local_server_and_keeps_its_log_separate() {
     assert_eq!(started["adopted"], false);
     assert_eq!(started["log_path"], log.to_str().unwrap());
     // A demand-started server has no terminal dependency.
-    assert_eq!(
-        unsafe { libc::getsid(pid as libc::pid_t) },
-        pid as libc::pid_t
-    );
-    assert_eq!(
-        unsafe { libc::getpgid(pid as libc::pid_t) },
-        pid as libc::pid_t
-    );
+    let leader = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+    assert_eq!(getsid(Some(leader)).unwrap(), leader);
+    assert_eq!(getpgid(Some(leader)).unwrap(), leader);
     let state = queue_state(&e, "running");
     assert_eq!(state["runner"]["pid"], pid);
     assert_eq!(state["supervisor"]["pid"], supervisor);
@@ -887,8 +887,6 @@ fn lifecycle_server_retains_legacy_fence_until_exit() {
 
 #[test]
 fn lifecycle_blocked_concurrent_starts_and_cleanup_are_bounded() {
-    use std::os::fd::AsRawFd;
-
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
     // Discard the response: cleanup does not depend on a PID.
@@ -900,7 +898,7 @@ fn lifecycle_blocked_concurrent_starts_and_cleanup_are_bounded() {
         .write(true)
         .open(e.trk_dir().join("queue-control.lock"))
         .unwrap();
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    lock.lock().unwrap();
     let barrier = std::sync::Barrier::new(6);
     let started = Instant::now();
     std::thread::scope(|scope| {
@@ -953,7 +951,7 @@ fn lifecycle_stop_interrupts_condition_without_publishing_partial_outcome() {
     assert_eq!(working["runner"]["running"][0]["issue_id"], id);
     assert_check_busy(
         &e,
-        working["runner"]["pid"].as_u64().unwrap() as u32,
+        u32::try_from(working["runner"]["pid"].as_u64().unwrap()).unwrap(),
         pgid.unwrap(),
     );
     assert_eq!(e.ok(&["server", "status"])["running"], true);
@@ -1111,10 +1109,14 @@ fn lifecycle_start_and_stop_require_human_without_mutating_intent() {
 
 #[test]
 fn lifecycle_log_tails_requested_lines_and_follows_appends() {
+    use std::fmt::Write as _;
     let e = Env::new();
     let log = e.trk_dir().join("queue.log");
-    let contents: String = (0..25).map(|line| format!("line-{line}\n")).collect();
-    std::fs::write(&log, contents).unwrap();
+    let mut contents = String::new();
+    for line in 0..25 {
+        writeln!(contents, "line-{line}").unwrap();
+    }
+    std::fs::write(&log, &contents).unwrap();
     for (args, first) in [
         (vec!["queue", "log"], 5),
         (vec!["queue", "log", "-n", "2"], 23),
@@ -1122,7 +1124,10 @@ fn lifecycle_log_tails_requested_lines_and_follows_appends() {
     ] {
         let output = e.cmd().args(args).output().unwrap();
         assert!(output.status.success());
-        let expected: String = (first..25).map(|line| format!("line-{line}\n")).collect();
+        let expected = contents
+            .split_inclusive('\n')
+            .skip(first)
+            .collect::<String>();
         assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
     }
     let output_path = e.repo().join("follow-output");
@@ -1355,7 +1360,7 @@ fn lifecycle_failed_watch_restarts_and_retains_durable_failure() {
     assert_eq!(failure["signal"], Value::Null);
     assert_eq!(failure["exit"], Value::Null);
     assert_eq!(failure["consecutive_failures"], 1);
-    assert!(!failure["message"].as_str().unwrap().is_empty());
+    assert_ne!(failure["message"].as_str().unwrap(), "");
     let at = failure["at"]
         .as_str()
         .unwrap()

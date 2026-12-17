@@ -62,7 +62,7 @@ pub(crate) fn client(
     env: &Env,
     checkout: Option<Checkout>,
     wait_change: Option<String>,
-    timeout: Option<String>,
+    timeout: Option<&str>,
 ) -> Result<Out> {
     let Some(etag) = wait_change else {
         return crate::server::query(
@@ -77,7 +77,6 @@ pub(crate) fn client(
         .map(crate::server::output);
     };
     let timeout = timeout
-        .as_deref()
         .map(wait_timeout)
         .transpose()?
         .unwrap_or(Duration::from_secs(240));
@@ -102,7 +101,7 @@ pub(crate) fn client(
 }
 
 /// One machine-readable snapshot, optionally waiting for a changed token.
-pub fn dashboard(
+pub(crate) fn dashboard(
     env: &Env,
     checkout: Option<&Checkout>,
     wait_change: Option<&str>,
@@ -122,7 +121,9 @@ pub fn dashboard(
 
 fn wait_timeout(value: &str) -> Result<Duration> {
     let timeout = trk_core::config::parse_duration(value)?;
-    Ok(Duration::from_secs(timeout.as_secs().clamp(0, 300) as u64))
+    Ok(Duration::from_secs(
+        timeout.as_secs().clamp(0, 300).unsigned_abs(),
+    ))
 }
 
 struct PipeSignal {
@@ -144,17 +145,16 @@ impl PipeSignal {
     }
 
     fn check(&self) -> Result<()> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let pipe = &self.flag;
         // A closed stdout pipe does not deliver SIGPIPE until the next write.
         // Detect an abandoned consumer while idle instead of waiting for timeout.
-        let mut stdout = libc::pollfd {
-            fd: libc::STDOUT_FILENO,
-            events: libc::POLLOUT,
-            revents: 0,
-        };
-        // SAFETY: stdout points to one initialized pollfd for the whole call.
-        if unsafe { libc::poll(&mut stdout, 1, 0) } > 0
-            && stdout.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+        let stdout = std::io::stdout();
+        let mut fds = [PollFd::new(&stdout, PollFlags::OUT)];
+        if matches!(poll(&mut fds, Some(&Timespec::default())), Ok(1))
+            && fds[0]
+                .revents()
+                .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,

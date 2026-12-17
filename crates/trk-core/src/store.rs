@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 
 use crate::error::{Code, Error, Result, bad_args, not_found};
-use crate::model::*;
+use crate::model::{ActorId, BlockerMode, Claim, Edge, Event, Issue, Link, OnPass, State, fmt_ts};
 
 pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
      i.priority, i.type, i.close_reason, i.waiting_reason, i.check_interval, \
@@ -54,7 +54,7 @@ pub struct StoreOpts {
 impl Default for StoreOpts {
     fn default() -> Self {
         StoreOpts {
-            queue: Default::default(),
+            queue: crate::config::CheckSection::default(),
             now: None,
             agent_lease: jiff::SignedDuration::from_mins(30),
             check_interval: jiff::SignedDuration::from_mins(5),
@@ -103,6 +103,9 @@ fn register_time_collation(conn: &Connection) -> rusqlite::Result<()> {
 
 impl Store {
     /// Open an existing installation, never a project import source.
+    ///
+    /// # Errors
+    /// Fails for missing, inaccessible or incompatible installations.
     pub fn open(path: &Path, opts: StoreOpts) -> Result<Store> {
         if !path.is_file() {
             return Err(Error::new(
@@ -118,6 +121,9 @@ impl Store {
 
     /// Open a current-schema database without migrations or write transactions.
     /// Long-lived observers must not upgrade the database as a side effect.
+    ///
+    /// # Errors
+    /// Fails if the database is missing, unreadable or incompatible.
     pub fn open_read_only(path: &Path, opts: StoreOpts) -> Result<Store> {
         if !path.is_file() {
             return Err(Error::new(
@@ -139,6 +145,9 @@ impl Store {
     }
 
     /// `trk install`: create the database if it is missing, then open it.
+    ///
+    /// # Errors
+    /// Fails if the directory, schema or database cannot be initialized or upgraded.
     pub fn install(path: &Path, opts: StoreOpts) -> Result<Store> {
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
@@ -150,8 +159,11 @@ impl Store {
 
     /// Read-only admission for install/upgrade callers, before they write any
     /// configuration or resources. This neither creates nor migrates a database.
-    /// SQLite may still touch WAL sidecars. Byte-preserving callers must use a
+    /// `SQLite` may still touch WAL sidecars. Byte-preserving callers must use a
     /// disposable snapshot or a locked, sidecar-preserving inspection connection.
+    ///
+    /// # Errors
+    /// Rejects inaccessible databases and unsupported schemas.
     pub fn check_upgrade(path: &Path) -> Result<()> {
         let probe = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         probe.busy_timeout(std::time::Duration::from_millis(5000))?;
@@ -160,6 +172,9 @@ impl Store {
 
     /// Validate an inspection connection without taking ownership of its I/O mode.
     /// `path` identifies the original database in diagnostics, even for a snapshot.
+    ///
+    /// # Errors
+    /// Rejects incompatible application identities or schema versions.
     pub fn validate_upgrade(conn: &Connection, path: &Path) -> Result<()> {
         validate_database(conn, path)
     }
@@ -226,6 +241,9 @@ impl Store {
     }
 
     /// Run `f` in a deferred (read) transaction.
+    ///
+    /// # Errors
+    /// Propagates invalid actors, transaction errors and errors returned by `f`.
     pub fn read<T>(&self, actor: Option<&str>, f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         let actor = actor.map(ActorId::parse).transpose()?;
@@ -244,6 +262,9 @@ impl Store {
 
     /// Run `f` in one `BEGIN IMMEDIATE` transaction. With `dry_run` every
     /// check runs and the transaction is rolled back.
+    ///
+    /// # Errors
+    /// Propagates actor, lease, transaction and callback errors without committing partial writes.
     pub fn write<T>(
         &mut self,
         actor: &str,
@@ -281,6 +302,9 @@ impl Store {
     /// must reload configuration and reject a still-configured worker; it runs
     /// after acquiring the write transaction. Unlike ordinary writes, cleanup
     /// never sweeps leases or changes any session's ownership.
+    ///
+    /// # Errors
+    /// Rejects failed configuration validation and propagates storage errors.
     pub fn forget_worker(
         &mut self,
         actor: &str,
@@ -307,6 +331,9 @@ impl Store {
     }
 
     /// `trk backup`: a consistent copy via `VACUUM INTO`.
+    ///
+    /// # Errors
+    /// Rejects an existing destination or a failed database copy.
     pub fn backup(&self, path: &Path) -> Result<()> {
         if path.exists() {
             return Err(bad_args(format!("{} already exists", path.display())));
@@ -317,9 +344,9 @@ impl Store {
     }
 }
 
-/// SQLite application ID "TRKU". No project version is an earlier release
-/// of the installation database, even if its user_version was restamped.
-const INSTALLATION_ID: i64 = 0x54524b55;
+/// `SQLite` application ID "TRKU". No project version is an earlier release
+/// of the installation database, even if its `user_version` was restamped.
+const INSTALLATION_ID: i64 = 0x5452_4b55;
 pub const MIN_SCHEMA_VERSION: u32 = 30;
 
 fn version_error(path: &Path, version: i64) -> Error {
@@ -359,7 +386,8 @@ fn validate_database(conn: &Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Latest SQLite migration version supported by this binary; opens no database.
+/// Latest `SQLite` migration version supported by this binary; opens no database.
+#[must_use]
 pub fn schema_version() -> u32 {
     31
 }
@@ -368,28 +396,45 @@ pub fn schema_version() -> u32 {
 // Helpers on the transaction context
 // ----------------------------------------------------------------------
 
-impl<'a> Ctx<'a> {
+impl Ctx<'_> {
+    #[must_use]
     pub fn ts(&self) -> String {
         fmt_ts(self.now)
     }
 
-    pub fn actor(&self) -> &ActorId {
-        self.actor.as_ref().expect("write context has an actor")
+    /// # Errors
+    /// Anonymous read transactions have no authority to act.
+    pub fn actor(&self) -> Result<&ActorId> {
+        self.actor
+            .as_ref()
+            .ok_or_else(|| Error::new(Code::NotPermitted, "operation requires an actor"))
     }
 
-    pub fn actor_str(&self) -> String {
-        self.actor().to_string()
+    /// # Errors
+    /// Returns an error if the transaction has no actor.
+    pub fn actor_str(&self) -> Result<String> {
+        Ok(self.actor()?.to_string())
     }
 
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "consume event payloads built inline; callers need not retain a JSON tree"
+    )]
+    ///
+    /// # Errors
+    /// Requires an actor and a payload accepted by the event log.
     pub fn event(&self, issue: Option<&str>, op: &str, payload: Value) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO event (issue_id, actor, at, op, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![issue, self.actor_str(), self.ts(), op, payload.to_string()],
+            params![issue, self.actor_str()?, self.ts(), op, payload.to_string()],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
 
     /// Insert the actor row if missing.
+    ///
+    /// # Errors
+    /// Rejects invalid actor identifiers and incompatible attribution.
     pub fn ensure_actor(&self, id: &str, on_behalf_of: Option<&str>) -> Result<()> {
         let parsed = ActorId::parse(id)?;
         let exists: bool = self
@@ -430,6 +475,9 @@ impl<'a> Ctx<'a> {
     /// End claims whose lease has expired, returning their issues to open.
     /// Pending launches cannot be retried safely on lease expiry; confirmed
     /// sessions retain ordinary lease semantics, including expiry after a wake.
+    ///
+    /// # Errors
+    /// Fails if expiring a claim or recording the resulting transitions fails.
     pub fn sweep_leases(&self) -> Result<usize> {
         let mut st = self.conn.prepare(
             "UPDATE claim SET released_at = ?1, release_reason = 'expired'
@@ -480,6 +528,9 @@ impl<'a> Ctx<'a> {
     // ------------------------------------------------------------------
 
     /// Check for an exact stored ID, including historical keys.
+    ///
+    /// # Errors
+    /// Rejects empty keys and keys with no exact match.
     pub fn resolve_id(&self, id: &str) -> Result<String> {
         if id.is_empty() {
             return Err(bad_args("empty issue id"));
@@ -499,6 +550,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// Shell completion only. Prefix matching here never changes ID resolution.
+    ///
+    /// # Errors
+    /// Fails if the issue index cannot be read as text.
     pub fn complete_issue_ids(&self, prefix: &str) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
@@ -506,7 +560,13 @@ impl<'a> Ctx<'a> {
         let mut rows = stmt.query([prefix])?;
         let mut matches = Vec::new();
         while let Some(row) = rows.next()? {
-            let id = row.get_ref(0)?.as_str().expect("issue ID is text");
+            let id = row.get_ref(0)?.as_str().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
             if !id.starts_with(prefix) {
                 break;
             }
@@ -515,6 +575,9 @@ impl<'a> Ctx<'a> {
         Ok(matches)
     }
 
+    ///
+    /// # Errors
+    /// Fails if the exact issue is missing or its row is malformed.
     pub fn issue(&self, id: &str) -> Result<Issue> {
         self.conn
             .query_row(
@@ -526,6 +589,9 @@ impl<'a> Ctx<'a> {
             .ok_or_else(|| not_found("issue", id))
     }
 
+    ///
+    /// # Errors
+    /// Fails if the active claim cannot be queried or decoded.
     pub fn active_claim(&self, issue_id: &str) -> Result<Option<Claim>> {
         Ok(self
             .conn
@@ -539,6 +605,9 @@ impl<'a> Ctx<'a> {
 
     /// The active claim, or the latest claim ended by the current wait.
     /// A waiting session must restore its claim before lifecycle changes.
+    ///
+    /// # Errors
+    /// Fails if current or waiting session ownership cannot be read.
     pub fn session_claim(&self, issue_id: &str) -> Result<Option<Claim>> {
         Ok(self
             .conn
@@ -555,6 +624,9 @@ impl<'a> Ctx<'a> {
             .optional()?)
     }
 
+    ///
+    /// # Errors
+    /// Fails if the latest claim cannot be queried or decoded.
     pub fn latest_claim(&self, issue_id: &str) -> Result<Option<Claim>> {
         Ok(self
             .conn
@@ -569,6 +641,9 @@ impl<'a> Ctx<'a> {
             .optional()?)
     }
 
+    ///
+    /// # Errors
+    /// Fails if claim history cannot be queried or decoded.
     pub fn claims(&self, issue_id: &str) -> Result<Vec<Claim>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {CLAIM_COLS} FROM claim c LEFT JOIN actor a ON a.id = c.actor WHERE c.issue_id = ?1 ORDER BY c.id"
@@ -580,6 +655,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// The issues this one blocks (`outgoing`) or is blocked by.
+    ///
+    /// # Errors
+    /// Fails if dependency endpoints cannot be queried or decoded.
     pub fn edges(&self, issue_id: &str, outgoing: bool) -> Result<Vec<Edge>> {
         let (from, to) = if outgoing {
             ("src", "dst")
@@ -626,6 +704,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// The issue's links, oldest first.
+    ///
+    /// # Errors
+    /// Fails if the stored link rows cannot be queried or decoded.
     pub fn links(&self, issue_id: &str) -> Result<Vec<Link>> {
         let mut st = self
             .conn
@@ -641,6 +722,9 @@ impl<'a> Ctx<'a> {
         Ok(v)
     }
 
+    ///
+    /// # Errors
+    /// Fails if the issue history cannot be read or a payload is malformed.
     pub fn events(&self, issue_id: &str) -> Result<Vec<Event>> {
         let mut st = self.conn.prepare(
             "SELECT seq, issue_id, actor, at, op, payload FROM event WHERE issue_id = ?1 ORDER BY seq",
@@ -652,6 +736,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// All project history, including events that do not belong to an issue.
+    ///
+    /// # Errors
+    /// Fails if the event log cannot be read or a payload is malformed.
     pub fn all_events(&self) -> Result<Vec<Event>> {
         let mut st = self
             .conn
@@ -672,6 +759,9 @@ pub(crate) const SESSION_CLAIM_FILTER: &str = "(c.released_at IS NULL OR (
 pub const CLAIM_COLS: &str = "c.id, c.issue_id, c.actor, a.on_behalf_of, c.claimed_at, c.lease_until, c.worktree, \
      c.host, c.agent, c.terminal, c.released_at, c.release_reason, c.launcher, c.run_id, c.authority_generation";
 
+///
+/// # Errors
+/// Rejects missing or invalid claim columns, including invalid managed identities.
 pub fn row_to_claim(r: &rusqlite::Row) -> rusqlite::Result<Claim> {
     Ok(Claim {
         id: r.get(0)?,
@@ -715,6 +805,9 @@ fn state_col(r: &rusqlite::Row, idx: usize) -> rusqlite::Result<State> {
     })
 }
 
+///
+/// # Errors
+/// Rejects missing columns, invalid issue states and malformed stored content.
 pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
     Ok(Issue {
         id: r.get(0)?,
@@ -783,7 +876,7 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
 
 impl crate::query::QueryCtx for Ctx<'_> {
     fn me(&self) -> Option<String> {
-        self.actor.as_ref().map(|a| a.to_string())
+        self.actor.as_ref().map(std::string::ToString::to_string)
     }
     fn now(&self) -> jiff::Timestamp {
         self.now
@@ -1264,7 +1357,10 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
         let mut conn = conn;
         migrate(&mut conn, &upgraded_path, &migrations()).unwrap();
-        assert!(sql_rows(&conn, "PRAGMA foreign_key_check").is_empty());
+        assert_eq!(
+            sql_rows(&conn, "PRAGMA foreign_key_check"),
+            [] as [Vec<rusqlite::types::Value>; 0]
+        );
         assert!(conn.prepare("SELECT waiting_check FROM issue").is_err());
         assert!(conn.prepare("SELECT last_check_exit FROM issue").is_err());
         assert!(conn.prepare("SELECT * FROM legacy_wait_result").is_err());
@@ -1332,11 +1428,11 @@ mod tests {
                     .unwrap()["difficulty"],
                 "hard"
             );
-            assert!(
+            assert_eq!(
                 database
                     .read(None, |ctx| ctx.blocked_by("trk-old"))
-                    .unwrap()
-                    .is_empty()
+                    .unwrap(),
+                [] as [String; 0]
             );
             assert_eq!(
                 database.read(None, |ctx| ctx.claims("trk-old")).unwrap()[0].id,
@@ -1353,7 +1449,9 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
-            let queue = database.read(None, |ctx| ctx.queue_setting()).unwrap();
+            let queue = database
+                .read(None, |ctx: &crate::Ctx<'_>| ctx.queue_setting())
+                .unwrap();
             assert!(!queue.enabled);
             assert_eq!(queue.set_by.as_deref(), Some("human:alice@example.com"));
             let worker = database
@@ -1459,7 +1557,10 @@ mod tests {
             ] {
                 assert!(database.conn.execute(sql, []).is_err(), "{sql}");
             }
-            assert!(sql_rows(database.conn(), "PRAGMA foreign_key_check").is_empty());
+            assert_eq!(
+                sql_rows(database.conn(), "PRAGMA foreign_key_check"),
+                [] as [Vec<rusqlite::types::Value>; 0]
+            );
         }
         drop(fresh);
         let reopened = Store::open_read_only(&path, StoreOpts::default()).unwrap();
@@ -1742,9 +1843,9 @@ mod tests {
         let restored = store
             .write(owner, false, |ctx| ctx.resume_chat(&issue, "Continue"))
             .unwrap();
-        let owned = store.read(None, |ctx| ctx.worker_attempts("bugs")).unwrap();
-        assert_eq!(owned[0].id, attempt.id);
-        assert_eq!(owned[0].claim, restored.id);
+        let attempts = store.read(None, |ctx| ctx.worker_attempts("bugs")).unwrap();
+        assert_eq!(attempts[0].id, attempt.id);
+        assert_eq!(attempts[0].claim, restored.id);
         store
             .write(owner, false, |ctx| ctx.release_claim(&issue, false, None))
             .unwrap();
@@ -1769,7 +1870,9 @@ mod tests {
             },
         };
         assert_eq!(
-            store.read(None, |c| c.queue_setting()).unwrap(),
+            store
+                .read(None, |c: &crate::Ctx<'_>| c.queue_setting())
+                .unwrap(),
             crate::queue::QueueSetting {
                 enabled: false,
                 set_by: None,
@@ -1778,11 +1881,16 @@ mod tests {
         );
         assert!(
             store
-                .read(None, |c| c.queue_supervisor())
+                .read(None, |c: &crate::Ctx<'_>| c.queue_supervisor())
                 .unwrap()
                 .is_none()
         );
-        assert!(store.read(None, |c| c.queue_failure()).unwrap().is_none());
+        assert!(
+            store
+                .read(None, |c: &crate::Ctx<'_>| c.queue_failure())
+                .unwrap()
+                .is_none()
+        );
         let enabled = store
             .write("human:alice@example.com", false, |c| {
                 c.set_queue_enabled(true)
@@ -1791,7 +1899,9 @@ mod tests {
         assert!(enabled.enabled);
         assert_eq!(enabled.set_by.as_deref(), Some("human:alice@example.com"));
         assert_eq!(enabled.set_at.as_deref(), Some("2026-11-20T10:00:00Z"));
-        let events = store.read(None, |c| c.all_events()).unwrap();
+        let events = store
+            .read(None, |c: &crate::Ctx<'_>| c.all_events())
+            .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(
             events[0].payload,
@@ -1808,11 +1918,11 @@ mod tests {
             conn,
             opts: StoreOpts::default(),
         };
-        assert!(
+        assert_eq!(
             store
-                .read(None, |ctx| ctx.worker_settings())
-                .unwrap()
-                .is_empty()
+                .read(None, |ctx: &crate::Ctx<'_>| ctx.worker_settings())
+                .unwrap(),
+            [] as [crate::worker::WorkerSetting; 0]
         );
         store
             .write("human:alice", false, |ctx| {
@@ -1827,7 +1937,9 @@ mod tests {
                 .enabled
         );
         assert_eq!(
-            store.read(None, |ctx| ctx.queue_watch_options()).unwrap(),
+            store
+                .read(None, |ctx: &crate::Ctx<'_>| ctx.queue_watch_options())
+                .unwrap(),
             ("5s".into(), true)
         );
     }

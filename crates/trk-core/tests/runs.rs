@@ -1,3 +1,8 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
 mod common;
 
 use trk_core::gate::GateOutcome;
@@ -5,7 +10,7 @@ use trk_core::model::{Claim, OnPass};
 use trk_core::ops::{CheckResult, ClaimOpts, NewIssue, WaitOpts};
 use trk_core::run::{RunAuthority, RunOpts, RunRecord};
 use trk_core::view::With;
-use trk_core::{State, Store, StoreOpts};
+use trk_core::{Ctx, State, Store, StoreOpts};
 
 const HUMAN: &str = "human:runs@example.com";
 const OWNER: &str = "agent:omp:original-run";
@@ -116,7 +121,7 @@ fn restart_human_resume_keeps_run_and_worker_but_rotates_claim_authority() {
     let owned = store.read(None, |c| c.worker_attempts("backend")).unwrap();
     assert_eq!(owned.len(), 1);
     assert_eq!(owned[0].claim, resumed.id);
-    assert_eq!(owned[0].run_id, run.id);
+    assert_eq!(owned[0].run_id, run.id.as_str());
     assert_eq!(
         store.read(None, |c| c.run_history(&issue)).unwrap().len(),
         1
@@ -229,7 +234,7 @@ fn condition_wake_after_restart_keeps_original_run_and_fresh_lease() {
     assert!(current.authority_generation > original.authority_generation);
     assert_eq!(
         store.read(None, |c| c.worker_attempts("backend")).unwrap()[0].run_id,
-        run.id
+        run.id.as_str()
     );
 }
 
@@ -252,7 +257,7 @@ fn manual_claims_have_no_runs_and_manual_launches_have_no_worker_slot() {
     let shown = store
         .read(None, |c| c.show(&issue, With::parse("claims")))
         .unwrap();
-    let sessions = store.read(None, |c| c.runs()).unwrap();
+    let sessions = store.read(None, |c: &Ctx<'_>| c.runs()).unwrap();
     let session = serde_json::to_value(&sessions[0]).unwrap();
     assert_eq!(session["meta"], meta);
     for value in [&shown["claim"], &shown["claims"][0], &session] {
@@ -268,11 +273,9 @@ fn manual_claims_have_no_runs_and_manual_launches_have_no_worker_slot() {
             assert!(value.get(key).is_none(), "{key}: {value}");
         }
     }
-    assert!(
-        store
-            .read(None, |c| c.run_history(&issue))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.read(None, |c| c.run_history(&issue)).unwrap(),
+        [] as [trk_core::run::RunRecord; 0]
     );
     store
         .write(OWNER, false, |c| c.release_claim(&issue, false, None))
@@ -342,13 +345,13 @@ fn offline_history_retains_routing_and_run_outcome_after_terminal_loss() {
     let shown = store
         .read(None, |c| c.show(&issue, With::parse("runs")))
         .unwrap();
-    assert_eq!(shown["runs"][0]["id"], run.id);
+    assert_eq!(shown["runs"][0]["id"], run.id.as_str());
     assert_eq!(shown["runs"][0]["launcher"], "original-launcher");
     assert_eq!(shown["runs"][0]["terminal"], "original-terminal");
     assert!(shown["runs"][0]["ended_at"].is_string());
     assert!(shown["runs"][0]["outcome"].is_string());
     assert!(shown["runs"][0].get("rex").is_none());
-    assert_eq!(shown["claims"][0]["run_id"], run.id);
+    assert_eq!(shown["claims"][0]["run_id"], run.id.as_str());
     assert_eq!(shown["claims"][0]["authority_generation"], 1);
     assert_eq!(shown["runs"][0]["authority_generation"], 1);
     assert_eq!(shown["state"], "waiting");
@@ -496,11 +499,9 @@ fn managed_actor_can_hold_manual_collateral_claim_without_inventing_a_run() {
     store
         .write(OWNER, false, |c| c.release_claim(&collateral, false, None))
         .unwrap();
-    assert!(
-        store
-            .read(None, |c| c.run_history(&collateral))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.read(None, |c| c.run_history(&collateral)).unwrap(),
+        [] as [trk_core::run::RunRecord; 0]
     );
     assert_eq!(
         store

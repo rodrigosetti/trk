@@ -26,7 +26,7 @@ fn cold_and_running_clients_preserve_identity_input_history_and_exclusive_claims
         .unwrap()
         .write_all(text.as_bytes())
         .unwrap();
-    let receipt = data(note.wait_with_output().unwrap());
+    let receipt = data(&note.wait_with_output().unwrap());
     let output = e
         .command(env!("CARGO_BIN_EXE_trk"), &e.root)
         .args(["log", "00001", "--format", "jsonl"])
@@ -55,10 +55,10 @@ fn cold_and_running_clients_preserve_identity_input_history_and_exclusive_claims
     });
     let mut results = [first, second].map(|child| child.wait_with_output().unwrap());
     results.sort_by_key(|o| o.status.code());
-    let [won, lost] = results;
-    assert_eq!(lost.status.code(), Some(5), "{lost:?}");
-    assert_eq!(envelope(&lost)["error"]["code"], "claimed_by_other");
-    let winner = data(won);
+    let [won, rejected] = results;
+    assert_eq!(rejected.status.code(), Some(5), "{rejected:?}");
+    assert_eq!(envelope(&rejected)["error"]["code"], "claimed_by_other");
+    let winner = data(&won);
     assert_eq!(
         winner["claim"]["actor"],
         e.trk(&e.root, &["show", "00002"])["claim"]["actor"]
@@ -77,7 +77,7 @@ fn managed_cli_follows_a_wake_but_rejects_stale_and_reused_grants() {
         cmd
     };
     let renewal = ["renew", "00001", "--lease", "45m"];
-    let first = data(agent().args(renewal).output().unwrap());
+    let first = data(&agent().args(renewal).output().unwrap());
     assert_eq!(first["authority_generation"], 1);
     let instance = format!("If-Match: {}", local(&e, "server")["instance"]);
     let body = json!({"actor": actor, "authority": {"run_id":run}}).to_string();
@@ -89,14 +89,14 @@ fn managed_cli_follows_a_wake_but_rejects_stale_and_reused_grants() {
     let grant = response(session().args(["-H", &instance, "--json", &body]), 200);
     assert_eq!(grant["generation"], 1);
     let wait = data(
-        agent()
+        &agent()
             .args(["wait", "00001", "--reason", "Which option?"])
             .output()
             .unwrap(),
     );
     assert_eq!(wait["state"], "waiting");
     let resumed = data(
-        agent()
+        &agent()
             .args(["resume", "00001", "--chat-reply", "--message", "Option A"])
             .output()
             .unwrap(),
@@ -122,12 +122,12 @@ fn managed_cli_follows_a_wake_but_rejects_stale_and_reused_grants() {
         .unwrap();
     assert_eq!(denied.status.code(), Some(5));
     assert_eq!(envelope(&denied)["error"]["code"], "not_permitted");
-    let second = data(agent().args(renewal).output().unwrap());
+    let second = data(&agent().args(renewal).output().unwrap());
     assert_eq!(second["authority_generation"], 2);
     assert_eq!(second["id"], resumed["claim"]);
     assert_eq!(
         data(
-            agent()
+            &agent()
                 .args(["release", "00001", "-m", "Finished trial"])
                 .output()
                 .unwrap()
@@ -200,7 +200,7 @@ fn lose_first_reply(e: &Fixture, command: &mut Command) -> Value {
         }
         reader.get_mut().write_all(&response).unwrap();
     }
-    let receipt = data(child.wait_with_output().unwrap());
+    let receipt = data(&child.wait_with_output().unwrap());
     assert_eq!(keys.len(), 2);
     assert_eq!(keys[0], keys[1]);
     fs::rename(original, socket).unwrap();
@@ -273,7 +273,7 @@ fn runtime_uses_the_callers_checkout_and_protects_only_the_callers_terminal() {
     e.trk(&e.root, &["close", "00001", "--force"]);
     let plan = |cwd: &Path, terminal: &str| {
         data(
-            e.cli(cwd)
+            &e.cli(cwd)
                 .env("HC_TERMINAL_ID", terminal)
                 .args(["gc", "00001", "--dry-run"])
                 .output()

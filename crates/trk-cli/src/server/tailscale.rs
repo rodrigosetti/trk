@@ -1,5 +1,5 @@
 //! Tailscale owns TLS and the tailnet listener. Its foreground CLI owns a
-//! WatchIPNBus session: closing that process removes just its own config.
+//! `WatchIPNBus` session: closing that process removes just its own config.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -165,7 +165,7 @@ pub(super) struct Serve {
 }
 
 impl Serve {
-    pub async fn start(addr: SocketAddr) -> Result<Self> {
+    pub(super) async fn start(addr: SocketAddr) -> Result<Self> {
         let host = host().await?;
         config().await?.check(None)?;
         let target = format!("http://{addr}");
@@ -194,7 +194,7 @@ impl Serve {
         })
     }
 
-    pub async fn watch(&mut self) -> Error {
+    pub(super) async fn watch(&mut self) -> Error {
         let verify = async {
             loop {
                 sleep(Duration::from_secs(30)).await;
@@ -202,7 +202,7 @@ impl Serve {
                     .await
                     .and_then(|c| c.check(Some((&self.host, &self.target))))
                 {
-                    Ok(true) => continue,
+                    Ok(true) => (),
                     Ok(false) => return error(STOPPED),
                     Err(e) => return e,
                 }

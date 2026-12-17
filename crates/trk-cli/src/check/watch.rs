@@ -24,13 +24,15 @@ pub(super) struct Watch<'a> {
 }
 
 impl<'a> Watch<'a> {
-    pub(super) fn register(env: &'a Env, pause: Duration, scheduled: bool) -> Result<Self> {
+    pub(super) fn register(env: &'a Env, pause_seconds: i64, scheduled: bool) -> Result<Self> {
         let actor = env.actor()?.to_owned();
         let pid = i64::from(std::process::id());
         let host = hostname();
         let mut store = env.store()?;
         let managed = scheduled
-            || store.read(None, |c| c.queue_setting())?.enabled
+            || store
+                .read(None, |c: &trk_core::Ctx<'_>| c.queue_setting())?
+                .enabled
             || std::env::var(super::lifecycle::MANAGED_PID)
                 .ok()
                 .and_then(|pid| pid.parse::<u32>().ok())
@@ -45,7 +47,7 @@ impl<'a> Watch<'a> {
                 c.clear_queue_retry()?;
             }
             c.check_watch_register(pid, host)?;
-            c.check_watch_pause(pid, host, pause.as_secs() as i64)
+            c.check_watch_pause(pid, host, pause_seconds)
         })?;
         let mut watch = Self {
             env,
@@ -91,7 +93,9 @@ impl<'a> Watch<'a> {
 
     /// Disabled manual watches retain their old behavior until first enabled.
     pub(super) fn enabled(&self, store: &trk_core::Store) -> Result<bool> {
-        let enabled = store.read(None, |c| c.queue_setting())?.enabled;
+        let enabled = store
+            .read(None, |c: &trk_core::Ctx<'_>| c.queue_setting())?
+            .enabled;
         if enabled {
             self.managed.set(true);
         }
@@ -106,8 +110,10 @@ impl<'a> Watch<'a> {
 
     pub(super) fn next_pass(&self, deadline: Instant) -> Result<()> {
         let delay = deadline.saturating_duration_since(Instant::now());
-        let next =
-            jiff::Timestamp::now() + jiff::SignedDuration::from_millis(delay.as_millis() as i64);
+        let millis = i64::try_from(delay.as_millis()).map_err(std::io::Error::other)?;
+        let next = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_millis(millis))
+            .map_err(std::io::Error::other)?;
         self.env.store()?.write(&self.actor, false, |c| {
             c.check_watch_next_pass(i64::from(std::process::id()), hostname(), next)
         })

@@ -1,6 +1,7 @@
 use crate::issues::IssueChange;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use trk_core::identity::{AuthorityGeneration, RunId};
 use trk_core::operation::{Managed, Outcome};
 use trk_core::repository::Checkout;
 use trk_core::run::RunAuthority;
@@ -18,6 +19,7 @@ pub enum Principal {
 }
 
 impl Principal {
+    #[must_use]
     pub fn paired(email: Option<&str>) -> Self {
         match email.filter(|s| !s.trim().is_empty()) {
             Some(email) => Self::Human {
@@ -27,6 +29,9 @@ impl Principal {
         }
     }
 
+    /// # Errors
+    /// Returns an error if the managed principal no longer matches the
+    /// active run and claim, or if their state cannot be read.
     pub fn validate(&self, c: &Ctx) -> Result<()> {
         if let Self::Managed(m) = self
             && c.managed(&m.run_id, m.generation)? != *m
@@ -67,8 +72,8 @@ pub enum Operation {
         revision: String,
     },
     Delegate {
-        run_id: String,
-        generation: i64,
+        run_id: RunId,
+        generation: AuthorityGeneration,
     },
     #[serde(untagged)]
     Issue(Box<IssueChange>),
@@ -77,6 +82,10 @@ pub enum Operation {
 impl Operation {
     /// The store is dedicated to API writes. Set authority for *every* call;
     /// neither the host environment nor a previous request supplies defaults.
+    ///
+    /// # Errors
+    /// Rejects unauthorized or expired sessions and conflicting uses of a
+    /// request ID. Propagates catalog, operation and transaction errors.
     pub fn execute(
         self,
         store: &mut Store,
@@ -92,7 +101,7 @@ impl Operation {
                 // control is narrower: never infer scope from a shared actor.
                 match &self {
                     Self::Note { .. } => (),
-                    Self::Renew { issue } if issue == &m.issue => (),
+                    Self::Renew { issue } if issue == m.issue.as_str() => (),
                     _ => return Err(denied()),
                 }
                 (

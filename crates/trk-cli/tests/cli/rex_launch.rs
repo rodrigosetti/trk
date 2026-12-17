@@ -132,7 +132,7 @@ start = ["sh", "-c", "touch \"$TRK_TEST_REX/fallback\"; exit 99"]
         let script = rex.bin.join(binary);
         std::fs::write(
             &script,
-            r#"#!/usr/bin/env python3
+            r"#!/usr/bin/env python3
 import json
 import os
 from pathlib import Path
@@ -159,7 +159,7 @@ temporary.write_text(json.dumps(capture))
 temporary.replace(root / 'native.json')
 while True:
     signal.pause()
-"#,
+",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -197,7 +197,7 @@ while True:
             .as_table_mut()
             .unwrap()
             .entry("files")
-            .or_insert_with(|| toml::Value::Table(Default::default()))
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
             .as_table_mut()
             .unwrap()
             .insert(
@@ -294,9 +294,7 @@ while True:
 
     pub(super) fn state(&self) -> Value {
         std::fs::read(self.e.dir.path().join("state"))
-            .ok()
-            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
-            .unwrap_or_else(|| json!({"calls": [], "sessions": [], "windows": [], "blocks": [], "requests": [], "closed_blocks": []}))
+            .ok().map_or_else(|| json!({"calls": [], "sessions": [], "windows": [], "blocks": [], "requests": [], "closed_blocks": []}), |bytes| serde_json::from_slice(&bytes).unwrap())
     }
 
     fn executions(&self) -> Vec<String> {
@@ -368,7 +366,11 @@ while True:
     }
 
     pub(super) fn store(&self) -> trk_core::Store {
-        trk_core::Store::open(&self.project.join(".trk/trk.db"), Default::default()).unwrap()
+        trk_core::Store::open(
+            &self.project.join(".trk/trk.db"),
+            trk_core::StoreOpts::default(),
+        )
+        .unwrap()
     }
 
     pub(super) fn launch_claim(&self, worker: bool, phase: &str) -> String {
@@ -399,7 +401,7 @@ while True:
                 } else {
                     c.claim(&id, opts)?
                 };
-                let run = c.prepare_run(claim.id, Default::default())?;
+                let run = c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
                 c.run_phase(&run.id, "launching")?;
                 if worker {
                     let attempt = c.worker_attempts("research")?.remove(0);
@@ -478,7 +480,7 @@ while True:
             .as_table_mut()
             .unwrap()
             .entry("queue")
-            .or_insert_with(|| toml::Value::Table(Default::default()))
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
             .as_table_mut()
             .unwrap()
             .insert("gc_grace".into(), "0".into());
@@ -599,7 +601,7 @@ fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
             .any(|args| args[0] == "focus" && args[1] == block)
     }));
     assert_eq!(rex.history(&id), before);
-    assert!(rex.requests("block.close").is_empty());
+    assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
 }
 
 #[test]
@@ -642,7 +644,7 @@ fn rex_attach_selects_claimed_and_waiting_sessions_and_preserves_errors() {
             );
         }
         assert_eq!(rex.history(&id), before);
-        assert!(rex.requests("block.close").is_empty());
+        assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -721,10 +723,10 @@ fn rex_attach_targets_only_the_identifiable_invoking_app() {
         rex.save_state(&state);
         rex.mode("multiple-clients");
         let mut command = rex.cmd();
-        if scenario != "no-context" {
-            command.env("REX_BLOCK", caller);
-        } else {
+        if scenario == "no-context" {
             command.env_remove("REX_BLOCK");
+        } else {
+            command.env("REX_BLOCK", caller);
         }
         if scenario == "explicit" {
             command.env("REX_CLIENT", "phone");
@@ -771,7 +773,7 @@ fn rex_attach_targets_only_the_identifiable_invoking_app() {
             }
         }
         assert_eq!(rex.history(&id), before, "{scenario}");
-        assert!(rex.requests("block.close").is_empty());
+        assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -821,8 +823,11 @@ fn rex_program_status_never_confers_harness_readiness_or_mutates_tracker_state()
             "{status}"
         );
     }
-    assert!(rex.requests("session.new_window").is_empty());
-    assert!(rex.requests("block.close").is_empty());
+    assert_eq!(
+        rex.requests("session.new_window"),
+        [] as [serde_json::Value; 0]
+    );
+    assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
 }
 
 #[test]
@@ -954,7 +959,7 @@ fn rex_unreachable_endpoint_and_missing_resolve_rpc_report_unknown_without_losin
         assert_eq!(rex.ok(&["reap"]), json!([]));
         assert_eq!(rex.history(&id), before, "{mode}");
         assert!(rex.state().get("focused_block").is_none());
-        assert!(rex.requests("block.close").is_empty());
+        assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
 
         rex.mode("");
         assert_eq!(rex.ok(&["runs", &id])[0]["terminal_presence"], true);
@@ -1018,7 +1023,8 @@ fn rex_core_concurrent_admissions_pin_each_run_without_using_titles() {
             let barrier = barrier.clone();
             std::thread::spawn(move || {
                 let actor = format!("agent:omp:{}", uuid::Uuid::new_v4());
-                let mut store = trk_core::Store::open(&database, Default::default()).unwrap();
+                let mut store =
+                    trk_core::Store::open(&database, trk_core::StoreOpts::default()).unwrap();
                 barrier.wait();
                 store
                     .write(&actor, false, |c| {
@@ -1030,7 +1036,7 @@ fn rex_core_concurrent_admissions_pin_each_run_without_using_titles() {
                                 ..Default::default()
                             },
                         )?;
-                        let run = c.prepare_run(claim.id, Default::default())?;
+                        let run = c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
                         c.run_phase(&run.id, "launching")?;
                         let target = trk_core::rex::RexTarget {
                             endpoint: "unix:///fixture/rex.sock".into(),
@@ -1122,7 +1128,10 @@ fn rex_removed_host_cannot_create_nested_worktrees_or_session_artifacts() {
             assert_eq!(response["error"]["code"], "not_permitted", "{response:#}");
             assert_eq!(rex.history(&id), before);
             assert!(!rex.project.join(".trk/worktrees").join(&id).exists());
-            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+            assert_eq!(
+                rex.state()["windows"].as_array().unwrap().as_slice(),
+                [] as [serde_json::Value; 0]
+            );
         }
     }
 }
@@ -1166,9 +1175,15 @@ fn rex_unsupported_harnesses_are_refused_before_launch_or_lease_handoff() {
             let (success, response) = rex.response(&args);
             assert!(!success, "{harness}: {response}");
             assert_eq!(response["error"]["code"], "not_permitted");
-            assert!(rex.executions().is_empty());
-            assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
-            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+            assert_eq!(rex.executions(), [] as [String; 0]);
+            assert_eq!(
+                rex.state()["sessions"].as_array().unwrap().as_slice(),
+                [] as [serde_json::Value; 0]
+            );
+            assert_eq!(
+                rex.state()["windows"].as_array().unwrap().as_slice(),
+                [] as [serde_json::Value; 0]
+            );
             assert!(!rex.project.join(".trk/sessions").exists());
             let view = rex.history(&issue);
             assert_eq!(view["state"], "open");
@@ -1254,9 +1269,12 @@ fn rex_historical_pi_host_remains_readable_but_never_receives_terminal_delivery(
                 rex.store().read(None, |c| c.inbox_messages(run)).unwrap(),
                 inbox
             );
-            assert!(rex.terminal_inputs().is_empty());
-            assert!(rex.executions().is_empty());
-            assert!(rex.requests("session.new_window").is_empty());
+            assert_eq!(rex.terminal_inputs(), [] as [serde_json::Value; 0]);
+            assert_eq!(rex.executions(), [] as [String; 0]);
+            assert_eq!(
+                rex.requests("session.new_window"),
+                [] as [serde_json::Value; 0]
+            );
             assert_eq!(rex.ok(&["runs", &id])[0]["id"], run);
             assert_eq!(rex.history(&id)["runs"][0]["id"], run);
         }
@@ -1366,7 +1384,7 @@ fn rex_manual_and_queued_gc_dry_runs_preserve_database_history_and_every_block()
         assert_eq!(std::fs::read(database).unwrap(), bytes);
         assert_eq!(rex.history(&id), shown);
         assert_eq!(rex.state()["blocks"], blocks);
-        assert!(rex.requests("block.close").is_empty());
+        assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -1404,7 +1422,7 @@ fn rex_manual_and_queued_gc_exclude_active_waiting_and_reopened_issues() {
             assert_eq!(rex.history(id), shown);
         }
         assert_eq!(rex.state()["blocks"], blocks);
-        assert!(rex.requests("block.close").is_empty());
+        assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -1455,7 +1473,7 @@ fn rex_gc_protects_the_caller_and_other_active_or_waiting_claims() {
             "skipped"
         );
         assert_eq!(rex.state()["blocks"], blocks);
-        assert!(rex.requests("block.close").is_empty());
+        assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -1544,7 +1562,10 @@ fn rex_gc_uses_recorded_identity_after_launcher_profile_removal_or_change() {
 
         let data = rex.collect(&id, false, false);
         assert_eq!(rex_gc_issue(&data, &id)["session"]["status"], "removed");
-        assert!(rex.state()["blocks"].as_array().unwrap().is_empty());
+        assert_eq!(
+            rex.state()["blocks"].as_array().unwrap().as_slice(),
+            [] as [serde_json::Value; 0]
+        );
         assert_eq!(rex.requests("block.close")[0]["block_id"], block);
     }
 }
@@ -1609,8 +1630,8 @@ fn rex_reap_releases_known_missing_started_workers_but_retains_pending_reservati
             assert_eq!(tick["occupied"], 1);
             assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
         }
-        assert!(rex.requests("block.close").is_empty());
-        assert!(rex.executions().is_empty());
+        assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
+        assert_eq!(rex.executions(), [] as [String; 0]);
     }
 }
 
@@ -1643,13 +1664,16 @@ fn rex_queued_gc_waits_for_closure_grace_before_closing_the_owned_block() {
                 rex_gc_issue(&value["data"]["gc"], &id)["session"]["status"],
                 "removed"
             );
-            assert!(rex.state()["blocks"].as_array().unwrap().is_empty());
+            assert_eq!(
+                rex.state()["blocks"].as_array().unwrap().as_slice(),
+                [] as [serde_json::Value; 0]
+            );
             assert_eq!(rex.requests("block.close").len(), 1);
         } else {
             assert!(value["data"].get("gc").is_none(), "{value:#}");
             assert_eq!(rex.history(&id), before);
             assert_eq!(rex.state()["blocks"], blocks);
-            assert!(rex.requests("block.close").is_empty());
+            assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
         }
     }
 }
@@ -1669,7 +1693,7 @@ fn rex_gc_retains_an_unidentified_launch_without_terminal_registration() {
         assert_eq!(rex.history(&id), before);
         assert_eq!(rex.state()["blocks"], blocks);
     }
-    assert!(rex.requests("block.close").is_empty());
+    assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
 }
 
 impl Drop for Rex {
@@ -1789,7 +1813,7 @@ fn native_launch_contract(harness: &str) {
             harness
         };
         assert_eq!(rex.executions(), [binary]);
-        assert!(rex.terminal_inputs().is_empty());
+        assert_eq!(rex.terminal_inputs(), [] as [serde_json::Value; 0]);
         assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
         assert_eq!(
             rex.state()["windows"][0]["label"],
@@ -1800,7 +1824,7 @@ fn native_launch_contract(harness: &str) {
             rex.requests("session.new_window")[0]["session_id"],
             CALLER_SESSION
         );
-        assert!(rex.requests("session.create").is_empty());
+        assert_eq!(rex.requests("session.create"), [] as [serde_json::Value; 0]);
         rex.assert_native_unfenced(run["id"].as_str().unwrap());
     }
 }
@@ -2022,7 +2046,7 @@ fn rex_native_omp_follows_the_callers_current_session_on_every_launch() {
         3
     );
     assert_eq!(rex.worker_destination()["session_id"], CALLER_SESSION);
-    assert!(rex.requests("session.create").is_empty());
+    assert_eq!(rex.requests("session.create"), [] as [serde_json::Value; 0]);
 }
 
 #[test]
@@ -2068,7 +2092,7 @@ fn rex_native_omp_ignores_a_retained_stale_project_binding() {
         "session:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
     );
     assert_eq!(rex.history(&old), old_history);
-    assert!(rex.requests("session.create").is_empty());
+    assert_eq!(rex.requests("session.create"), [] as [serde_json::Value; 0]);
 }
 
 #[test]
@@ -2120,12 +2144,18 @@ fn rex_native_omp_missing_invalid_or_unresolved_caller_refuses_without_side_effe
         let history = rex.history(&id);
         assert_eq!(history["state"], "open", "{scenario}: {history:#}");
         assert!(history["claim"].is_null(), "{scenario}: {history:#}");
-        assert!(rex.state()["windows"].as_array().unwrap().is_empty());
-        assert!(rex.requests("session.new_window").is_empty());
-        assert!(rex.requests("session.create").is_empty());
+        assert_eq!(
+            rex.state()["windows"].as_array().unwrap().as_slice(),
+            [] as [serde_json::Value; 0]
+        );
+        assert_eq!(
+            rex.requests("session.new_window"),
+            [] as [serde_json::Value; 0]
+        );
+        assert_eq!(rex.requests("session.create"), [] as [serde_json::Value; 0]);
         assert!(!rex.e.dir.path().join("fallback").exists(), "{scenario}");
-        assert!(rex.executions().is_empty());
-        assert!(rex.terminal_inputs().is_empty());
+        assert_eq!(rex.executions(), [] as [String; 0]);
+        assert_eq!(rex.terminal_inputs(), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -2140,9 +2170,15 @@ fn rex_native_omp_unavailable_endpoint_refuses_without_claim_or_fallback() {
     assert_eq!(history["state"], "open");
     assert!(history["claim"].is_null());
     assert!(!rex.e.dir.path().join("fallback").exists());
-    assert!(rex.executions().is_empty());
-    assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
-    assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+    assert_eq!(rex.executions(), [] as [String; 0]);
+    assert_eq!(
+        rex.state()["sessions"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
+    assert_eq!(
+        rex.state()["windows"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]
@@ -2171,7 +2207,7 @@ fn rex_native_omp_uncertain_creation_retains_ownership_and_never_retries_creatio
                 !rex.response(&["send", &id, "Do not send to an unregistered consumer"])
                     .0
             );
-            assert!(rex.terminal_inputs().is_empty());
+            assert_eq!(rex.terminal_inputs(), [] as [serde_json::Value; 0]);
             let mut command = rex.cmd();
             command.env("TRK_NOW", "2099-01-01T00:00:00Z");
             resume::success(
@@ -2182,13 +2218,13 @@ fn rex_native_omp_uncertain_creation_retains_ownership_and_never_retries_creatio
             if worker {
                 assert_eq!(rex.ok(&["worker", "tick", "research"])["occupied"], 1);
             }
-            assert!(rex.requests("session.create").is_empty());
+            assert_eq!(rex.requests("session.create"), [] as [serde_json::Value; 0]);
             assert_eq!(rex.requests("session.new_window").len(), 1);
             assert_eq!(
                 rex.state()["windows"].as_array().unwrap().len(),
                 usize::from(mode == "lost-before-registration")
             );
-            assert!(rex.executions().is_empty());
+            assert_eq!(rex.executions(), [] as [String; 0]);
         }
     }
 }
@@ -2241,7 +2277,7 @@ fn rex_native_omp_gc_removes_only_its_owned_moved_pane() {
             "skipped",
             "{live}"
         );
-        assert!(rex.requests("block.close").is_empty());
+        assert_eq!(rex.requests("block.close"), [] as [serde_json::Value; 0]);
         let group = rex.state()["pids"][0].as_i64().unwrap();
         assert!(check_signal(-group, "-TERM"));
         check_wait_until("fixture supervisor exit", || !check_group_alive(group));
@@ -2281,7 +2317,10 @@ fn rex_worker_binding_cannot_follow_another_profile_at_the_same_endpoint() {
     assert!(result.to_string().contains("launcher profile identity"));
     assert_eq!(rex.worker_destination(), old);
     assert_eq!(rex.ok(&["show", &issue])["state"], "open");
-    assert!(rex.requests("session.new_window").is_empty());
+    assert_eq!(
+        rex.requests("session.new_window"),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]
@@ -2427,7 +2466,7 @@ fn rex_native_worker_destination_survives_closed_origin_pane() {
             .any(|request| request["kinds"] == json!(["session"])
                 && request["queries"] == json!([CALLER_SESSION]))
     );
-    assert!(rex.requests("session.create").is_empty());
+    assert_eq!(rex.requests("session.create"), [] as [serde_json::Value; 0]);
 }
 
 #[test]
@@ -2551,8 +2590,11 @@ fn rex_native_worker_destination_rebind_requires_explicit_human_authority() {
     let rebound = rex.worker_destination();
     assert_eq!(rebound["session_id"], replacement);
     assert_eq!(rebound["endpoint"], "unix:///fixture/rex.sock");
-    assert!(rex.requests("session.new_window").is_empty());
-    assert!(rex.executions().is_empty());
+    assert_eq!(
+        rex.requests("session.new_window"),
+        [] as [serde_json::Value; 0]
+    );
+    assert_eq!(rex.executions(), [] as [String; 0]);
     let id = rex.issue();
     rex.ok(&["worker", "tick", "research"]);
     assert_eq!(
@@ -2584,14 +2626,20 @@ fn rex_native_worker_destination_obeys_selected_launcher_without_fallback() {
         assert_eq!(success, !available, "{response:#}");
         if available {
             assert!(rex.worker_destination().is_null());
-            assert!(rex.state()["calls"].as_array().unwrap().is_empty());
+            assert_eq!(
+                rex.state()["calls"].as_array().unwrap().as_slice(),
+                [] as [serde_json::Value; 0]
+            );
         } else {
             assert_eq!(rex.worker_destination()["session_id"], CALLER_SESSION);
         }
-        assert!(rex.requests("session.new_window").is_empty());
-        assert!(rex.requests("session.create").is_empty());
+        assert_eq!(
+            rex.requests("session.new_window"),
+            [] as [serde_json::Value; 0]
+        );
+        assert_eq!(rex.requests("session.create"), [] as [serde_json::Value; 0]);
         assert!(!rex.e.dir.path().join("fallback").exists());
-        assert!(rex.executions().is_empty());
+        assert_eq!(rex.executions(), [] as [String; 0]);
     }
 }
 
@@ -2738,7 +2786,7 @@ fn rex_native_omp_lost_window_reply_recovers_registered_launch_without_replaying
     state["windows"][0]["label"] = "Recovered work".into();
     rex.save_state(&state);
     assert!(!rex.response(&["run", &id]).0);
-    assert!(rex.requests("session.create").is_empty());
+    assert_eq!(rex.requests("session.create"), [] as [serde_json::Value; 0]);
     assert_eq!(rex.requests("session.new_window").len(), 1);
     assert_eq!(rex.executions(), ["omp"]);
     assert_eq!(rex.state()["windows"][0]["label"], "Recovered work");

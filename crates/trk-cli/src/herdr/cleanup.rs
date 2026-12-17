@@ -36,6 +36,7 @@ pub(crate) fn record_session(
         .map_err(|error| format!("cannot record Herdr session: {error}"))
 }
 
+#[derive(Clone, Copy)]
 enum SessionUse {
     Label,
     Cleanup,

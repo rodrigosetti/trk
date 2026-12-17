@@ -25,7 +25,7 @@ fn unchanged(e: &Env, projects: &[&Path], action: impl FnOnce()) {
     for (i, (old, new)) in before.iter().zip(capture()).enumerate() {
         assert!(old.keys().eq(new.keys()), "files changed in input {i}");
         for (path, value) in old {
-            assert!(new[path] == *value, "input {i} changed: {path:?}");
+            assert!(new[path] == *value, "input {i} changed: {}", path.display());
         }
     }
 }
@@ -403,44 +403,61 @@ fn batch_then_later_addition_keeps_local_history_and_source_scoped_navigation() 
         let lookup = e.ok(&["import", "lookup", "app-4kq", "--source", token]);
         assert!(candidates.contains(&lookup));
         assert_eq!(lookup["id"], k["issue"]["app-4kq"]);
-        let app = show(lookup["id"].as_str().unwrap());
+        let application = show(lookup["id"].as_str().unwrap());
         let web = show(k["issue"]["web-4kq"].as_str().unwrap());
-        assert_eq!(app["title"], path.file_name().unwrap().to_str().unwrap());
-        assert_eq!(app["epic"], k["epic"]["shared"]);
-        assert_ne!(app["epic"], "shared");
+        assert_eq!(
+            application["title"],
+            path.file_name().unwrap().to_str().unwrap()
+        );
+        assert_eq!(application["epic"], k["epic"]["shared"]);
+        assert_ne!(application["epic"], "shared");
         let epic = epics
             .as_array()
             .unwrap()
             .iter()
-            .find(|epic| epic["name"] == app["epic"])
+            .find(|epic| epic["name"] == application["epic"])
             .unwrap();
         assert_eq!(epic["issue_count"], 2);
         assert_eq!(epic["archived_at"].is_string(), path == &api);
-        assert_eq!(web["deps"]["blocked_by"][0]["id"], app["id"]);
-        assert_eq!(web["events"][0]["payload"]["followup_of"], app["id"]);
-        assert_eq!(app["links"][0]["url"], "https://example.test/app-4kq");
-        assert_eq!(app["notes"][0]["body"], "historical text");
-        assert_eq!(app["notes"][0]["seq"], number(&k["event"]["9"]));
-        assert_eq!(app["notes"][1]["amends"], app["notes"][0]["seq"]);
-        assert_eq!(app["notes"][1]["seq"], number(&k["event"]["11"]));
-        assert_eq!(app["claims"][0]["release_reason"], "closed");
-        assert_eq!(app["claims"][0]["on_behalf_of"], "human:test");
-        assert_eq!(app["claims"][0]["run_id"], k["run"]["run-1"]);
-        assert_eq!(app["runs"][0]["id"], k["run"]["run-1"]);
-        assert_eq!(app["runs"][0]["branch"], "app-4kq");
-        assert_eq!(app["runs"][0]["phase"], "ended");
-        assert_eq!(app["events"][1]["actor"], "agent:omp:session");
+        assert_eq!(web["deps"]["blocked_by"][0]["id"], application["id"]);
         assert_eq!(
-            app["events"][1]["payload"]["claim"],
+            web["events"][0]["payload"]["followup_of"],
+            application["id"]
+        );
+        assert_eq!(
+            application["links"][0]["url"],
+            "https://example.test/app-4kq"
+        );
+        assert_eq!(application["notes"][0]["body"], "historical text");
+        assert_eq!(application["notes"][0]["seq"], number(&k["event"]["9"]));
+        assert_eq!(
+            application["notes"][1]["amends"],
+            application["notes"][0]["seq"]
+        );
+        assert_eq!(application["notes"][1]["seq"], number(&k["event"]["11"]));
+        assert_eq!(application["claims"][0]["release_reason"], "closed");
+        assert_eq!(application["claims"][0]["on_behalf_of"], "human:test");
+        assert_eq!(application["claims"][0]["run_id"], k["run"]["run-1"]);
+        assert_eq!(application["runs"][0]["id"], k["run"]["run-1"]);
+        assert_eq!(application["runs"][0]["branch"], "app-4kq");
+        assert_eq!(application["runs"][0]["phase"], "ended");
+        assert_eq!(application["events"][1]["actor"], "agent:omp:session");
+        assert_eq!(
+            application["events"][1]["payload"]["claim"],
             number(&k["claim"]["7"])
         );
-        assert_eq!(app["events"][1]["payload"]["run_id"], app["runs"][0]["id"]);
+        assert_eq!(
+            application["events"][1]["payload"]["run_id"],
+            application["runs"][0]["id"]
+        );
         let evidence: Value = serde_json::from_str(&result).unwrap();
         assert_eq!(web["gate_result"]["evidence"], evidence["evidence"]);
         assert_eq!(web["gate_result"]["attestations"], evidence["attestations"]);
-        let store =
-            trk_core::Store::open_read_only(&e.trk_dir().join("trk.db"), Default::default())
-                .unwrap();
+        let store = trk_core::Store::open_read_only(
+            &e.trk_dir().join("trk.db"),
+            trk_core::StoreOpts::default(),
+        )
+        .unwrap();
         for (kind, key, bytes) in [
             ("event", "11", r#"{"body":"correction","amends":9}"#),
             ("accepted_wait", "wait-1", wait.as_str()),
@@ -454,13 +471,13 @@ fn batch_then_later_addition_keeps_local_history_and_source_scoped_navigation() 
         }
     }
     let api_id = ka["issue"]["app-4kq"].as_str().unwrap();
-    let app = show(api_id);
-    assert_eq!(app["repository"]["primary_root"], json!(api));
+    let application = show(api_id);
+    assert_eq!(application["repository"]["primary_root"], json!(api));
     assert!(show(kb["issue"]["app-4kq"].as_str().unwrap())["repository"].is_null());
-    assert_eq!(app["description"], "Legacy heliotrope app-4kq");
-    assert_eq!(app["notes"][2]["body"], prose);
-    let references = &app["mentions"]["notes"][0];
-    assert_eq!(references["seq"], app["notes"][2]["seq"]);
+    assert_eq!(application["description"], "Legacy heliotrope app-4kq");
+    assert_eq!(application["notes"][2]["body"], prose);
+    let references = &application["mentions"]["notes"][0];
+    assert_eq!(references["seq"], application["notes"][2]["seq"]);
     let spans = &references["mentions"];
     assert_eq!(spans[0]["id"], kb["issue"]["app-4kq"]);
     assert_eq!(spans[1]["id"], ka["issue"]["web-4kq"]);
@@ -486,7 +503,7 @@ fn batch_then_later_addition_keeps_local_history_and_source_scoped_navigation() 
     let follow = show(keys(&later, &extra)["issue"]["web-4kq"].as_str().unwrap());
     assert_eq!(follow["events"][0]["payload"]["followup_of"], api_id);
     assert_eq!(follow["mentions"]["notes"][0]["mentions"][0]["id"], api_id);
-    assert_eq!(show(api_id), app);
+    assert_eq!(show(api_id), application);
     assert!(!api.join("replayed").exists() && !notes.join("replayed").exists());
     assert_eq!(show(&local), original);
 }
@@ -567,9 +584,9 @@ fn changed_snapshot_or_rewritten_review_cannot_replace_reviewed_inputs() {
     // Tamper with both files consistently: equality of the two exports alone
     // must not authorize different mappings.
     let ids = &mut p["mappings"][&token]["issue"];
-    let app = ids["app-4kq"].take();
+    let original = ids["app-4kq"].take();
     ids["app-4kq"] = ids["web-4kq"].take();
-    ids["web-4kq"] = app;
+    ids["web-4kq"] = original;
     fs::write(&file, serde_json::to_vec_pretty(&p).unwrap()).unwrap();
     fs::write(
         e.dir.path().join("review/mappings.json"),

@@ -14,7 +14,7 @@ use trk_core::error::{Code, Error, Result};
 
 static PROVIDER: BuiltinResources = BuiltinResources;
 
-pub struct Schema2 {
+pub(crate) struct Schema2 {
     pub user: Option<ImportGraph<'static>>,
     pub project: ImportGraph<'static>,
     pub catalog: Catalog,
@@ -39,16 +39,15 @@ fn graph(path: &Path) -> Result<ImportGraph<'static>> {
     ImportGraph::load(&path, &PROVIDER).map_err(invalid)
 }
 
-fn effective<T: Clone>(value: &Option<T>) -> T {
+fn effective<T: Clone>(value: Option<&T>, name: &str) -> Result<T> {
     value
-        .as_ref()
-        .expect("resolved ordinary settings supply builtin defaults")
-        .clone()
+        .cloned()
+        .ok_or_else(|| invalid(format!("unresolved setting '{name}'")))
 }
 
 impl Schema2 {
     /// Validate the installation manifest before opening mutable storage.
-    pub fn load(config: &ConfigDir) -> Result<Self> {
+    pub(crate) fn load(config: &ConfigDir) -> Result<Self> {
         let path = config.path.join("config.toml");
         let text = read(&path)?.ok_or_else(|| {
             Error::new(
@@ -61,7 +60,7 @@ impl Schema2 {
 
     /// The installation is mandatory. Only the selected primary checkout can
     /// add another root; a broken link or unreadable file is not inheritance.
-    pub fn for_repository(config: &ConfigDir, primary: &Path) -> Result<Self> {
+    pub(crate) fn for_repository(config: &ConfigDir, primary: &Path) -> Result<Self> {
         let Some(project) = Self::overlay(config, primary)? else {
             return Self::load(config);
         };
@@ -76,7 +75,10 @@ impl Schema2 {
         })
     }
 
-    pub fn overlay(config: &ConfigDir, primary: &Path) -> Result<Option<ImportGraph<'static>>> {
+    pub(crate) fn overlay(
+        config: &ConfigDir,
+        primary: &Path,
+    ) -> Result<Option<ImportGraph<'static>>> {
         let path = primary.join(crate::env::DIR_NAME).join("config.toml");
         let home = config.path.join("config.toml");
         if path == home {
@@ -97,7 +99,7 @@ impl Schema2 {
         graph(&path).map(Some)
     }
 
-    pub fn from_text(config: &ConfigDir, text: &str) -> Result<Self> {
+    pub(crate) fn from_text(config: &ConfigDir, text: &str) -> Result<Self> {
         let path = config.path.join("config.toml");
         Self::validate_version(&path, text)?;
         let project = ImportGraph::from_text(&std::path::absolute(&path)?, text, &PROVIDER)
@@ -112,7 +114,7 @@ impl Schema2 {
     }
 
     /// A version boundary, not an implicit conversion or a defaults fallback.
-    pub fn validate_version(path: &Path, text: &str) -> Result<()> {
+    pub(crate) fn validate_version(path: &Path, text: &str) -> Result<()> {
         match detect_grammar(path, text).map_err(invalid)? {
             Grammar::V2 => Ok(()),
             Grammar::Legacy => Err(invalid(format!(
@@ -125,18 +127,18 @@ impl Schema2 {
 
     /// Refuse unsupported grammar before inspection opens storage, while leaving
     /// supported-but-invalid resource graphs available to upgrade diagnostics.
-    pub fn validate_versions(config: &ConfigDir) -> Result<()> {
+    pub(crate) fn validate_versions(config: &ConfigDir) -> Result<()> {
         let path = config.path.join("config.toml");
         Self::validate_version(&path, &std::fs::read_to_string(&path)?)
     }
 
-    pub fn compiler(&self) -> Compiler<'_, 'static> {
+    pub(crate) fn compiler(&self) -> Compiler<'_, 'static> {
         Compiler::new(&self.catalog, self.user.as_ref(), &self.project)
     }
 
     /// Project only the already-resolved ordinary settings. Resource privileges
     /// remain typed in the catalog.
-    pub fn user_config(&self, has_repository: bool) -> Result<UserConfig> {
+    pub(crate) fn user_config(&self, has_repository: bool) -> Result<UserConfig> {
         let settings = &self.catalog.settings;
         let mut user = UserConfig {
             user: config::UserSection {
@@ -152,34 +154,38 @@ impl Schema2 {
                     .unwrap_or_default(),
             },
             claims: config::ClaimsSection {
-                agent_lease: effective(&settings.claims.agent_lease),
+                agent_lease: effective(settings.claims.agent_lease.as_ref(), "claims.agent_lease")?,
             },
             wait: config::WaitSection {
-                chat_resume: effective(&settings.wait.chat_resume),
+                chat_resume: effective(settings.wait.chat_resume.as_ref(), "wait.chat_resume")?,
             },
             check: config::CheckSection {
-                concurrency: effective(&settings.queue.concurrency).get(),
+                concurrency: effective(settings.queue.concurrency.as_ref(), "queue.concurrency")?
+                    .get(),
                 pools: settings
                     .queue
                     .pools
                     .iter()
                     .map(|(name, limit)| (name.as_str().to_owned(), limit.get()))
                     .collect(),
-                interval: effective(&settings.queue.interval),
-                timeout: effective(&settings.queue.timeout),
-                max_wakes: effective(&settings.queue.max_wakes),
-                start_if_gone: effective(&settings.queue.start_if_gone),
-                gc: effective(&settings.queue.gc),
-                gc_grace: effective(&settings.queue.gc_grace),
+                interval: effective(settings.queue.interval.as_ref(), "queue.interval")?,
+                timeout: effective(settings.queue.timeout.as_ref(), "queue.timeout")?,
+                max_wakes: effective(settings.queue.max_wakes.as_ref(), "queue.max_wakes")?,
+                start_if_gone: effective(
+                    settings.queue.start_if_gone.as_ref(),
+                    "queue.start_if_gone",
+                )?,
+                gc: effective(settings.queue.gc.as_ref(), "queue.gc")?,
+                gc_grace: effective(settings.queue.gc_grace.as_ref(), "queue.gc_grace")?,
             },
             run: config::RunSection {
-                worktrees: effective(&settings.run.worktrees),
+                worktrees: effective(settings.run.worktrees.as_ref(), "run.worktrees")?,
                 base: settings.run.base.clone(),
-                verify: effective(&settings.run.verify),
+                verify: effective(settings.run.verify.as_ref(), "run.verify")?,
             },
             skill: config::SkillSection {
-                path: effective(&settings.skill.path),
-                links: effective(&settings.skill.links),
+                path: effective(settings.skill.path.as_ref(), "skill.path")?,
+                links: effective(settings.skill.links.as_ref(), "skill.links")?,
             },
             views: BTreeMap::new(),
             tags: settings.tags.clone(),
@@ -219,22 +225,31 @@ impl Schema2 {
 
     /// Filing-time snapshots use selectable catalog names, not definition names,
     /// exports, imports, or legacy resource filenames.
-    pub fn type_fields(&self) -> BTreeMap<String, FieldList> {
+    pub(crate) fn type_fields(&self) -> Result<BTreeMap<String, FieldList>> {
         self.catalog
             .types
             .keys()
-            .map(|name| (name.clone(), self.type_field(name).expect("active type")))
+            .map(|name| Ok((name.clone(), self.type_field(name)?)))
             .collect()
     }
 
-    pub fn type_field(&self, name: &str) -> Option<FieldList> {
-        let active = self.catalog.types.get(name)?;
-        let definition = &self.catalog.resources.types[&active.selection.value.identity];
+    pub(crate) fn type_field(&self, name: &str) -> Result<FieldList> {
+        let active = self
+            .catalog
+            .types
+            .get(name)
+            .ok_or_else(|| invalid(format!("unknown active type '{name}'")))?;
+        let definition = self
+            .catalog
+            .resources
+            .types
+            .get(&active.selection.value.identity)
+            .ok_or_else(|| invalid(format!("missing definition for type '{name}'")))?;
         let fields = definition
             .fields
             .as_ref()
-            .expect("resolved active types declare or inherit fields");
-        Some(FieldList {
+            .ok_or_else(|| invalid(format!("missing fields for type '{name}'")))?;
+        Ok(FieldList {
             repository: definition.repository_policy(),
             fields: fields
                 .value

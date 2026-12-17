@@ -1,4 +1,5 @@
 //! Upgrade inspection deliberately bypasses Env and Store's migrate-on-open path.
+use std::fmt::Write as _;
 use std::path::Path;
 
 use serde::Serialize;
@@ -43,7 +44,7 @@ fn compare(dir: &Path, source: &Source) -> Result<Resources> {
             ("local", Some(path.as_path()), false)
         }
         Source::Shared => ("local", None, true),
-        _ => {
+        Source::Manifest { .. } => {
             return Ok(Resources::empty(
                 "unavailable",
                 Some("unsupported recorded composition".into()),
@@ -127,12 +128,12 @@ pub(super) fn run(
             composition: name.into(),
         })
     } else {
-        match &provenance {
-            Status::Available { source } => Some(source.clone()),
+        match provenance {
+            Status::Available { source } => Some(source),
             _ => None,
         }
     };
-    inspect(&loc, selected, candidate)
+    inspect(&loc, selected.as_ref(), candidate)
 }
 
 // Ordinary reads may start automation. Inspect only the preview's private
@@ -155,7 +156,7 @@ fn activity(database: &Path) -> Result<serde_json::Value> {
     })
 }
 
-fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -> Result<Out> {
+fn inspect(loc: &Location, selected: Option<&Source>, candidate: Option<&Path>) -> Result<Out> {
     let provenance = install_source::status(&loc.home.dir);
     crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.home.dir))?;
 
@@ -187,7 +188,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
     } else {
         "current"
     };
-    let resources = match &selected {
+    let resources = match selected {
         Some(source) => compare(&loc.home.dir, source)
             .unwrap_or_else(|error| Resources::empty("unavailable", Some(error.to_string()))),
         None => match &provenance {
@@ -197,7 +198,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
             _ => Resources::empty("unknown", Some("no recorded install source".into())),
         },
     };
-    let semantic = semantic::preview(loc, &conn, selected.as_ref(), &provenance, candidate);
+    let semantic = semantic::preview(loc, &conn, selected, &provenance, candidate)?;
     let mut warnings = vec![
         "Before applying: finish sessions, stop queue writers and observers, back up the entire tracker directory and retain the old binary; restart processes with the new binary afterward.".to_owned(),
     ];
@@ -209,7 +210,6 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
     }
     warnings.push("Differing files may be local customizations or changed defaults; provenance does not record original file contents. Only schema-2 configuration is supported; no implicit configuration conversion is performed.".into());
     let command = selected
-        .as_ref()
         .filter(|_| resources.status == "available" && admission.is_ok())
         .map(|source| {
             let mut args = vec![
@@ -220,10 +220,10 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
             ];
             match source {
                 Source::Bundle { composition, .. } => {
-                    args.extend(["--bundle".into(), composition.clone()])
+                    args.extend(["--bundle".into(), composition.clone()]);
                 }
                 Source::Manifest { path, .. } => {
-                    args.extend(["--from".into(), path.to_string_lossy().into_owned()])
+                    args.extend(["--from".into(), path.to_string_lossy().into_owned()]);
                 }
                 Source::Shared => args.push("--minimal".into()),
             }
@@ -246,7 +246,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         "install_source": provenance, "selected_source": selected,
         "activity": activity,
         "database": {"current_version": current, "target_version": target, "minimum_supported_version": minimum, "pending_migrations": pending, "status": status,
-            "admission_error": admission.as_ref().err().map(|error| error.to_json()),
+            "admission_error": admission.as_ref().err().map(trk_core::Error::to_json),
             "backup_required": backup_required, "backup_directory": loc.home.dir.join("backups"),
             "backup_policy": "On successful migration keep five historical automatic snapshots; failed attempts replace the pending snapshot. Manual backups are preserved."},
         "resources": resources,
@@ -266,7 +266,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         resources.status
     );
     if let Some(reason) = &resources.reason {
-        text.push_str(&format!("\n          {reason}"));
+        let _ = write!(text, "\n          {reason}");
     }
     for (label, paths) in [
         ("Missing seed files", &resources.missing),
@@ -277,27 +277,28 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         ),
     ] {
         if !paths.is_empty() {
-            text.push_str(&format!("\n\n{label}:\n  {}", paths.join("\n  ")));
+            let _ = write!(text, "\n\n{label}:\n  {}", paths.join("\n  "));
         }
     }
     text.push_str("\n\nSchema-2 semantic migration (explicit hash approval required):\n");
     text.push_str(&serde_json::to_string_pretty(&semantic)?);
     text.push_str("\n\nApplying ordinary install preserves:");
     for line in preserves {
-        text.push_str(&format!("\n  {line}"));
+        let _ = write!(text, "\n  {line}");
     }
     text.push_str("\nRefreshes on apply:");
     for line in refreshes {
-        text.push_str(&format!("\n  {line}"));
+        let _ = write!(text, "\n  {line}");
     }
     if let Some(command) = command {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\nApply command (argv): {}",
             serde_json::to_string(&command)?
-        ));
+        );
     }
     for warning in warnings {
-        text.push_str(&format!("\nwarning: {warning}"));
+        let _ = write!(text, "\nwarning: {warning}");
     }
     Ok(Out::Text(text, data))
 }

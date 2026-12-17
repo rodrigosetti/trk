@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Code, Error, Result};
+use crate::identity::{AuthorityGeneration, IssueId, RunId};
 
 /// RFC 3339 UTC with second precision: `2026-11-18T18:02:11Z`.
+#[must_use]
 pub fn fmt_ts(ts: jiff::Timestamp) -> String {
     ts.round(jiff::Unit::Second)
         .unwrap_or(ts)
@@ -15,6 +17,7 @@ pub fn fmt_ts(ts: jiff::Timestamp) -> String {
         .to_string()
 }
 
+#[must_use]
 pub fn parse_ts(s: &str) -> Option<jiff::Timestamp> {
     s.parse().ok()
 }
@@ -29,6 +32,9 @@ impl ActorId {
     /// `human:<email>` or `agent:<harness>:<session-id>`. The kind ends at the
     /// first colon; for agents the harness ends at the second; the rest is the
     /// session id, kept verbatim.
+    ///
+    /// # Errors
+    /// Rejects unknown actor kinds, empty identity components and invalid harness names.
     pub fn parse(s: &str) -> Result<ActorId> {
         let bad = |why: &str| {
             Error::new(Code::BadArgs, format!("invalid actor '{s}': {why}"))
@@ -68,14 +74,16 @@ impl ActorId {
         }
     }
 
+    #[must_use]
     pub fn is_agent(&self) -> bool {
         matches!(self, ActorId::Agent { .. })
     }
 
+    #[must_use]
     pub fn harness(&self) -> Option<&str> {
         match self {
             ActorId::Agent { harness, .. } => Some(harness),
-            _ => None,
+            ActorId::Human { .. } => None,
         }
     }
 }
@@ -102,6 +110,7 @@ pub enum State {
 impl State {
     pub const ALL: [State; 4] = [State::Open, State::Claimed, State::Waiting, State::Closed];
 
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             State::Open => "open",
@@ -111,6 +120,7 @@ impl State {
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<State> {
         State::ALL.into_iter().find(|x| x.as_str() == s)
     }
@@ -132,6 +142,7 @@ pub enum BlockerMode {
 }
 
 impl BlockerMode {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::All => "all",
@@ -139,6 +150,7 @@ impl BlockerMode {
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "all" => Some(Self::All),
@@ -173,6 +185,7 @@ pub enum OnPass {
 }
 
 impl OnPass {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Close => "close",
@@ -217,6 +230,7 @@ pub struct Issue {
 }
 
 impl Issue {
+    #[must_use]
     pub fn is_closed(&self) -> bool {
         self.state == State::Closed
     }
@@ -236,7 +250,7 @@ pub struct Epic {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Claim {
     pub id: i64,
-    pub issue_id: String,
+    pub issue_id: IssueId,
     pub actor: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<String>,
@@ -249,9 +263,9 @@ pub struct Claim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
+    pub run_id: Option<RunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority_generation: Option<i64>,
+    pub authority_generation: Option<AuthorityGeneration>,
     pub released_at: Option<String>,
     pub release_reason: Option<String>,
 }
@@ -259,6 +273,7 @@ pub struct Claim {
 impl Claim {
     /// The accepted claim predates release. Its route and authority must still
     /// match the durable claim that ended for this wait.
+    #[must_use]
     pub fn matches_waiting_session(&self, accepted: &Self) -> bool {
         self.released_at.is_some()
             && self.release_reason.as_deref() == Some("waiting")
@@ -299,6 +314,7 @@ pub struct Edge {
 }
 
 impl Edge {
+    #[must_use]
     pub fn is_done(&self) -> bool {
         self.state == State::Closed && self.close_reason.as_deref() == Some("done")
     }
@@ -316,6 +332,7 @@ pub struct Link {
 
 impl Link {
     /// What a row shows: the label, or the URL without its scheme.
+    #[must_use]
     pub fn text(&self) -> &str {
         self.label.as_deref().unwrap_or_else(|| {
             self.url

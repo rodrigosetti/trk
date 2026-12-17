@@ -14,7 +14,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             mentions,
         } => {
             show_ids(&ids)?;
-            let mut items: Vec<_> = crate::server::read(
+            let items: Vec<_> = crate::server::read(
                 env,
                 Read::Show {
                     ids,
@@ -23,10 +23,9 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     mentions,
                 },
             )?;
-            if items.len() == 1 {
-                Ok(Out::Issue(items.pop().unwrap()))
-            } else {
-                Ok(Out::IssueList(items))
+            match <[_; 1]>::try_from(items) {
+                Ok([issue]) => Ok(Out::Issue(issue)),
+                Err(items) => Ok(Out::IssueList(items)),
             }
         }
         _ => unreachable!(),

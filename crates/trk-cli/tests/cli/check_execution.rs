@@ -41,11 +41,12 @@ fn waiting_on_a_human_has_no_check() {
     assert_eq!(v["waiting"]["kind"], "manual");
     assert!(v["waiting"].get("condition").is_none());
     assert_eq!(v["derived"]["due"], false);
-    assert!(
+    assert_eq!(
         e.ok(&["queue", "run", "--all"])["results"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .as_slice(),
+        [] as [serde_json::Value; 0]
     );
     e.err(&["queue", "run", &id], 4, "invalid_state");
     e.err(&["claim", &id], 4, "invalid_state");

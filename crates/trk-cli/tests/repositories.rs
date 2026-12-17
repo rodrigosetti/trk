@@ -1,3 +1,10 @@
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -27,8 +34,9 @@ impl Fixture {
     }
 
     fn command(&self, exe: &str, cwd: &Path) -> Command {
-        let mut cmd = Command::new(exe);
-        cmd.env_clear()
+        let mut command = Command::new(exe);
+        command
+            .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.root.join("home"))
             .env("TMPDIR", &self.root)
@@ -37,7 +45,7 @@ impl Fixture {
             .env("GIT_CEILING_DIRECTORIES", self.root.parent().unwrap())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(cwd);
-        cmd
+        command
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) {
@@ -68,13 +76,13 @@ impl Fixture {
     }
 
     fn cli(&self, cwd: &Path) -> Command {
-        let mut cmd = self.command(env!("CARGO_BIN_EXE_trk"), cwd);
-        cmd.arg("--json");
-        cmd
+        let mut command = self.command(env!("CARGO_BIN_EXE_trk"), cwd);
+        command.arg("--json");
+        command
     }
 
     fn trk(&self, cwd: &Path, args: &[&str]) -> Value {
-        data(self.cli(cwd).args(args).output().unwrap())
+        data(&self.cli(cwd).args(args).output().unwrap())
     }
 
     fn fail(&self, args: &[&str], code: &str) -> Value {
@@ -86,9 +94,9 @@ impl Fixture {
     }
 
     fn create(&self, cwd: &Path, selector: &str, title: &str, extra: &[&str]) -> Value {
-        let mut cmd = self.cli(cwd);
-        change(&mut cmd, selector, title);
-        data(cmd.args(extra).output().unwrap())
+        let mut command = self.cli(cwd);
+        change(&mut command, selector, title);
+        data(&command.args(extra).output().unwrap())
     }
 
     fn inventory(&self) -> Value {
@@ -100,8 +108,8 @@ fn envelope(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{e}: {output:?}"))
 }
 
-fn data(output: Output) -> Value {
-    let value = envelope(&output);
+fn data(output: &Output) -> Value {
+    let value = envelope(output);
     assert!(
         output.status.success() && value["ok"] == true,
         "{value}: {output:?}"
@@ -531,26 +539,29 @@ fn filing_in_an_agent_checkout_needs_an_independent_selector() {
     e.trk(&api, &["epic", "create", "delivery"]);
     let parent = e.create(&api, ".", "Parent", &["--epic", "delivery"]);
     let parent = parent["id"].as_str().unwrap();
-    let run = trk_core::Store::open(&e.root.join("tracker/trk.db"), Default::default())
-        .unwrap()
-        .write("agent:omp:fixture", false, |c| {
-            let claim = c.claim(
-                parent,
-                trk_core::ops::ClaimOpts {
-                    agent: Some("implementer".into()),
-                    ..Default::default()
-                },
-            )?;
-            let run = c.prepare_run(claim.id, Default::default())?;
-            c.run_phase(&run.id, "launching")?;
-            c.run_phase(&run.id, "started")?;
-            Ok(run)
-        })
-        .unwrap();
+    let run = trk_core::Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap()
+    .write("agent:omp:fixture", false, |c| {
+        let claim = c.claim(
+            parent,
+            trk_core::ops::ClaimOpts {
+                agent: Some("implementer".into()),
+                ..Default::default()
+            },
+        )?;
+        let run = c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
+        c.run_phase(&run.id, "launching")?;
+        c.run_phase(&run.id, "started")?;
+        Ok(run)
+    })
+    .unwrap();
     let followup = || {
         let mut cmd = e.cli(&api);
         cmd.env("TRK_ACTOR", "agent:omp:fixture")
-            .env("TRK_RUN_ID", &run.id)
+            .env("TRK_RUN_ID", run.id.as_str())
             .env(
                 "TRK_AUTHORITY_GENERATION",
                 run.authority_generation.to_string(),
@@ -580,13 +591,13 @@ fn filing_in_an_agent_checkout_needs_an_independent_selector() {
     );
     assert_eq!(ids(&e.trk(&api, &["list"])), [parent]);
     let answers = ["--field", "question=Why?", "--field", "scope=Review"];
-    let standalone = data(followup().args(answers).output().unwrap());
+    let standalone = data(&followup().args(answers).output().unwrap());
     assert_eq!(standalone["type"], "research");
     assert!(standalone["repository"].is_null());
     assert_eq!(standalone["deps"]["blocked_by"][0]["id"], parent);
     assert_eq!(standalone["created_by"], "agent:omp:fixture");
     let other = data(
-        followup()
+        &followup()
             .args(["--repo", "../web", "--type", "research"])
             .args(answers)
             .output()
@@ -765,8 +776,8 @@ fn same_physical_checkout_converges_without_collapsing_other_git_repositories() 
     };
     let a = file("../alias", "Through symlink");
     let b = file("linked worktree\nwith newline", "Through linked worktree");
-    let a = data(a.wait_with_output().unwrap());
-    let b = data(b.wait_with_output().unwrap());
+    let a = data(&a.wait_with_output().unwrap());
+    let b = data(&b.wait_with_output().unwrap());
     assert_eq!(a["repository"], b["repository"]);
     assert_eq!(a["repository"]["primary_root"], json!(first));
     assert_eq!(a["repository"]["git_common_dir"], json!(first.join(".git")));
@@ -941,8 +952,8 @@ fn relocation_requires_identity_and_quiescence_without_retargeting_history() {
 }
 
 fn research(e: &Fixture, cwd: &Path, extra: &[&str]) -> String {
-    let mut cmd = e.cli(cwd);
-    cmd.args([
+    let mut command = e.cli(cwd);
+    command.args([
         "create",
         "Compare storage",
         "--field",
@@ -950,7 +961,7 @@ fn research(e: &Fixture, cwd: &Path, extra: &[&str]) -> String {
         "--field",
         "scope=Local",
     ]);
-    data(cmd.args(extra).output().unwrap())["id"]
+    data(&command.args(extra).output().unwrap())["id"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -1035,9 +1046,11 @@ fn worker_catalog(e: &Fixture, repos: &[&Path], capacity: usize) {
     managed_fixture(e, "exit 0");
     let home = e.root.join("tracker/config.toml");
     let mut config = fs::read_to_string(&home).unwrap();
-    config.push_str(&format!(
-        "\n[capacity]\nslots = {capacity}\n[workers.default]\nquery = 'state=open'\nslots = 3\n"
-    ));
+    writeln!(
+        config,
+        "\n[capacity]\nslots = {capacity}\n[workers.default]\nquery = 'state=open'\nslots = 3"
+    )
+    .unwrap();
     fs::write(home, config).unwrap();
     for repo in repos {
         fs::create_dir(repo.join(".trk")).unwrap();
@@ -1128,7 +1141,7 @@ fn worker_scopes_keep_selection_capacity_and_control_routes_separate() {
     assert!(!web.join("deliveries").exists());
     let actor = first["attempts"][0]["actor"].as_str().unwrap();
     data(
-        e.cli(&other)
+        &e.cli(&other)
             .env("TRK_ACTOR", actor)
             .args(["wait", a_id, "--reason", "decision"])
             .output()
@@ -1184,8 +1197,11 @@ fn worker_admission_uses_saved_scope_and_isolates_missing_checkout_backoff() {
         )
     };
     let (broken, healthy) = (key(&a), key(&b));
-    let mut store =
-        trk_core::Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    let mut store = trk_core::Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
     store
         .write("human:fixture@example.com", false, |c| {
             c.set_worker_enabled(&broken, true)?;
@@ -1239,7 +1255,7 @@ fn worker_global_and_local_selection_cannot_both_own_an_issue() {
     };
     let global = launch(&[]);
     let local = launch(&["--repo", "api"]);
-    let results = [global, local].map(|child| data(child.wait_with_output().unwrap()));
+    let results = [global, local].map(|child| data(&child.wait_with_output().unwrap()));
     assert_eq!(
         results
             .iter()
@@ -1309,7 +1325,7 @@ trk --json wait "$TRK_ISSUE" --gate local-merged --reason Land > accepted
         .join(id);
     assert!(!target.exists());
     let actual = data(
-        e.cli(&web)
+        &e.cli(&web)
             .env("TRK_HOME", "../tracker")
             .env("GIT_DIR", web.join(".git"))
             .env("GIT_WORK_TREE", &web)
@@ -1599,7 +1615,7 @@ fn dashboard_filters_retain_external_edges_and_refresh_from_other_directories() 
         &left,
         &["edit", blocker_id, "--title", "Renamed outside filter"],
     );
-    let changed = data(poll.wait_with_output().unwrap());
+    let changed = data(&poll.wait_with_output().unwrap());
     assert_ne!(changed["etag"], before["etag"]);
     assert_eq!(changed["activity"], before["activity"]);
     assert!(
@@ -1744,7 +1760,7 @@ fn cross_context_blockers_drive_claim_run_and_dispatch_even_without_a_checkout()
     let blocked = e.trk(&web, &["list", "--repo", ".", "blocked", "--sort", "title"]);
     assert_eq!(ids(&blocked), [all, any]);
     let mut blockers = [a, p.as_str()];
-    blockers.sort();
+    blockers.sort_unstable();
     assert_eq!(blocked[0]["derived"]["blocked_by"], json!(blockers));
     assert_eq!(ids(&blocked[0]["deps"]["blocked_by"]), blockers);
     let pretty = e
@@ -1815,7 +1831,7 @@ fn filtered_reads_preserve_ownership_and_writes_sweep_stored_deadlines_globally(
     fs::create_dir(web.join(".trk")).unwrap();
     fs::write(web.join(".trk/config.toml"), "[claims]\nagent_lease = '1s'").unwrap();
     let at = |now: &str, args: &[&str]| {
-        data(e.cli(&web).env("TRK_NOW", now).args(args).output().unwrap())
+        data(&e.cli(&web).env("TRK_NOW", now).args(args).output().unwrap())
     };
     let start = "2026-11-20T10:00:00Z";
     let later = "2026-11-20T10:05:00Z";
@@ -2025,7 +2041,7 @@ trk --json wait "$TRK_ISSUE" --gate local-merged --reason Land >&2
     }
     let web = &waits[1].0;
     let pass = data(
-        e.cli(web)
+        &e.cli(web)
             .env("GIT_DIR", web.join(".git"))
             .env("GIT_WORK_TREE", web)
             .env("TEST_TRK", env!("CARGO_BIN_EXE_trk"))
@@ -2083,7 +2099,7 @@ exists = ["true"]
         let id = issue["id"].as_str().unwrap();
         let run = e.trk(&e.root, &["run", id]);
         data(
-            e.cli(&e.root)
+            &e.cli(&e.root)
                 .env("TRK_ACTOR", run["actor"].as_str().unwrap())
                 .env("TRK_RUN_ID", run["run_id"].as_str().unwrap())
                 .env("TRK_AUTHORITY_GENERATION", "1")

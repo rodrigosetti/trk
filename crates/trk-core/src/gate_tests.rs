@@ -16,11 +16,14 @@ fn schema(fields: &[(&str, FactType)]) -> DisplaySchema {
 }
 
 fn result(facts: Value) -> Value {
-    json!({"protocol":"gate-v1","outcome":"satisfied","summary":"report ready","facts":facts})
+    let mut observation =
+        json!({"protocol":"gate-v1","outcome":"satisfied","summary":"report ready"});
+    observation["facts"] = facts;
+    observation
 }
 
-fn parse(schema: &DisplaySchema, value: Value) -> Result<GateObservation> {
-    GateObservation::parse(schema, &serde_json::to_vec(&value).unwrap())
+fn parse(schema: &DisplaySchema, value: &Value) -> Result<GateObservation> {
+    GateObservation::parse(schema, &serde_json::to_vec(value).unwrap())
 }
 
 #[test]
@@ -33,7 +36,7 @@ fn unknown_false_zero_and_empty_are_distinct_persisted_values() {
     ]);
     let observation = parse(
         &schema,
-        result(json!({
+        &result(json!({
             "unknown":{"type":"integer","value":null,"unknown_reason":"not queried"},
             "count":{"type":"integer","value":0},
             "ready":{"type":"boolean","value":false},
@@ -106,7 +109,7 @@ fn wire_rejects_unknown_missing_and_wrong_types() {
         json!({"count":{"type":"integer","value":0},"other":{"type":"integer","value":1}}),
     ));
     for value in cases {
-        assert!(parse(&schema, value.clone()).is_err(), "accepted {value}");
+        assert!(parse(&schema, &value).is_err(), "accepted {value}");
     }
 }
 
@@ -120,7 +123,7 @@ fn text_and_links_are_sanitized_without_changing_handler_outcome() {
     payload["summary"] = json!("ready\u{1b}]8;;https://evil.test\u{1b}\\!\u{1b}]8;;\u{1b}\\");
     payload["primary_link"] =
         json!({"label":"Report\u{202e}","url":"https://untrusted.example.org/rpt"});
-    let observed = parse(&schema, payload).unwrap();
+    let observed = parse(&schema, &payload).unwrap();
     assert_eq!(observed.outcome, GateOutcome::Satisfied);
     assert_eq!(observed.summary, "ready!");
     let saved = serde_json::to_value(observed).unwrap();
@@ -170,19 +173,19 @@ fn safe_url_requires_exact_normalized_host_and_https_without_userinfo() {
 fn limits_count_utf8_and_encoded_values_and_never_truncate_structured_data() {
     let schema = schema(&[("message", FactType::String)]);
     let valid = result(json!({"message":{"type":"string","value":"x".repeat(1022)}}));
-    assert!(parse(&schema, valid).is_ok()); // JSON quotes count toward 1024.
+    assert!(parse(&schema, &valid).is_ok()); // JSON quotes count toward 1024.
     for text in ["x".repeat(1023), "é".repeat(512), "\"".repeat(512)] {
         assert!(
             parse(
                 &schema,
-                result(json!({"message":{"type":"string","value":text}}))
+                &result(json!({"message":{"type":"string","value":text}}))
             )
             .is_err()
         );
     }
     let mut payload = result(json!({"message":{"type":"string","value":"ok"}}));
     payload["summary"] = json!("é".repeat(1025));
-    assert!(parse(&schema, payload).is_err());
+    assert!(parse(&schema, &payload).is_err());
     let payload =
         serde_json::to_vec(&result(json!({"message":{"type":"string","value":"ok"}}))).unwrap();
     let limits = GateLimits {
@@ -200,7 +203,7 @@ fn instants_require_valid_rfc3339_and_numbers_remain_finite() {
         assert!(
             parse(
                 &schema,
-                result(json!({"observed":{"type":"instant","value":instant}}))
+                &result(json!({"observed":{"type":"instant","value":instant}}))
             )
             .is_ok()
         );
@@ -215,7 +218,7 @@ fn instants_require_valid_rfc3339_and_numbers_remain_finite() {
         assert!(
             parse(
                 &schema,
-                result(json!({"observed":{"type":"instant","value":instant}}))
+                &result(json!({"observed":{"type":"instant","value":instant}}))
             )
             .is_err()
         );
@@ -223,7 +226,7 @@ fn instants_require_valid_rfc3339_and_numbers_remain_finite() {
     let number_schema = super::tests::schema(&[("value", FactType::Number)]);
     let mut observation = parse(
         &number_schema,
-        result(json!({"value":{"type":"number","value":1.5}})),
+        &result(json!({"value":{"type":"number","value":1.5}})),
     )
     .unwrap();
     observation.facts.insert(
@@ -270,11 +273,11 @@ fn malformed_receipts_and_handler_owned_runner_errors_are_rejected() {
     ] {
         let mut value = result(json!({}));
         value["receipt"] = receipt;
-        assert!(parse(&schema, value).is_err());
+        assert!(parse(&schema, &value).is_err());
     }
     let mut fake_error = result(json!({}));
     fake_error["error"] = json!({"kind":"execution","code":"timeout","diagnostic":"fake"});
-    assert!(parse(&schema, fake_error).is_err());
+    assert!(parse(&schema, &fake_error).is_err());
 }
 
 #[test]

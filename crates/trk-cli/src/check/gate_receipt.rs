@@ -1,5 +1,5 @@
 //! Independent, pinned capability executor evidence; no gate/provider dispatch.
-use super::*;
+use super::{Value, json};
 use std::result::Result;
 pub(super) use trk_core::receipt::{bindings, validate};
 

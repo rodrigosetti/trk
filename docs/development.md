@@ -18,6 +18,30 @@ covers both the minimum supported Rust version (MSRV), read from
 Linux stable job also exercises the embedded dashboard in Chrome using the
 newly built CLI and disposable tracker homes.
 
+### Rust safety and documentation
+
+Every member inherits `[workspace.lints]`. Run `cargo lint` with stable and
+the MSRV, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps`.
+Release builds check overflow too. Use checked arithmetic and fallible conversions
+at storage, clock and OS boundaries. Preserve exact ID spellings, including
+leading zeroes and imported keys; never infer authority from a path or ID alone.
+
+`trk-app` and `trk-agent` forbid unsafe code. Prefer safe `std` or `rustix`
+interfaces elsewhere. For unavoidable platform calls, expose a safe operation,
+scope the lint exception to the boundary and document the safety of each block,
+including descriptor ownership and concurrency assumptions. Keep test-only
+assertion conveniences out of production code.
+
+CI also runs the pure identity and model tests under Miri. With nightly and its
+`miri` component installed, run:
+
+```sh
+cargo +nightly miri test --locked -p trk-core --lib -- model::tests:: identity::tests::
+```
+
+Keep that selection nonempty. SQLite, subprocess, signal and terminal behavior
+need the native workspace tests on Linux and macOS.
+
 ### Web console
 
 Cargo embeds the checked-in HTML, CSS and compiled Svelte/TypeScript

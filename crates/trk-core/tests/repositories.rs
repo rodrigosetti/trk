@@ -7,7 +7,7 @@ use trk_core::provenance::ImportMapping;
 use trk_core::repository::Checkout;
 use trk_core::run::RunOpts;
 use trk_core::view::With;
-use trk_core::{Code, State, Store, StoreOpts};
+use trk_core::{Code, Ctx, State, Store, StoreOpts};
 
 const HUMAN: &str = "human:owner@example.com";
 const AGENT: &str = "agent:omp:checkout";
@@ -20,6 +20,10 @@ fn checkout(clone: &str) -> Checkout {
     }
 }
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 fn setup() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
@@ -145,7 +149,10 @@ fn explicit_associations_have_immutable_attributed_history_without_a_checkout() 
     assert_eq!(id, ID);
     let original = store.read(None, |c| c.issue(&id)).unwrap();
     assert_eq!(original.repository_id, None);
-    assert!(store.read(None, |c| c.repositories()).unwrap().is_empty());
+    assert_eq!(
+        store.read(None, |c: &Ctx<'_>| c.repositories()).unwrap(),
+        [] as [trk_core::repository::Repository; 0]
+    );
     fields.origin = json!({"catalog":"destination"});
     store.opts.type_fields = Some([(issue_type.clone(), fields.clone())].into());
     let changes = store
@@ -159,7 +166,7 @@ fn explicit_associations_have_immutable_attributed_history_without_a_checkout() 
         changes["repository_id"],
         json!({"from":null, "to":repo, "origin":fields.origin})
     );
-    store.opts.type_fields = Some(Default::default());
+    store.opts.type_fields = Some(std::collections::BTreeMap::new());
     store
         .write(HUMAN, false, |c| {
             c.edit(
@@ -332,10 +339,13 @@ fn previews_and_late_failures_leave_no_registration_or_partial_graph() {
     );
     store
         .read(None, |c| {
-            assert!(c.repositories()?.is_empty());
+            assert_eq!(
+                c.repositories()?,
+                [] as [trk_core::repository::Repository; 0]
+            );
             assert_eq!(c.events(&issue)?, before);
             assert_eq!(c.list("", None, None)?.len(), 1);
-            assert!(c.blocked_by(&issue)?.is_empty());
+            assert_eq!(c.blocked_by(&issue)?, [] as [std::string::String; 0]);
             Ok(())
         })
         .unwrap();
@@ -361,11 +371,9 @@ fn previews_and_late_failures_leave_no_registration_or_partial_graph() {
     store
         .write(HUMAN, false, |c| c.close(&issue, "done", None, false))
         .unwrap();
-    assert!(
-        store
-            .read(None, |c| c.blocked_by(&linked))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.read(None, |c| c.blocked_by(&linked)).unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 
@@ -455,8 +463,8 @@ fn runs_pin_their_original_association_across_release_reassignment_and_relocatio
             assert_eq!(c.issue(&id)?.state, State::Open);
             assert!(c.active_claim(&id)?.is_none());
             let history = c.run_history(&id)?;
-            assert_eq!(history[0].issue_id, ID);
-            assert_eq!(history[1].issue_id, ID);
+            assert_eq!(history[0].issue_id.as_str(), ID);
+            assert_eq!(history[1].issue_id.as_str(), ID);
             assert_eq!(history[0].repository_id, run.repository_id);
             assert_eq!(history[0].checkout, run.checkout);
             assert_eq!(history[0].worktree, run.worktree);
@@ -665,7 +673,10 @@ fn historical_mentions_use_the_origin_ledger_and_never_guess_a_source() {
             assert!(native.iter().all(|r| !r.resolved));
             let urls = "https://example.test:8443/../api:old-app-1 https://host/#00004 \
                         [story](../api:old-app-1) user@example.test:001 09:10";
-            assert!(c.issue_references("00001", urls)?.is_empty());
+            assert_eq!(
+                c.issue_references("00001", urls)?,
+                [] as [trk_core::mentions::IssueReference; 0]
+            );
             Ok(())
         })
         .unwrap();

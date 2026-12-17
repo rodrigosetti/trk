@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use super::{Source, Translation};
-use crate::{Result, mentions::historical_references};
+use crate::{Code, Error, Result, mentions::historical_references};
 
 #[derive(Serialize)]
 pub struct Edge {
@@ -112,8 +112,8 @@ impl Graph {
             {
                 let (src, dst) = row?;
                 let blocker = resolve(plan, &roots, s, &src);
-                let blocked = resolve(plan, &roots, s, &dst);
-                if let (Some(a), Some(b)) = (&blocker, &blocked) {
+                let dependent = resolve(plan, &roots, s, &dst);
+                if let (Some(a), Some(b)) = (&blocker, &dependent) {
                     self.add(a.clone(), b.clone());
                 } else {
                     plan.blockers.push(format!("{}: unresolved dependency {src} -> {dst}; supply or reconcile both endpoints",s.token));
@@ -123,19 +123,19 @@ impl Graph {
                     src,
                     dst,
                     blocker,
-                    blocked,
+                    blocked: dependent,
                 });
             }
             references(s, plan, &roots)?;
         }
-        if !self.acyclic() {
+        if !self.acyclic()? {
             plan.blockers
                 .push("blocker cycle in combined dependency graph".into());
         }
         Ok(())
     }
 
-    pub(super) fn acyclic(&mut self) -> bool {
+    pub(super) fn acyclic(&mut self) -> Result<bool> {
         // Kahn's algorithm includes the populated destination, not merely each
         // source in isolation. Do not recurse on user-controlled graph depth.
         let mut ready: Vec<_> = self
@@ -146,14 +146,23 @@ impl Graph {
             .collect();
         while let Some(src) = ready.pop() {
             for dst in self.outgoing.remove(&src).into_iter().flatten() {
-                let n = self.incoming.get_mut(&dst).unwrap();
+                let n = self
+                    .incoming
+                    .get_mut(&dst)
+                    .filter(|n| **n > 0)
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::InvalidState,
+                            format!("missing incoming edge for {dst}"),
+                        )
+                    })?;
                 *n -= 1;
                 if *n == 0 {
                     ready.push(dst);
                 }
             }
         }
-        self.outgoing.is_empty()
+        Ok(self.outgoing.is_empty())
     }
 }
 
@@ -173,6 +182,52 @@ macro_rules! cause {
     };
 }
 
+// Only known structured fields. Never replace numbers or strings in
+// arbitrary content, accepted snapshots, receipts or launch instructions.
+const LINEAGE: &[(&str, &str)] = &[
+    ("claim", "claim"),
+    ("previous_claim", "claim"),
+    ("resumed_from", "claim"),
+    ("replaced_from", "claim"),
+    ("pass_wake_authorization", "event"),
+    ("run", "run"),
+    ("worker_attempt", "worker_attempt"),
+    ("gc_session/claim", "claim"),
+    ("launch_delivery/run_id", "run"),
+    ("run_resources/run_id", "run"),
+    ("launch_plan/run_id", "run"),
+    ("launch_plan/identity/run_id", "run"),
+    ("launch_plan/issue/id", "issue"),
+    ("launch_plan/issue/claim/run_id", "run"),
+    ("epic", "epic"),
+    ("changes/epic/from", "epic"),
+    ("changes/epic/to", "epic"),
+    ("run_id", "run"),
+    ("previous_run", "run"),
+    ("wait_id", "accepted_wait"),
+    ("result_id", "gate_result"),
+    ("wait_delivery/claim", "claim"),
+    ("gate_attempt/attempt_id", "gate_attempt"),
+    ("gate_attempt/wait_id", "accepted_wait"),
+    ("gate_disposition/result_id", "gate_result"),
+    ("gate_disposition/claim", "claim"),
+    ("resume/claim", "claim"),
+    ("resume/previous_claim", "claim"),
+    ("resume/previous_run", "run"),
+    ("resume/wait_id", "accepted_wait"),
+    ("resume/wait_revision", "event"),
+    ("pass_wake_authorized/previous_claim", "claim"),
+    ("pass_wake_authorized/wait_id", "accepted_wait"),
+    ("pass_wake_authorized/wait_revision", "event"),
+    ("pass_wake_authorized/resume_event", "event"),
+    (
+        "pass_wake_authorization_consumed/authorization_event",
+        "event",
+    ),
+    ("pass_wake_authorization_consumed/claim", "claim"),
+    ("pass_wake_authorization_consumed/previous_claim", "claim"),
+];
+
 fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<()> {
     let mut stmt =
         s.db.prepare("SELECT seq,op,payload FROM event ORDER BY seq")?;
@@ -182,14 +237,14 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
         let seq = row.get::<_, i64>(0)?.to_string();
         let op: String = row.get(1)?;
         let payload: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-        if !payload.is_object() {
+        let Some(object) = payload.as_object() else {
             plan.blockers
                 .push(format!("{}: unknown structured event {seq}", s.token));
             continue;
-        }
+        };
         if payload.get("repository_id").is_some_and(|v| !v.is_null())
             || payload["changes"].get("repository_id").is_some()
-            || payload.as_object().unwrap().iter().any(|(field, value)| {
+            || object.iter().any(|(field, value)| {
                 (value.is_object() || value.is_array())
                     && !matches!(
                         field.as_str(),
@@ -258,51 +313,6 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
             "epic_rename" => &[("from", "epic"), ("to", "epic")],
             _ => &[],
         };
-        // Only known structured fields. Never replace numbers or strings in
-        // arbitrary content, accepted snapshots, receipts or launch instructions.
-        let lineage = [
-            ("claim", "claim"),
-            ("previous_claim", "claim"),
-            ("resumed_from", "claim"),
-            ("replaced_from", "claim"),
-            ("pass_wake_authorization", "event"),
-            ("run", "run"),
-            ("worker_attempt", "worker_attempt"),
-            ("gc_session/claim", "claim"),
-            ("launch_delivery/run_id", "run"),
-            ("run_resources/run_id", "run"),
-            ("launch_plan/run_id", "run"),
-            ("launch_plan/identity/run_id", "run"),
-            ("launch_plan/issue/id", "issue"),
-            ("launch_plan/issue/claim/run_id", "run"),
-            ("epic", "epic"),
-            ("changes/epic/from", "epic"),
-            ("changes/epic/to", "epic"),
-            ("run_id", "run"),
-            ("previous_run", "run"),
-            ("wait_id", "accepted_wait"),
-            ("result_id", "gate_result"),
-            ("wait_delivery/claim", "claim"),
-            ("gate_attempt/attempt_id", "gate_attempt"),
-            ("gate_attempt/wait_id", "accepted_wait"),
-            ("gate_disposition/result_id", "gate_result"),
-            ("gate_disposition/claim", "claim"),
-            ("resume/claim", "claim"),
-            ("resume/previous_claim", "claim"),
-            ("resume/previous_run", "run"),
-            ("resume/wait_id", "accepted_wait"),
-            ("resume/wait_revision", "event"),
-            ("pass_wake_authorized/previous_claim", "claim"),
-            ("pass_wake_authorized/wait_id", "accepted_wait"),
-            ("pass_wake_authorized/wait_revision", "event"),
-            ("pass_wake_authorized/resume_event", "event"),
-            (
-                "pass_wake_authorization_consumed/authorization_event",
-                "event",
-            ),
-            ("pass_wake_authorization_consumed/claim", "claim"),
-            ("pass_wake_authorization_consumed/previous_claim", "claim"),
-        ];
         let causes = [
             cause!("restoration_cause"),
             cause!("wait_delivery/cause"),
@@ -313,7 +323,7 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
         let wake = payload["wake"].is_object().then_some(("revision", "event"));
         for &(field, kind) in fields
             .iter()
-            .chain(&lineage)
+            .chain(LINEAGE)
             .chain(causes.iter().flatten())
             .chain(&wake)
         {
@@ -323,8 +333,7 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
             }
             let old_key = value
                 .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| value.to_string());
+                .map_or_else(|| value.to_string(), str::to_owned);
             let historical = (old_claim && field.starts_with("restoration_cause/"))
                 || (old_delivery && field.starts_with("wait_delivery/cause/"));
             let destination_key = match kind {
@@ -334,7 +343,10 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
                     } else {
                         "schema25_legacy_wait_result"
                     };
-                    plan.mappings[s.token][archive].get(&old_key).cloned()
+                    plan.mappings[s.token]
+                        .get(archive)
+                        .and_then(|keys| keys.get(&old_key))
+                        .cloned()
                 }
                 "issue" if value.is_string() => resolve(plan, roots, s, &old_key),
                 "event" if !historical && value.is_i64() && field.ends_with("/wait_revision") => {
@@ -384,6 +396,10 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
             });
         }
     }
+    historical_mentions(s, plan, roots)
+}
+
+fn historical_mentions(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<()> {
     let mut missing = BTreeSet::new();
     for sql in [
         "SELECT title FROM issue UNION ALL SELECT description FROM issue",

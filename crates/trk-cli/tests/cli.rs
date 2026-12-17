@@ -1,5 +1,12 @@
 //! End-to-end tests that run the `trk` binary.
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -415,8 +422,7 @@ impl Env {
         let repo = self.repo();
         let cwd = claim["worktree"]
             .as_str()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| repo.clone());
+            .map_or_else(|| repo.clone(), PathBuf::from);
         let config_path = project.join(".trk/config.toml");
         let mut text = std::fs::read_to_string(&config_path).unwrap();
         let config: toml::Table = toml::from_str(&text).unwrap();
@@ -485,7 +491,11 @@ impl Env {
             };
             text.replace_range(start..end, &replacement);
         } else {
-            text.push_str(&format!("\n{header}\nextends = 'std.workflows.repository_change'\ngates = ['gates.{name}']\n"));
+            writeln!(
+                text,
+                "\n{header}\nextends = 'std.workflows.repository_change'\ngates = ['gates.{name}']"
+            )
+            .unwrap();
         }
         text.push_str(&definition);
         let mut replacement = tempfile::NamedTempFile::new_in(project.join(".trk")).unwrap();
@@ -578,9 +588,16 @@ impl Env {
 #[test]
 fn issue_lifecycle_and_json_format() {
     let e = Env::new();
-    let a = e.create(&["Add claim leases", "-p", "p1"]);
-    let b = e.create(&["-t", "Use leases", "--blocked-by", &a, "--type", "bug"]);
-    let v = e.ok(&["show", &a]);
+    let lease_issue = e.create(&["Add claim leases", "-p", "p1"]);
+    let b = e.create(&[
+        "-t",
+        "Use leases",
+        "--blocked-by",
+        &lease_issue,
+        "--type",
+        "bug",
+    ]);
+    let v = e.ok(&["show", &lease_issue]);
     assert_eq!(v["state"], "open");
     assert_eq!(v["priority"], "P1");
     assert_eq!(v["type"], "change");
@@ -593,43 +610,50 @@ fn issue_lifecycle_and_json_format() {
     // By default, ready requires every blocker to be closed as done.
     let ready = e.ok(&["ready"]);
     assert_eq!(ready.as_array().unwrap().len(), 1);
-    assert_eq!(ready[0]["id"], json!(a));
+    assert_eq!(ready[0]["id"], json!(lease_issue));
     e.err(&["claim", &b], 5, "blocked");
 
     // Edit, note, claim.
     e.ok(&[
         "edit",
-        &a,
+        &lease_issue,
         "-t",
         "Add leases to claims",
         "--type",
         "research",
     ]);
-    e.ok(&["edit", &a, "--type", "change"]);
-    assert_eq!(e.ok(&["show", &a])["type"], "change");
-    e.ok(&["note", &a, "start with the sweep"]);
-    e.claim_gate(&a);
-    let v = e.ok(&["show", &a]);
+    e.ok(&["edit", &lease_issue, "--type", "change"]);
+    assert_eq!(e.ok(&["show", &lease_issue])["type"], "change");
+    e.ok(&["note", &lease_issue, "start with the sweep"]);
+    e.claim_gate(&lease_issue);
+    let v = e.ok(&["show", &lease_issue]);
     assert_eq!(v["state"], "claimed");
     assert_eq!(v["claim"]["actor"], "human:alice@example.com");
     assert!(v["claim"]["worktree"].as_str().unwrap().ends_with("/repo"));
 
     // The accepted gate releases the claim and freezes its schedule.
-    let v = e.wait_gate(&a, "true", &["--every", "2m", "--reason", "inspect report"]);
+    let v = e.wait_gate(
+        &lease_issue,
+        "true",
+        &["--every", "2m", "--reason", "inspect report"],
+    );
     assert_eq!(v["state"], "waiting");
     assert_eq!(v["claim"], Value::Null);
     assert_eq!(v["waiting"]["kind"], "gated");
     assert_eq!(v["waiting"]["schedule"]["interval_seconds"], 120);
     assert_eq!(v["derived"]["due"], true);
     // A waiting blocker still blocks.
-    assert!(e.ok(&["ready"]).as_array().unwrap().is_empty());
-    assert_eq!(e.ok(&["list", "due"])[0]["id"], json!(a));
+    assert_eq!(
+        e.ok(&["ready"]).as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
+    assert_eq!(e.ok(&["list", "due"])[0]["id"], json!(lease_issue));
 
-    let shown = e.ok(&["show", &a, "--with", "notes,events,claims"]);
+    let shown = e.ok(&["show", &lease_issue, "--with", "notes,events,claims"]);
     let waiting = &shown["waiting"];
     assert_eq!(waiting["kind"], "gated");
     assert_eq!(waiting["pending_work"], "inspect report");
-    assert_eq!(waiting["original_claim"]["issue_id"], a);
+    assert_eq!(waiting["original_claim"]["issue_id"], lease_issue);
     let events = shown["events"].as_array().unwrap();
     let acceptance = events.iter().find(|event| event["op"] == "wait").unwrap();
     let release = events.last().unwrap();
@@ -647,11 +671,11 @@ fn issue_lifecycle_and_json_format() {
     let r = e.ok(&["queue", "run"]);
     assert_eq!(r["busy"], false);
     assert_eq!(r["results"][0]["result"], "pass_reopened");
-    let v = e.ok(&["show", &a]);
+    let v = e.ok(&["show", &lease_issue]);
     assert_eq!(v["state"], "open");
     assert_eq!(v["close_reason"], Value::Null);
     assert_eq!(v["waiting"], Value::Null);
-    e.ok(&["close", &a, "-m", "Report reviewed"]);
+    e.ok(&["close", &lease_issue, "-m", "Report reviewed"]);
     assert_eq!(e.ok(&["ready"])[0]["id"], json!(b));
 
     // Close by hand with a note; reopen; cancel.
@@ -682,7 +706,10 @@ fn issue_lifecycle_and_json_format() {
     // Views, fields, jsonl.
     let rows = e.ok(&["list", "state=closed", "--fields", "id,state,reason"]);
     assert_eq!(rows[0].as_object().unwrap().len(), 3);
-    assert!(e.ok(&["list", "@open"]).as_array().unwrap().is_empty());
+    assert_eq!(
+        e.ok(&["list", "@open"]).as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
     let out = e
         .cmd()
         .args(["--format", "jsonl", "list"])
@@ -833,10 +860,13 @@ fn check_group_alive(pgid: i64) -> bool {
         })
 }
 
-fn assert_check_busy(e: &Env, pid: u32, pgid: i64) {
+fn assert_check_busy(e: &Env, pid: u32, process_group: i64) {
     let second = e.ok(&["queue", "run", "--all"]);
     assert_eq!(second["busy"], true, "{second:#}");
-    assert!(second["results"].as_array().unwrap().is_empty());
+    assert_eq!(
+        second["results"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
     assert_eq!(second["holder"]["pid"], pid);
     let status = e.ok(&["whoami"]);
     assert_eq!(status["queue_running"]["pid"], pid);
@@ -846,7 +876,7 @@ fn assert_check_busy(e: &Env, pid: u32, pgid: i64) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|execution| execution["pid"] == pid && execution["pgid"] == pgid)
+                .any(|execution| execution["pid"] == pid && execution["pgid"] == process_group)
         );
     }
 }

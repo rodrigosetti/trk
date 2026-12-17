@@ -12,6 +12,10 @@ use trk_core::config_v2::{Harness, IntegrationTransport, Reasoning, ToolMode};
 pub(crate) mod template;
 /// Check a resolved schema-2 binding before rendering or executing anything.
 /// Overrides must be checked again with the final model and adapter.
+///
+/// # Errors
+/// Returns a configuration error if the adapter cannot enforce the tool policy,
+/// use the integration transports, or run the requested model and reasoning level.
 pub fn validate_binding(
     adapter: &Harness,
     model: Option<&str>,
@@ -39,7 +43,7 @@ pub fn validate_binding(
             .reasoning_args
             .as_ref()
             .and_then(|levels| levels.get(&level))
-            .is_none_or(|args| args.is_empty())
+            .is_none_or(std::vec::Vec::is_empty)
         {
             return Err(invalid(format!(
                 "adapter cannot express reasoning {level:?}"
@@ -58,15 +62,17 @@ pub fn validate_binding(
 }
 
 /// Is `cmd` executable using the ambient PATH and current directory?
+#[must_use]
 pub fn installed(cmd: &str) -> bool {
     std::env::current_dir()
         .is_ok_and(|cwd| executable(cmd, std::env::var_os("PATH").as_deref(), &cwd))
 }
 
 /// Discover an executable without running it, using an explicit PATH and absolute cwd.
-pub fn executable(cmd: &str, path: Option<&OsStr>, cwd: &Path) -> bool {
-    if cmd.contains('/') {
-        return which::which_in(cmd, None::<&OsStr>, cwd).is_ok();
+#[must_use]
+pub fn executable(program: &str, path: Option<&OsStr>, cwd: &Path) -> bool {
+    if program.contains('/') {
+        return which::which_in(program, None::<&OsStr>, cwd).is_ok();
     }
     path.is_some_and(|path| {
         std::env::split_paths(path).any(|entry| {
@@ -78,12 +84,13 @@ pub fn executable(cmd: &str, path: Option<&OsStr>, cwd: &Path) -> bool {
             } else {
                 cwd.join(entry)
             };
-            candidate.push(cmd);
+            candidate.push(program);
             which::which_in(candidate, None::<&OsStr>, cwd).is_ok()
         })
     })
 }
 
+#[must_use]
 pub fn sh_quote(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
@@ -95,6 +102,7 @@ pub fn sh_quote(s: &str) -> String {
 }
 
 /// Expand placeholders in the template only; inserted values remain literal.
+#[must_use]
 pub fn subst(s: &str, vars: &BTreeMap<&str, String>) -> String {
     let mut out = String::with_capacity(s.len());
     for part in s.split_inclusive('}') {

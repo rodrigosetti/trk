@@ -453,7 +453,7 @@ fn packaged_install_and_managed_launch_preserve_custom_and_disabled_paths() {
                     assert!(!reference.parent().unwrap().parent().unwrap().is_symlink());
                     match case {
                         "extra" => {
-                            assert!(reference.parent().unwrap().with_file_name("empty").is_dir())
+                            assert!(reference.parent().unwrap().with_file_name("empty").is_dir());
                         }
                         "modified" => assert_eq!(fs::read(&reference).unwrap(), b"mine"),
                         "incomplete" => assert!(!reference.exists()),

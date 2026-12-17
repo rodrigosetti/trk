@@ -1,4 +1,5 @@
 //! Only lifecycle events, never a redirect of stdout/stderr or request data.
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -28,11 +29,11 @@ struct Entry {
 pub(super) struct Log(File);
 
 impl Log {
-    pub fn open(dir: &Path) -> Result<Self> {
+    pub(super) fn open(dir: &Path) -> Result<Self> {
         Ok(Self(socket::private_file(&dir.join("server.log"), true)?))
     }
 
-    pub fn record(&self, event: Event) -> Result<()> {
+    pub(super) fn record(&self, event: Event) -> Result<()> {
         let mut line = serde_json::to_vec(&Entry {
             at: jiff::Timestamp::now(),
             event,
@@ -65,19 +66,18 @@ pub(super) fn tail(home: &Path) -> Result<Out> {
             );
         }
     }
-    let data = serde_json::to_value(entries)?;
-    let text = data
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| {
-            format!(
-                "{} {}",
-                e["at"].as_str().unwrap(),
-                e["event"].as_str().unwrap()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(Out::Text(text, data))
+    let mut text = String::new();
+    for entry in &entries {
+        let event = match entry.event {
+            Event::Starting => "starting",
+            Event::Ready => "ready",
+            Event::Stopped => "stopped",
+            Event::Failed => "failed",
+        };
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let _ = write!(text, "{} {event}", entry.at);
+    }
+    Ok(Out::Text(text, serde_json::to_value(entries)?))
 }

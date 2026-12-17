@@ -65,7 +65,7 @@ fn gc_legacy_hc_missing_exact_address_is_absent_and_preview_writes_no_receipt() 
         let preview = fixture.run(&["gc", &id, "--legacy-hc", "--dry-run"]);
         gc_status(gc_issue(&preview, &id), "session", "absent");
         assert_eq!(fixture.notes(&id), notes);
-        assert!(fixture.legacy_receipts(&id).is_empty());
+        assert_eq!(fixture.legacy_receipts(&id), [] as [serde_json::Value; 0]);
         assert_eq!(fixture.hc_calls(), "ls --all --json\n");
 
         let data = fixture.run(&["gc", &id, "--legacy-hc"]);
@@ -97,7 +97,7 @@ fn gc_legacy_hc_invalid_inventory_is_skipped_not_absent() {
         gc_status(gc_issue(&data, &id), "session", "skipped");
         assert_eq!(fixture.hc_calls(), "ls --all --json\n");
         assert_eq!(fixture.notes(&id), notes);
-        assert!(fixture.legacy_receipts(&id).is_empty());
+        assert_eq!(fixture.legacy_receipts(&id), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -110,7 +110,7 @@ fn gc_legacy_hc_rejects_unverified_identity_and_live_sessions() {
         match mismatch {
             "actor" => record["argv"] = json!(["TRK_ACTOR=someone-else"]),
             "actor-substring" => {
-                record["argv"] = json!(["TRK_ACTOR=human:alice@example.com.extra"])
+                record["argv"] = json!(["TRK_ACTOR=human:alice@example.com.extra"]);
             }
             "cwd" => record["cwd"] = json!(fixture.e.dir.path().join("unrelated")),
             "state" => record["state"] = json!("running"),
@@ -123,7 +123,7 @@ fn gc_legacy_hc_rejects_unverified_identity_and_live_sessions() {
         gc_status(gc_issue(&data, &id), "session", "skipped");
         assert!(!fixture.hc_calls().contains("rm "), "{mismatch}");
         assert_eq!(fixture.notes(&id), notes);
-        assert!(fixture.legacy_receipts(&id).is_empty());
+        assert_eq!(fixture.legacy_receipts(&id), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -161,7 +161,7 @@ fn gc_legacy_hc_preserves_foreign_caller_and_protected_terminals() {
         gc_status(gc_issue(&data, &id), "session", "skipped");
         assert!(!fixture.hc_calls().contains("rm "), "{gate}");
         assert_eq!(fixture.notes(&id), notes);
-        assert!(fixture.legacy_receipts(&id).is_empty());
+        assert_eq!(fixture.legacy_receipts(&id), [] as [serde_json::Value; 0]);
     }
 }
 
@@ -177,7 +177,7 @@ fn gc_legacy_hc_requires_explicit_issue_ids() {
         let output = fixture.cmd().args(args).output().unwrap();
         assert!(!output.status.success());
     }
-    assert!(fixture.hc_calls().is_empty());
+    assert_eq!(fixture.hc_calls(), "");
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn gc_legacy_hc_previews_verified_sessions_and_matches_recorded_worktree() {
     assert!(path.exists());
     assert!(!fixture.hc_calls().contains("rm "));
     assert_eq!(fixture.notes(&id), notes);
-    assert!(fixture.legacy_receipts(&id).is_empty());
+    assert_eq!(fixture.legacy_receipts(&id), [] as [serde_json::Value; 0]);
     assert_eq!(
         fixture.e.ok(&["show", &id, "--with", "claims"])["claims"],
         claims
@@ -244,8 +244,8 @@ fn gc_legacy_hc_does_not_override_named_launcher_claims() {
     let data = fixture.run(&["gc", &id, "--legacy-hc"]);
     gc_status(gc_issue(&data, &id), "session", "removed");
     assert_eq!(fixture.closed_spaces(), ["target"]);
-    assert!(fixture.hc_calls().is_empty());
-    assert!(fixture.legacy_receipts(&id).is_empty());
+    assert_eq!(fixture.hc_calls(), "");
+    assert_eq!(fixture.legacy_receipts(&id), [] as [serde_json::Value; 0]);
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn gc_legacy_hc_failed_identity_probe_or_removal_never_records_success() {
         let data = fixture.run(&["gc", &id, "--legacy-hc"]);
         gc_status(gc_issue(&data, &id), "session", "skipped");
         assert!(!fixture.e.dir.path().join("hc-removed").exists());
-        assert!(fixture.legacy_receipts(&id).is_empty());
+        assert_eq!(fixture.legacy_receipts(&id), [] as [serde_json::Value; 0]);
         assert_eq!(fixture.notes(&id), notes);
     }
 }

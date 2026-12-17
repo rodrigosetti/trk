@@ -42,7 +42,12 @@ fn overlay(
     blockers: &mut Vec<String>,
 ) -> Option<(Graph, Option<String>)> {
     let source = graph.source(&graph.root);
-    let mut doc = source.parse::<DocumentMut>().expect("validated TOML");
+    let mut doc = source
+        .parse::<DocumentMut>()
+        .map_err(|error| {
+            blockers.push(format!("{}: invalid overlay TOML: {error}", path.display()));
+        })
+        .ok()?;
     let mut remove = Vec::new();
     for section in INSTALLATION_ONLY {
         if doc.remove(section).is_some() {
@@ -388,7 +393,10 @@ pub(super) fn check_epics(configuration: &Value, mapping: &Value, blockers: &mut
             .any(|entry| entry.as_str() == Some(hash.as_str()))
     };
     for (old, value) in mapping.as_object().into_iter().flatten() {
-        let new = value.as_str().expect("translated epic name");
+        let Some(new) = value.as_str() else {
+            blockers.push(format!("invalid import translation for epic '{old}'"));
+            continue;
+        };
         if old != new && (pattern || selected(old) || selected(new)) {
             blockers.push(format!(
                 "{}: a saved view or worker may select a renamed epic; reconcile its query with the reviewed mapping",

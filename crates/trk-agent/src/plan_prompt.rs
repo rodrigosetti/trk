@@ -33,10 +33,16 @@ pub struct PlanRenderer<'g, 'p> {
 }
 
 impl<'g, 'p> PlanRenderer<'g, 'p> {
+    #[must_use]
     pub fn new(user: Option<&'g ImportGraph<'p>>, project: &'g ImportGraph<'p>) -> Self {
         Self { user, project }
     }
 
+    /// Render a prompt followed by its recursively appended guidance.
+    ///
+    /// # Errors
+    /// Returns a diagnostic with the reference chain for cycles, unresolved
+    /// prompts, inaccessible assets and template errors.
     pub fn render(
         &self,
         reference: &ResolvedReference,
@@ -149,7 +155,7 @@ fn render_content(
         .content
         .origins
         .last()
-        .expect("effective prompt has a content origin");
+        .ok_or_else(|| Error::new(Code::ConfigInvalid, "prompt has no content origin"))?;
     let field: Vec<_> = origin.field.iter().map(String::as_str).collect();
     let (bundle, name, text, identity) = match &prompt.content.value {
         PromptContent::Inline(text) => (
@@ -180,11 +186,19 @@ fn render_content(
         let asset = loader(name).map_err(|error| {
             minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, error.to_string())
         })?;
-        loaded_sources.lock().unwrap().push(TemplateSource {
-            bundle: owner.clone(),
-            name: name.to_owned(),
-            identity: Some(asset.identity),
-        });
+        loaded_sources
+            .lock()
+            .map_err(|_| {
+                minijinja::Error::new(
+                    minijinja::ErrorKind::InvalidOperation,
+                    "template source lock poisoned",
+                )
+            })?
+            .push(TemplateSource {
+                bundle: owner.clone(),
+                name: name.to_owned(),
+                identity: Some(asset.identity),
+            });
         Ok(Some(minijinja::TemplateSource::new(asset.text)))
     });
     let template = env
@@ -193,7 +207,10 @@ fn render_content(
     let rendered = template
         .render(minijinja::value::Serde(context))
         .map_err(|error| template_error(&name, &error))?;
-    let sources = std::mem::take(&mut *sources.lock().unwrap());
+    let mut sources = sources
+        .lock()
+        .map_err(|_| Error::new(Code::ConfigInvalid, "template source lock poisoned"))?;
+    let sources = std::mem::take(&mut *sources);
     Ok((rendered, sources))
 }
 

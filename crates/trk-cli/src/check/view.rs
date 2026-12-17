@@ -32,7 +32,7 @@ pub(crate) enum CheckOutcome {
 }
 
 impl CheckOutcome {
-    pub fn recorded(result: CheckResult, execution: CheckExecution) -> Self {
+    pub(crate) fn recorded(result: CheckResult, execution: CheckExecution) -> Self {
         match result {
             CheckResult::Passed => Self::Passed(execution),
             CheckResult::PassWoken { .. } => Self::PassWoken(execution),

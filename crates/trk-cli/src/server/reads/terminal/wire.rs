@@ -62,7 +62,7 @@ async fn next(socket: &mut Socket) -> Result<Message> {
         match socket.next().await {
             Some(Ok(Message::Ping(_))) => socket.flush().await.map_err(|_| End::Unavailable)?,
             Some(Ok(Message::Pong(_))) => (),
-            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Err(End::Unavailable),
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(End::Unavailable),
             Some(Ok(msg)) => return Ok(msg),
         }
     }
@@ -103,7 +103,7 @@ pub(super) struct Control {
 }
 
 impl Control {
-    pub async fn connect(record: RexRun, block: String) -> Result<Self> {
+    pub(super) async fn connect(record: RexRun, block: String) -> Result<Self> {
         let encoded = record
             .endpoint
             .strip_prefix("unix://")
@@ -204,14 +204,14 @@ impl Control {
         Ok(session)
     }
 
-    pub async fn check(&mut self) -> Result<()> {
+    pub(super) async fn check(&mut self) -> Result<()> {
         if self.resolve().await? != self.session || identity(&self.path)? != self.inode {
             return Err(End::Unavailable);
         }
         Ok(())
     }
 
-    pub async fn attach(&mut self) -> Result<(Socket, TerminalDemux)> {
+    pub(super) async fn attach(&mut self) -> Result<(Socket, TerminalDemux)> {
         self.call("session.attach", json!({"session_id":self.session}))
             .await?;
         // Rex only permits describe_block after session.attach. Availability
@@ -260,11 +260,11 @@ impl Control {
         if welcome.len() != 32 || welcome[0] != 0x81 {
             return Err(End::Incompatible);
         }
-        let nonce = u64::from_le_bytes(welcome[24..].try_into().unwrap());
+        let nonce = u64::from_le_bytes(welcome[24..].try_into().map_err(|_| End::Incompatible)?);
         Ok((data, TerminalDemux::new(nonce, self.client.clone())))
     }
 
-    pub async fn input(&mut self, attempt: &Attempt, input: Input) -> Result<()> {
+    pub(super) async fn input(&mut self, attempt: &Attempt, input: Input) -> Result<()> {
         match input {
             Input::Resize { cols, rows } => {
                 let result = self
@@ -274,7 +274,7 @@ impl Control {
                     )
                     .await?;
                 let owners = &result["blocks"];
-                if !owners.as_array().is_some_and(|a| a.len() == 1)
+                if owners.as_array().is_none_or(|a| a.len() != 1)
                     || owners[0]["block_id"] != self.block
                     || owners[0]["owner"] != self.client
                 {
@@ -311,7 +311,7 @@ impl Control {
         Ok(())
     }
 
-    pub async fn close(&mut self) {
+    pub(super) async fn close(&mut self) {
         close(&mut self.socket).await;
     }
 }

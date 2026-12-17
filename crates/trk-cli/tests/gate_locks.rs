@@ -1,4 +1,9 @@
 //! Manual queue admission across two independent repositories in one installation.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -93,7 +98,7 @@ concurrency = 6
 
 // Every handler remains observable until the test releases it. The timeout is
 // only a deadlock watchdog, never a signal that a contender was excluded.
-const HANDLER: &str = r#"#!/usr/bin/env python3
+const HANDLER: &str = r"#!/usr/bin/env python3
 import json, sys, time
 from pathlib import Path
 
@@ -106,7 +111,7 @@ while not (home / (issue + '.release')).exists() and not (home / 'finish').exist
         sys.exit('barrier timed out: ' + issue)
     time.sleep(0.02)
 print(json.dumps({'protocol': 'gate-v1', 'outcome': 'pending', 'summary': 'Checked', 'facts': {}}))
-"#;
+";
 
 struct Fixture(tempfile::TempDir);
 

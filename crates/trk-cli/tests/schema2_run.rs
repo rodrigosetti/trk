@@ -1,4 +1,10 @@
 //! Controlled end-to-end execution of the same plans exposed by diagnostics.
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,10 +51,10 @@ impl Fixture {
         };
         fixture.ok(&["install", "--minimal"]);
         fixture.configure(false);
-        fixture.id = fixture.ok(&["create", "--repo", ".", "Original report"])["id"]
+        fixture.ok(&["create", "--repo", ".", "Original report"])["id"]
             .as_str()
             .unwrap()
-            .to_owned();
+            .clone_into(&mut fixture.id);
         // Retained pre-schema-2 issues remain readable and launchable without
         // inventing named answers or supporting a legacy configuration mode.
         rusqlite::Connection::open(fixture.root.join(".trk/trk.db"))
@@ -472,16 +478,16 @@ fn difficulty_and_config_edits_only_change_subsequent_launch_snapshots() {
         );
         let preview = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
         assert_compute(&preview, difficulty, profile, model, reasoning);
-        let launched = fixture.ok(&["run", &fixture.id, "--foreground", "--full"]);
-        assert_compute(&launched["plan"], difficulty, profile, model, reasoning);
+        let receipt = fixture.ok(&["run", &fixture.id, "--foreground", "--full"]);
+        assert_compute(&receipt["plan"], difficulty, profile, model, reasoning);
         let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
         assert!(actual.ends_with(&format!("--effort\n{reasoning}\n{model}\n")));
         let history = fixture.ok(&["show", &fixture.id, "--verbose", "--with", "claims"]);
         let snapshots = history["launches"].as_array().unwrap();
         assert_eq!(&snapshots[..launches.len()], launches.as_slice());
         let latest = snapshots.last().unwrap();
-        assert_eq!(latest["actor"], launched["actor"]);
-        assert_eq!(latest["plan"], launched["plan"]);
+        assert_eq!(latest["actor"], receipt["actor"]);
+        assert_eq!(latest["plan"], receipt["plan"]);
         assert_eq!(
             latest["plan"]["execution"]["argv"],
             preview["execution"]["argv"]
@@ -1489,13 +1495,13 @@ fn compact_delivery_reports_transport_only_and_retains_redacted_large_diagnostic
             );
         }
         std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-        let launched = fixture.ok(&["run", &fixture.id]);
+        let receipt = fixture.ok(&["run", &fixture.id]);
         let history = fixture.ok(&["show", &fixture.id, "--verbose"]);
         let saved = &history["launches"][0]["plan"];
-        assert_compact_receipt(&launched, saved, "started");
-        assert_eq!(launched["briefing_sent"], delivery == "sent");
+        assert_compact_receipt(&receipt, saved, "started");
+        assert_eq!(receipt["briefing_sent"], delivery == "sent");
         assert_eq!(
-            launched["briefing_delivery"],
+            receipt["briefing_delivery"],
             if delivery == "sent" {
                 "launcher_delivered"
             } else {
@@ -1503,30 +1509,30 @@ fn compact_delivery_reports_transport_only_and_retains_redacted_large_diagnostic
             }
         );
         for unsupported in ["acknowledged", "completed"] {
-            assert!(launched.get(unsupported).is_none());
+            assert!(receipt.get(unsupported).is_none());
         }
-        let receipt_bytes = serde_json::to_vec(&launched).unwrap();
+        let receipt_bytes = serde_json::to_vec(&receipt).unwrap();
         assert!(receipt_bytes.len() < 4_096);
-        assert!(!launched.to_string().contains(secret));
-        assert!(!launched.to_string().contains("launcher-diagnostic:"));
+        assert!(!receipt.to_string().contains(secret));
+        assert!(!receipt.to_string().contains("launcher-diagnostic:"));
         let log = fixture.ok(&["log", &fixture.id]);
         let retained = log
             .as_array()
             .unwrap()
             .iter()
             .map(|event| &event["payload"]["launch_delivery"])
-            .find(|event| event["run_id"] == launched["run_id"])
+            .find(|event| event["run_id"] == receipt["run_id"])
             .unwrap();
         assert_eq!(
             retained["launcher_output"],
             output.replace(secret, "[redacted]")
         );
         assert_eq!(retained["briefing_sent"], delivery == "sent");
-        assert_eq!(retained["warnings"], launched["warnings"]);
+        assert_eq!(retained["warnings"], receipt["warnings"]);
         assert!(!log.to_string().contains(secret));
         if delivery == "failed" {
             assert!(
-                launched["warnings"]
+                receipt["warnings"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -1538,7 +1544,7 @@ fn compact_delivery_reports_transport_only_and_retains_redacted_large_diagnostic
                     })
             );
         } else {
-            assert_eq!(launched["warnings"], json!([]));
+            assert_eq!(receipt["warnings"], json!([]));
         }
         if delivery == "sent" {
             assert!(

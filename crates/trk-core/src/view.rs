@@ -6,13 +6,17 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::error::Result;
-use crate::model::*;
+use crate::model::{Claim, Edge, Event, Issue, State};
 use crate::query;
 use crate::store::{CLAIM_COLS, Ctx, ISSUE_COLS, SESSION_CLAIM_FILTER, row_to_claim, row_to_issue};
 
 mod types;
 pub use types::*;
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each optional issue section can be requested independently"
+)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct With {
     pub deps: bool,
@@ -63,6 +67,9 @@ impl Ctx<'_> {
     }
 
     /// Resolve only the exact result identified by a claim's immediate cause.
+    ///
+    /// # Errors
+    /// Fails if a referenced gate result is missing or cannot be decoded.
     pub fn restoration_result(&self, cause: Option<&Value>) -> Result<Option<RestorationResult>> {
         let Some(cause) = cause else { return Ok(None) };
         let Some(result_id) = cause["result_id"].as_str() else {
@@ -79,6 +86,7 @@ impl Ctx<'_> {
 
     /// Readiness, unsatisfied incoming blockers, due state, done-only progress,
     /// and outgoing edges to non-closed higher-priority issues (not a readiness forecast).
+    #[must_use]
     pub fn derived(&self, issue: &Issue, blockers: &[Edge], blocks: &[Edge]) -> Derived {
         let blocked_by = if issue.blocker_mode.is_satisfied(blockers) {
             Vec::new()
@@ -118,6 +126,9 @@ impl Ctx<'_> {
     }
 
     /// The issue object: the shape `show --json` emits.
+    ///
+    /// # Errors
+    /// Propagates errors loading related records, the schedule or requested history.
     pub fn issue_view(&self, issue: &Issue, with: With) -> Result<IssueView> {
         let waiting = if issue.state == State::Waiting {
             self.check_schedule()?.waiting.remove(&issue.id)
@@ -201,12 +212,20 @@ impl Ctx<'_> {
         })
     }
 
+    /// Resolve an issue and render its requested sections as JSON.
+    ///
+    /// # Errors
+    /// Fails if the issue cannot be resolved, its data cannot be read or the view cannot be encoded.
     pub fn show(&self, id: &str, with: With) -> Result<Value> {
         let id = self.resolve_id(id)?;
         let issue = self.issue(&id)?;
-        Ok(json!(self.issue_view(&issue, with)?))
+        Ok(serde_json::to_value(self.issue_view(&issue, with)?)?)
     }
 
+    /// Read notes and amendments in event order.
+    ///
+    /// # Errors
+    /// Returns an error if the notes or their associated events cannot be read.
     pub fn notes(&self, id: &str) -> Result<Vec<Value>> {
         let mut st = self.conn.prepare(
             "SELECT n.seq, n.actor, n.at, n.body, n.amends, json_extract(e.payload, '$.wake')
@@ -228,6 +247,9 @@ impl Ctx<'_> {
     }
 
     /// Return the selected IDs in query order without hydrating issue details.
+    ///
+    /// # Errors
+    /// Fails for invalid query terms or ordering, an out-of-range limit or a database error.
     pub fn matching_issue_ids(
         &self,
         q: &str,
@@ -242,6 +264,9 @@ impl Ctx<'_> {
     }
 
     /// `trk list`: issues matching the query.
+    ///
+    /// # Errors
+    /// Fails if the selection is invalid or the matching issue views cannot be loaded.
     pub fn list(
         &self,
         q: &str,
@@ -253,6 +278,9 @@ impl Ctx<'_> {
 
     /// Resolve the explicit checkout in the same snapshot as the query.
     /// The issue graph remains global when computing readiness and dependencies.
+    ///
+    /// # Errors
+    /// Propagates errors resolving the checkout, compiling the selection or loading issue views.
     pub fn list_in_repository(
         &self,
         q: &str,
@@ -269,7 +297,7 @@ impl Ctx<'_> {
         let mut waiting = if issues.iter().any(|i| i.state == State::Waiting) {
             self.check_schedule()?.waiting
         } else {
-            Default::default()
+            std::collections::HashMap::new()
         };
         let mut out = vec![];
         for i in &issues {
@@ -305,14 +333,23 @@ impl Ctx<'_> {
             sql.push_str(" AND i.repository_id = ?");
             params.push(self.repository_id(checkout)?.into());
         }
-        sql.push_str(&format!(" ORDER BY {}", query::order_by(sort)?));
+        sql.push_str(" ORDER BY ");
+        sql.push_str(&query::order_by(sort)?);
         if let Some(n) = limit {
-            sql.push_str(&format!(" LIMIT {n}"));
+            sql.push_str(" LIMIT ?");
+            params.push(
+                i64::try_from(n)
+                    .map_err(|_| crate::error::bad_args("issue limit is too large"))?
+                    .into(),
+            );
         }
         Ok((sql, params))
     }
 
     /// Test one issue against the shared query without ordering, limits or hydration.
+    ///
+    /// # Errors
+    /// Returns an error if the query is invalid or cannot be evaluated.
     pub fn query_matches(&self, id: &str, q: &str) -> Result<bool> {
         let terms = query::parse(q)?;
         let mut compiled = query::compile(&terms, self)?;
@@ -330,12 +367,18 @@ impl Ctx<'_> {
     }
 
     /// `trk log`: the merged timeline of one issue.
+    ///
+    /// # Errors
+    /// Fails if the issue cannot be resolved or its events cannot be read.
     pub fn log(&self, id: &str) -> Result<Vec<Event>> {
         let id = self.resolve_id(id)?;
         self.events(&id)
     }
 
     /// Active and waiting agent sessions with their terminal and claim metadata.
+    ///
+    /// # Errors
+    /// Propagates errors loading agent claims, their restoration records or the waiting schedule.
     pub fn runs(&self) -> Result<Vec<RunView>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {CLAIM_COLS}, a.harness, a.meta, i.title
@@ -353,7 +396,7 @@ impl Ctx<'_> {
         let mut waiting = self.check_schedule()?.waiting;
         for row in rows {
             let (c, harness, meta, title) = row?;
-            let issue = c.issue_id.clone();
+            let issue = c.issue_id.as_str().to_owned();
             let state = if c.released_at.is_some() {
                 State::Waiting
             } else {
@@ -374,6 +417,9 @@ impl Ctx<'_> {
     }
 
     /// Issues counted by state.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot supply counts by state.
     pub fn counts(&self) -> Result<BTreeMap<String, i64>> {
         let mut st = self
             .conn

@@ -78,7 +78,7 @@ fn source<'a>(report: &'a Value, path: &Path) -> &'a Value {
         .unwrap()
         .iter()
         .find(|s| s["root"] == json!(path))
-        .unwrap_or_else(|| panic!("missing {path:?}: {}", report["blockers"]))
+        .unwrap_or_else(|| panic!("missing {}: {}", path.display(), report["blockers"]))
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn wal_inventory_reserves_namespaces_without_mutating_trackers() {
         p["destination"]["input_fingerprint"],
         repeated["destination"]["input_fingerprint"]
     );
-    assert!(before == [snapshot(&a), snapshot(&b), snapshot(&e.trk_dir())]);
+    assert_eq!(before, [snapshot(&a), snapshot(&b), snapshot(&e.trk_dir())]);
     assert_eq!(p["destination"]["contains_work"], true);
     assert_eq!(p["status"], "review", "{}", p["blockers"]);
     let sa = source(&p, &a);
@@ -224,7 +224,8 @@ fn prior_imports_are_translated_never_appended_or_retargeted() {
             });
         }
     }
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:test", false, |c| {
             c.record_import(token, source_a["fingerprint"].as_str().unwrap(), &mappings)
@@ -291,7 +292,7 @@ fn ownership_recovery_cycles_and_unresolved_edges_are_inspection_only() {
     drop(db);
     let before = snapshot(&a);
     let p = plan(&e, &[&a], "blocked");
-    assert!(snapshot(&a) == before);
+    assert_eq!(snapshot(&a), before);
     assert_eq!(source(&p, &a)["association"], "missing_checkout");
     assert_eq!(p["status"], "inspection_only");
     let errors = p["blockers"].to_string();
@@ -369,7 +370,7 @@ display = { fields = [], link_hosts = [] }
     drop(invalid_db);
     let before = snapshot(&a);
     let p = plan(&e, &[&a, &alias, &b, &invalid], "review");
-    assert!(before == snapshot(&a));
+    assert_eq!(before, snapshot(&a));
     assert!(!marker.exists());
     assert_eq!(p["sources"].as_array().unwrap().len(), 3);
     assert!(!p.to_string().contains(unlisted.to_str().unwrap()));

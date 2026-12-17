@@ -73,6 +73,11 @@ pub struct GatedWait {
 }
 
 impl GatedWait {
+    /// Check the pinned execution policy before accepting a gated wait.
+    ///
+    /// # Errors
+    /// Rejects missing identity, malformed inputs or context, incompatible pass
+    /// actions, invalid timing and invalid display schemas.
     pub fn validate(&self) -> Result<()> {
         let invalid = |message| Error::new(Code::InvalidField, message);
         if self.gate.trim().is_empty() || self.definition_fingerprint.trim().is_empty() {
@@ -134,6 +139,9 @@ impl Ctx<'_> {
     /// Reserve an execution before releasing the transaction. An unfinished
     /// reservation is returned as interrupted, never authorized for replay.
     /// The serialized runner must establish that the previous group is gone.
+    ///
+    /// # Errors
+    /// Rejects manual waits and propagates errors reading or recording an attempt.
     pub fn begin_gate_attempt(
         &self,
         id: &str,
@@ -189,6 +197,9 @@ impl Ctx<'_> {
     /// Current accepted wait only. Authored edits do not replace its identity;
     /// the acceptance revision remains pinned provenance, not a freshness check.
     /// Historical snapshots remain addressable by ID.
+    ///
+    /// # Errors
+    /// Fails if the issue is unknown or its acceptance record cannot be read or decoded.
     pub fn accepted_wait(&self, id: &str) -> Result<Option<AcceptedWait>> {
         if self.issue(id)?.state != State::Waiting {
             return Ok(None);
@@ -200,6 +211,10 @@ impl Ctx<'_> {
         wait_id.map(|id| self.wait_record(&id)).transpose()
     }
 
+    /// Load an acceptance by its immutable wait ID, including its original claim.
+    ///
+    /// # Errors
+    /// Fails for an unknown wait, an invalid snapshot or a database read error.
     pub fn wait_record(&self, wait_id: &str) -> Result<AcceptedWait> {
         let (snapshot, claim): (String, Option<i64>) = self
             .conn
@@ -298,7 +313,7 @@ impl Ctx<'_> {
             .map_err(|e| Error::new(Code::Internal, e.to_string()))?;
         let obligations = match &payload {
             WaitPayload::Gated { gate } => gate.obligations.clone(),
-            _ => {
+            WaitPayload::Manual => {
                 json!({"issue_type": issue.issue_type, "run": run, "selected_plan": selected_plan})
             }
         };
@@ -322,6 +337,10 @@ impl Ctx<'_> {
 
     /// Append one completed observation with runner-owned time. A replaced wait
     /// records nothing. Attempts cannot be replayed under another ID.
+    ///
+    /// # Errors
+    /// Rejects manual waits, invalid attempt IDs, timestamps or evidence, and
+    /// propagates storage errors, including duplicate attempts.
     pub fn record_gate_result(
         &self,
         id: &str,
@@ -335,6 +354,10 @@ impl Ctx<'_> {
 
     /// Trusted runner entry point: capabilities must come from independently
     /// pinned executors, not from the presentation handler's result.
+    ///
+    /// # Errors
+    /// Rejects manual waits, blank or reused attempt IDs, invalid or future
+    /// start times and invalid evidence. Propagates snapshot and storage errors.
     pub fn record_attested_gate_result(
         &self,
         id: &str,
@@ -403,6 +426,10 @@ impl Ctx<'_> {
         Ok(Some(record))
     }
 
+    /// Read a saved observation together with its latest disposition and delivery.
+    ///
+    /// # Errors
+    /// Fails if the result is missing or its records cannot be read or decoded.
     pub fn gate_result(&self, result_id: &str) -> Result<GateResultRecord> {
         let snapshot: String = self
             .conn
@@ -436,6 +463,10 @@ impl Ctx<'_> {
         Ok(record)
     }
 
+    /// Read the most recently recorded result of this exact wait.
+    ///
+    /// # Errors
+    /// Fails if the result lookup fails or the selected result is unreadable.
     pub fn latest_gate_result(&self, wait_id: &str) -> Result<Option<GateResultRecord>> {
         let result: Option<String> = self
             .conn
@@ -450,6 +481,9 @@ impl Ctx<'_> {
 
     /// Historical evidence from the latest acceptance only. A newer manual or
     /// unobserved wait must never inherit an older gate's outcome.
+    ///
+    /// # Errors
+    /// Propagates errors looking up the latest acceptance and loading its result.
     pub fn issue_gate_result(&self, id: &str) -> Result<Option<GateResultRecord>> {
         let wait: Option<String> = self
             .conn
@@ -467,6 +501,10 @@ impl Ctx<'_> {
 
     /// Persist delivery independently of the observed condition. A late delivery
     /// refers only to its restored claim and cannot rewrite a later observation.
+    ///
+    /// # Errors
+    /// Rejects unknown statuses, imported claims and claims without a restoration
+    /// cause. Propagates errors writing the event and delivery record.
     pub fn record_wait_delivery(
         &self,
         id: &str,

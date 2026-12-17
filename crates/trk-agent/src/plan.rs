@@ -2,6 +2,7 @@
 //! paths and Git facts; compiling never discovers executables or prepares a session.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, Serializer};
@@ -177,19 +178,31 @@ impl RunPlan {
             match integration {
                 Integration::Stdio { env, .. } => secrets.extend(env.values().map(String::as_str)),
                 Integration::Http { headers, .. } => {
-                    secrets.extend(headers.values().map(String::as_str))
+                    secrets.extend(headers.values().map(String::as_str));
                 }
             }
         }
         secrets.extend(self.execution.env.values().map(String::as_str));
         secrets.retain(|value| !value.is_empty());
         secrets.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
+        let patterns = secrets
+            .into_iter()
+            .map(|secret| serde_json::to_string(secret).map(|encoded| (secret, encoded)))
+            .collect::<serde_json::Result<Vec<_>>>();
         let redact = |source: &str| {
+            // Never expose a command or path if we cannot build every redaction pattern.
+            let Ok(patterns) = &patterns else {
+                return "[redacted]".to_owned();
+            };
             let mut output = source.to_owned();
-            for secret in &secrets {
-                let encoded = serde_json::to_string(secret).expect("string serialization");
-                output = output.replace(&encoded[1..encoded.len() - 1], "[redacted]");
-                output = output.replace(secret, "[redacted]");
+            for (secret, encoded) in patterns {
+                let escaped = &encoded[1..encoded.len() - 1];
+                if escaped != *secret && output.contains(escaped) {
+                    output = output.replace(escaped, "[redacted]");
+                }
+                if output.contains(*secret) {
+                    output = output.replace(*secret, "[redacted]");
+                }
             }
             output
         };
@@ -259,7 +272,6 @@ pub struct RunSelection<'g> {
     integrations: BTreeMap<trk_core::config_v2::Name, Integration>,
     workflow_ref: &'g ResolvedReference,
     workflow: &'g EffectiveWorkflow,
-    workspace: Workspace,
     workspace_plan: WorkspacePlan,
     binding: Option<&'g Field<EffectiveLandingBinding>>,
     landing: Option<(&'g ResolvedReference, &'g EffectiveLanding)>,
@@ -275,7 +287,15 @@ pub struct RunSelection<'g> {
     adapter: Harness,
 }
 
-fn graph_error(error: GraphError) -> Error {
+struct RenderedPrompt {
+    issue: Value,
+    instructions: String,
+    briefing: String,
+    fragments: Vec<RenderedFragment>,
+    context: Value,
+}
+
+fn graph_error(error: &GraphError) -> Error {
     Error::new(Code::ConfigInvalid, error.to_string())
 }
 
@@ -291,7 +311,7 @@ fn briefing_prefix(text: &str, max_bytes: usize) -> &str {
 fn append_briefing_history(briefing: &mut String, issue: &Value, epics: &[Epic]) {
     let assigned = issue["epic"].as_str();
     if let Some(name) = assigned {
-        briefing.push_str(&format!("\nEpic: `{name}`\n"));
+        let _ = writeln!(briefing, "\nEpic: `{name}`");
         if let Some(epic) = epics.iter().find(|epic| epic.name == name) {
             let description = briefing_prefix(&epic.description, 1024);
             briefing.push_str("- ");
@@ -303,7 +323,7 @@ fn append_briefing_history(briefing: &mut String, issue: &Value, epics: &[Epic])
             briefing.push('\n');
             let omitted = epic.description.len() - description.len();
             if omitted > 0 {
-                briefing.push_str(&format!("Epic description: {omitted} bytes omitted.\n"));
+                let _ = writeln!(briefing, "Epic description: {omitted} bytes omitted.");
             }
         }
     }
@@ -311,15 +331,18 @@ fn append_briefing_history(briefing: &mut String, issue: &Value, epics: &[Epic])
         .iter()
         .filter(|epic| Some(epic.name.as_str()) != assigned)
         .count();
-    briefing.push_str(&format!(
-        "\n{omitted_epics} other active epics omitted. Full epic catalog (including archived assigned epics): `trk epic list --all --json`.\n"
-    ));
+    let _ = writeln!(
+        briefing,
+        "\n{omitted_epics} other active epics omitted. Full epic catalog (including archived assigned epics): `trk epic list --all --json`."
+    );
     if let Some(notes) = issue["notes"].as_array().filter(|notes| !notes.is_empty()) {
         let start = notes.len().saturating_sub(3);
-        briefing.push_str(&format!(
-            "\n## Recent handoff\n\nLatest {} of {} notes, oldest first; {start} older notes omitted. Omitted history has not been reviewed.\n",
-            notes.len() - start, notes.len()
-        ));
+        let _ = writeln!(
+            briefing,
+            "\n## Recent handoff\n\nLatest {} of {} notes, oldest first; {start} older notes omitted. Omitted history has not been reviewed.",
+            notes.len() - start,
+            notes.len()
+        );
         for note in &notes[start..] {
             briefing.push('\n');
             for (key, limit, suffix) in [
@@ -332,20 +355,21 @@ fn append_briefing_history(briefing: &mut String, issue: &Value, epics: &[Epic])
                 briefing.push_str(prefix);
                 let omitted = text.len() - prefix.len();
                 if omitted > 0 {
-                    briefing.push_str(&format!(" [truncated: {omitted} bytes omitted]"));
+                    let _ = write!(briefing, " [truncated: {omitted} bytes omitted]");
                 }
                 briefing.push_str(suffix);
             }
         }
-        briefing.push_str(&format!(
-            "\nFull notes, including omitted content: `trk show {} --with notes --json`.\n",
+        let _ = writeln!(
+            briefing,
+            "\nFull notes, including omitted content: `trk show {} --with notes --json`.",
             issue["id"].as_str().unwrap_or("")
-        ));
+        );
     }
 }
 
 fn invalid(reference: &ResolvedReference, message: impl Into<String>) -> Error {
-    graph_error(GraphError {
+    graph_error(&GraphError {
         origin: Some(Box::new(reference.origin.clone())),
         import_chain: reference.import_chain.clone(),
         message: format!("{:?}: {}", reference.identity, message.into()),
@@ -353,6 +377,7 @@ fn invalid(reference: &ResolvedReference, message: impl Into<String>) -> Error {
 }
 
 impl<'g, 'p> Compiler<'g, 'p> {
+    #[must_use]
     pub fn new(
         catalog: &'g Catalog,
         user: Option<&'g ImportGraph<'p>>,
@@ -365,12 +390,16 @@ impl<'g, 'p> Compiler<'g, 'p> {
         }
     }
 
-    fn graph(&self, bundle: &BundleId) -> &'g ImportGraph<'p> {
+    fn graph(&self, bundle: &BundleId) -> Result<&'g ImportGraph<'p>> {
         if self.project.bundles().any(|(id, _)| id == bundle) {
-            return self.project;
+            return Ok(self.project);
         }
-        self.user
-            .expect("catalog and compiler use the same import graphs")
+        self.user.ok_or_else(|| {
+            Error::new(
+                Code::ConfigInvalid,
+                format!("missing import graph for {bundle:?}"),
+            )
+        })
     }
 
     fn override_reference(
@@ -387,22 +416,26 @@ impl<'g, 'p> Compiler<'g, 'p> {
             .unwrap_or(self.project);
         graph
             .resolve(&graph.root, kind, spelling, &[flag])
-            .map_err(graph_error)
+            .map_err(|error| graph_error(&error))
     }
 
+    /// Select resources and render an executable plan for the supplied session.
+    ///
+    /// # Errors
+    /// Propagates binding, workspace, prompt and adapter errors from
+    /// [`Self::select`] and [`Self::render`].
     pub fn compile(&self, input: CompileInput<'_>) -> Result<RunPlan> {
         let selection = self.select(&input)?;
         self.render(&selection, input)
     }
 
-    /// Resolve stable bindings without interpreting identity-dependent templates.
-    pub fn select(&self, input: &CompileInput<'_>) -> Result<RunSelection<'g>> {
-        let paths = input.session.paths;
+    fn validate_paths(session: &SessionContext<'_>) -> Result<()> {
+        let paths = session.paths;
         let repository = paths.repository.as_ref();
         for path in [
             paths.project_root.as_path(),
             &paths.session_dir,
-            input.session.trk_bin,
+            session.trk_bin,
         ]
         .into_iter()
         .chain(
@@ -420,60 +453,24 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 ));
             }
         }
-        let issue_type = input.issue["type"].as_str().ok_or_else(|| {
-            Error::new(Code::ConfigInvalid, "issue.type must name an active type")
-        })?;
-        // One input snapshot drives selection, prompt context and retained provenance.
-        // Missing/null stays absent; default compute never authors an estimate.
-        let difficulty =
-            Option::<Difficulty>::deserialize(&input.issue["difficulty"]).map_err(|error| {
-                Error::new(
-                    Code::ConfigInvalid,
-                    format!("invalid issue.difficulty: {error}"),
-                )
-            })?;
-        let (active, issue_type_def) = self
-            .catalog
-            .select_for_filing(Some(issue_type), repository.is_some())
-            .map_err(graph_error)?;
-        let route = &active.route.value;
-        let agent_ref = input
-            .overrides
-            .agent
-            .as_deref()
-            .map(|name| self.override_reference(name, ResourceKind::Agent, "--agent"))
-            .transpose()?
-            .unwrap_or_else(|| route.agent.clone());
-        let agent_def = Resolver::new(self.graph(&agent_ref.identity.bundle))
-            .agent(&agent_ref)
-            .map_err(graph_error)?;
-        let tools = agent_def
-            .tools
-            .as_ref()
-            .ok_or_else(|| {
-                invalid(
-                    &agent_ref,
-                    "agent requires a declared/inherited tool policy; no unrestricted fallback",
-                )
-            })?
-            .value
-            .clone();
-        let integrations = agent_def
-            .integrations
-            .as_ref()
-            .map(|field| field.value.clone())
-            .unwrap_or_default();
-        let workflow_ref = &route.workflow;
-        let workflow = &self.catalog.resources.workflows[&workflow_ref.identity];
+        Ok(())
+    }
+
+    fn workspace_plan(
+        paths: &RunPaths<'_>,
+        workflow_ref: &ResolvedReference,
+        workflow: &EffectiveWorkflow,
+    ) -> Result<WorkspacePlan> {
+        let repository = paths.repository.as_ref();
         let workspace = workflow
             .workspace
             .as_ref()
-            .expect("catalog validates workflow")
+            .ok_or_else(|| invalid(workflow_ref, "workflow requires a workspace"))?
             .value;
         let deliverable = workflow
             .deliverable
             .as_ref()
-            .expect("catalog validates workflow")
+            .ok_or_else(|| invalid(workflow_ref, "workflow requires a deliverable"))?
             .value;
         let (cwd, worktree) = match (workspace, repository) {
             (Workspace::IssueWorktree, Some(repo)) => {
@@ -510,83 +507,17 @@ impl<'g, 'p> Compiler<'g, 'p> {
         } else {
             None
         };
-        let workspace_plan = WorkspacePlan {
+        Ok(WorkspacePlan {
             kind: workspace,
             deliverable,
             cwd,
             worktree,
             configuration,
-        };
-        let binding = self.catalog.bindings.get(&workflow_ref.identity);
-        let landing = binding.map(|binding| {
-            let reference = &binding.value.landing;
-            (
-                reference,
-                &self.catalog.resources.landings[&reference.identity],
-            )
-        });
-        let landing_kind =
-            landing.and_then(|(_, resource)| resource.kind.as_ref().map(|field| field.value));
-        let gates = match input.session.gate_discovery.clone() {
-            Some(discovery) => discovery,
-            None => gate_discovery::discover(
-                self.catalog,
-                input.issue["id"].as_str().unwrap_or_default(),
-                workflow_ref,
-                landing.map(|(reference, _)| reference),
-                &GateWorkspace::default(),
-            )
-            .map_err(graph_error)?,
-        };
-        let compute_selection = match difficulty {
-            Some(Difficulty::Small) => self.catalog.compute.small.as_ref(),
-            Some(Difficulty::Standard) => self.catalog.compute.standard.as_ref(),
-            Some(Difficulty::Hard) => self.catalog.compute.hard.as_ref(),
-            None => None,
-        }
-        .or(self.catalog.compute.default.as_ref());
-        let compute_ref = input
-            .overrides
-            .compute
-            .as_deref()
-            .map(|name| self.override_reference(name, ResourceKind::Compute, "compute override"))
-            .transpose()?
-            .or_else(|| compute_selection.map(|field| field.value.clone()))
-            .ok_or_else(|| {
-                Error::new(
-                    Code::ConfigInvalid,
-                    "no default compute selection; set [compute] default to a compute profile reference",
-                )
-            })?;
-        let compute_def = Resolver::new(self.graph(&compute_ref.identity.bundle))
-            .compute(&compute_ref)
-            .map_err(graph_error)?;
-        let harness_ref = input
-            .overrides
-            .harness
-            .as_deref()
-            .map(|name| self.override_reference(name, ResourceKind::Harness, "--harness"))
-            .transpose()?
-            .or_else(|| {
-                compute_def
-                    .harness
-                    .as_ref()
-                    .map(|field| field.value.clone())
-            })
-            .ok_or_else(|| invalid(&compute_ref, "compute profile requires a harness"))?;
-        let harness_def = Resolver::new(self.graph(&harness_ref.identity.bundle))
-            .harness(&harness_ref)
-            .map_err(graph_error)?;
-        let model = input
-            .overrides
-            .model
-            .clone()
-            .or_else(|| compute_def.model.as_ref().map(|field| field.value.clone()));
-        let reasoning = input
-            .overrides
-            .reasoning
-            .or_else(|| compute_def.reasoning.as_ref().map(|field| field.value));
-        let adapter = Harness {
+        })
+    }
+
+    fn adapter(harness_def: &EffectiveHarness) -> Harness {
+        Harness {
             command: harness_def
                 .command
                 .as_ref()
@@ -617,19 +548,149 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 .map(|field| field.value.clone()),
             briefing: harness_def.briefing.as_ref().map(|field| field.value),
             ..Harness::default()
+        }
+    }
+
+    /// Resolve stable bindings without interpreting identity-dependent templates.
+    ///
+    /// # Errors
+    /// Rejects invalid session paths, issue types or difficulty, missing or
+    /// incompatible resources, invalid workspace choices and gate discovery failures.
+    pub fn select(&self, input: &CompileInput<'_>) -> Result<RunSelection<'g>> {
+        Self::validate_paths(&input.session)?;
+        let paths = input.session.paths;
+        let issue_type = input.issue["type"].as_str().ok_or_else(|| {
+            Error::new(Code::ConfigInvalid, "issue.type must name an active type")
+        })?;
+        // One input snapshot drives selection, prompt context and retained provenance.
+        // Missing/null stays absent; default compute never authors an estimate.
+        let difficulty =
+            Option::<Difficulty>::deserialize(&input.issue["difficulty"]).map_err(|error| {
+                Error::new(
+                    Code::ConfigInvalid,
+                    format!("invalid issue.difficulty: {error}"),
+                )
+            })?;
+        let (active, issue_type_def) = self
+            .catalog
+            .select_for_filing(Some(issue_type), paths.repository.is_some())
+            .map_err(|error| graph_error(&error))?;
+        let route = &active.route.value;
+        let agent_ref = input
+            .overrides
+            .agent
+            .as_deref()
+            .map(|name| self.override_reference(name, ResourceKind::Agent, "--agent"))
+            .transpose()?
+            .unwrap_or_else(|| route.agent.clone());
+        let agent = Resolver::new(self.graph(&agent_ref.identity.bundle)?)
+            .agent(&agent_ref)
+            .map_err(|error| graph_error(&error))?;
+        let tools = agent
+            .tools
+            .as_ref()
+            .ok_or_else(|| {
+                invalid(
+                    &agent_ref,
+                    "agent requires a declared/inherited tool policy; no unrestricted fallback",
+                )
+            })?
+            .value
+            .clone();
+        let integrations = agent
+            .integrations
+            .as_ref()
+            .map(|field| field.value.clone())
+            .unwrap_or_default();
+        let workflow_ref = &route.workflow;
+        let workflow = self
+            .catalog
+            .resources
+            .workflows
+            .get(&workflow_ref.identity)
+            .ok_or_else(|| invalid(workflow_ref, "workflow not found in catalog"))?;
+        let workspace_plan = Self::workspace_plan(paths, workflow_ref, workflow)?;
+        let binding = self.catalog.bindings.get(&workflow_ref.identity);
+        let landing = binding
+            .map(|binding| {
+                let reference = &binding.value.landing;
+                let resource = self
+                    .catalog
+                    .resources
+                    .landings
+                    .get(&reference.identity)
+                    .ok_or_else(|| invalid(reference, "landing not found in catalog"))?;
+                Ok::<_, Error>((reference, resource))
+            })
+            .transpose()?;
+        let landing_kind =
+            landing.and_then(|(_, resource)| resource.kind.as_ref().map(|field| field.value));
+        let gates = match input.session.gate_discovery.clone() {
+            Some(discovery) => discovery,
+            None => gate_discovery::discover(
+                self.catalog,
+                input.issue["id"].as_str().unwrap_or_default(),
+                workflow_ref,
+                landing.map(|(reference, _)| reference),
+                &GateWorkspace::default(),
+            )
+            .map_err(|error| graph_error(&error))?,
         };
+        let compute_selection = match difficulty {
+            Some(Difficulty::Small) => self.catalog.compute.small.as_ref(),
+            Some(Difficulty::Standard) => self.catalog.compute.standard.as_ref(),
+            Some(Difficulty::Hard) => self.catalog.compute.hard.as_ref(),
+            None => None,
+        }
+        .or(self.catalog.compute.default.as_ref());
+        let compute_ref = input
+            .overrides
+            .compute
+            .as_deref()
+            .map(|name| self.override_reference(name, ResourceKind::Compute, "compute override"))
+            .transpose()?
+            .or_else(|| compute_selection.map(|field| field.value.clone()))
+            .ok_or_else(|| {
+                Error::new(
+                    Code::ConfigInvalid,
+                    "no default compute selection; set [compute] default to a compute profile reference",
+                )
+            })?;
+        let compute = Resolver::new(self.graph(&compute_ref.identity.bundle)?)
+            .compute(&compute_ref)
+            .map_err(|error| graph_error(&error))?;
+        let harness_ref = input
+            .overrides
+            .harness
+            .as_deref()
+            .map(|name| self.override_reference(name, ResourceKind::Harness, "--harness"))
+            .transpose()?
+            .or_else(|| compute.harness.as_ref().map(|field| field.value.clone()))
+            .ok_or_else(|| invalid(&compute_ref, "compute profile requires a harness"))?;
+        let harness = Resolver::new(self.graph(&harness_ref.identity.bundle)?)
+            .harness(&harness_ref)
+            .map_err(|error| graph_error(&error))?;
+        let model = input
+            .overrides
+            .model
+            .clone()
+            .or_else(|| compute.model.as_ref().map(|field| field.value.clone()));
+        let reasoning = input
+            .overrides
+            .reasoning
+            .or_else(|| compute.reasoning.as_ref().map(|field| field.value));
+        let adapter = Self::adapter(&harness);
         Ok(RunSelection {
             issue_type: issue_type.into(),
             difficulty,
             active,
             issue_type_def,
             agent_ref,
-            agent_def,
+            agent_def: agent,
             tools,
             integrations,
             workflow_ref,
             workflow,
-            workspace,
             workspace_plan,
             binding,
             landing,
@@ -637,44 +698,35 @@ impl<'g, 'p> Compiler<'g, 'p> {
             gates,
             compute_selection,
             compute_ref,
-            compute_def,
+            compute_def: compute,
             harness_ref,
-            harness_def,
+            harness_def: harness,
             model,
             reasoning,
             adapter,
         })
     }
 
-    /// Lower only the selected resources with the supplied session identity.
-    pub fn render(&self, selection: &RunSelection<'g>, input: CompileInput<'_>) -> Result<RunPlan> {
+    fn render_prompt(
+        &self,
+        selection: &RunSelection<'g>,
+        input: &CompileInput<'_>,
+        gates: &GateDiscovery,
+    ) -> Result<RenderedPrompt> {
         let RunSelection {
             issue_type,
-            difficulty,
-            active,
             issue_type_def,
             agent_ref,
             agent_def,
-            tools,
-            integrations,
             workflow_ref,
             workflow,
-            workspace,
             workspace_plan,
-            binding,
             landing,
             landing_kind,
-            gates,
-            compute_selection,
-            compute_ref,
-            compute_def,
             harness_ref,
-            harness_def,
-            model,
-            reasoning,
-            adapter,
+            ..
         } = selection;
-        let gates = input.session.gate_discovery.as_ref().unwrap_or(gates);
+        let workspace = workspace_plan.kind;
         let deliverable = workspace_plan.deliverable;
         let settings = &self.catalog.settings;
         let session = &input.session;
@@ -699,12 +751,16 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 "actor": session.actor, "harness": harness_ref.identity.name,
                 "fold_instructions": true, "instructions": null,
             }),
-        );
+        )?;
+        let issue = context
+            .get_mut("issue")
+            .filter(|issue| issue.is_object())
+            .ok_or_else(|| Error::new(Code::ConfigInvalid, "prompt issue must be an object"))?;
         // Retain a stored association verbatim. Synthetic previews have no
         // stored issue, so describe only the checkout selected for the sample.
         match (input.issue.get("repository"), repository) {
             (None, _) => {
-                context["issue"]["repository"] = project.map_or(
+                issue["repository"] = project.map_or(
                     Value::Null,
                     |root| json!({"id": null, "primary_root": root}),
                 );
@@ -741,10 +797,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
             .map(|fragment| fragment.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let issue = context
-            .get_mut("issue")
-            .expect("shared issue context")
-            .take();
+        let issue = context["issue"].take();
         let mut briefing = format!(
             "Work on {} \"{}\".\n\n{}\n",
             issue["id"].as_str().unwrap_or(""),
@@ -757,11 +810,16 @@ impl<'g, 'p> Compiler<'g, 'p> {
             briefing.push_str(&instructions);
         }
         if let Some(target) = &workspace_plan.configuration {
-            briefing.push_str(&format!(
+            let _ = write!(
+                briefing,
                 "\n\nTracker configuration scope: only the {} manifest {}. The working directory is not a grant to edit other files.",
-                if repository.is_some() { "repository" } else { "user" },
+                if repository.is_some() {
+                    "repository"
+                } else {
+                    "user"
+                },
                 target.display()
-            ));
+            );
         }
         briefing.push_str("\n\n");
         briefing.push_str(&gates.briefing());
@@ -770,9 +828,43 @@ impl<'g, 'p> Compiler<'g, 'p> {
             briefing.push_str(note);
         }
         prompt::append_tag_instructions(&mut briefing, &issue, &settings.tags)?;
+        Ok(RenderedPrompt {
+            issue,
+            instructions,
+            briefing,
+            fragments,
+            context,
+        })
+    }
+
+    fn lower_harness(
+        selection: &RunSelection<'g>,
+        input: &CompileInput<'_>,
+        prompt: &mut RenderedPrompt,
+    ) -> Result<LoweredHarness> {
+        let RunSelection {
+            agent_ref,
+            agent_def,
+            harness_ref,
+            adapter,
+            tools,
+            integrations,
+            model,
+            reasoning,
+            ..
+        } = selection;
+        let session = &input.session;
+        let paths = session.paths;
+        let RenderedPrompt {
+            issue,
+            instructions,
+            briefing,
+            context,
+            ..
+        } = prompt;
         let object = context
             .as_object_mut()
-            .expect("rendering context is an object");
+            .ok_or_else(|| Error::new(Code::ConfigInvalid, "prompt variables must be an object"))?;
         object.insert("agent".into(), json!(agent_ref.identity.name));
         object.insert("issue".into(), json!(issue["id"]));
         object.insert("name".into(), json!(session.terminal));
@@ -803,22 +895,23 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 "a managed session requires an absolute TRK_HOME",
             ));
         }
-        let mut trk_env = json!(session.trk_env);
-        trk_env
-            .as_object_mut()
-            .unwrap()
-            .remove("TRK_AUTHORITY_GENERATION");
-        trk_env["TRK_ACTOR"] = json!(session.actor);
-        trk_env["TRK_ISSUE"] = json!(issue["id"]);
-        trk_env["TRK_AGENT"] = json!(agent_ref.identity.name);
-        object.insert("trk_env".into(), trk_env);
+        let mut trk_env: serde_json::Map<_, _> = session
+            .trk_env
+            .iter()
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        trk_env.remove("TRK_AUTHORITY_GENERATION");
+        trk_env.insert("TRK_ACTOR".into(), json!(session.actor));
+        trk_env.insert("TRK_ISSUE".into(), json!(issue["id"]));
+        trk_env.insert("TRK_AGENT".into(), json!(agent_ref.identity.name));
+        object.insert("trk_env".into(), Value::Object(trk_env));
         let mut execution = plan_harness::lower(LowerInput {
             adapter,
             tools,
             integrations,
             model: model.as_deref(),
             reasoning: *reasoning,
-            context: &context,
+            context,
         })
         .map_err(|error| {
             invalid(
@@ -831,11 +924,13 @@ impl<'g, 'p> Compiler<'g, 'p> {
             )
             .with_detail("overrides", json!(input.overrides))
         })?;
-        let cli_dir = session
-            .trk_bin
-            .parent()
-            .expect("absolute trk binary has a parent");
-        let inherited_path = execution.env.get("PATH").map(String::as_str).unwrap_or("");
+        let cli_dir = session.trk_bin.parent().ok_or_else(|| {
+            Error::new(
+                Code::ConfigInvalid,
+                "trk binary requires a parent directory",
+            )
+        })?;
+        let inherited_path = execution.env.get("PATH").map_or("", String::as_str);
         let paths =
             std::iter::once(cli_dir.to_path_buf()).chain(std::env::split_paths(inherited_path));
         let path = std::env::join_paths(paths).map_err(|error| {
@@ -844,6 +939,20 @@ impl<'g, 'p> Compiler<'g, 'p> {
         execution
             .env
             .insert("PATH".into(), path.to_string_lossy().into_owned());
+        Ok(execution)
+    }
+
+    fn candidates(
+        &self,
+        selection: &RunSelection<'g>,
+    ) -> Result<(Vec<AvailabilityCandidate>, Vec<LauncherCandidate>)> {
+        let RunSelection {
+            harness_ref,
+            integrations,
+            landing_kind,
+            ..
+        } = selection;
+        let settings = &self.catalog.settings;
         let mut availability = vec![AvailabilityCandidate {
             kind: AvailabilityKind::Harness,
             name: harness_ref.identity.name.clone(),
@@ -885,6 +994,58 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 availability: Availability::Unresolved,
             });
         }
+        Ok((availability, launchers))
+    }
+
+    /// Lower only the selected resources with the supplied session identity.
+    ///
+    /// # Errors
+    /// Returns an error if the issue and checkout disagree, prompts or harness
+    /// templates fail to render, or the launch environment or profiles are invalid.
+    pub fn render(&self, selection: &RunSelection<'g>, input: CompileInput<'_>) -> Result<RunPlan> {
+        let RunSelection {
+            issue_type,
+            difficulty,
+            active,
+            issue_type_def,
+            agent_ref,
+            agent_def,
+            tools,
+            integrations,
+            workflow_ref,
+            workflow,
+            workspace_plan,
+            binding,
+            landing,
+            landing_kind,
+            gates,
+            compute_selection,
+            compute_ref,
+            compute_def,
+            harness_ref,
+            harness_def,
+            model,
+            reasoning,
+            ..
+        } = selection;
+        let gates = input.session.gate_discovery.as_ref().unwrap_or(gates);
+        let settings = &self.catalog.settings;
+        let base = input
+            .session
+            .paths
+            .repository
+            .as_ref()
+            .map(|_| input.session.base);
+        let mut prompt = self.render_prompt(selection, &input, gates)?;
+        let execution = Self::lower_harness(selection, &input, &mut prompt)?;
+        let (availability, launchers) = self.candidates(selection)?;
+        let RenderedPrompt {
+            issue,
+            instructions,
+            briefing,
+            fragments,
+            ..
+        } = prompt;
         Ok(RunPlan {
             issue_type: issue_type.clone(),
             repository: issue_type_def.repository_policy(),

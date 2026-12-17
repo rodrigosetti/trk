@@ -79,9 +79,11 @@ pub(super) fn fake_rex(bin: &Path, mode: &str) {
     if mode == "unavailable" {
         body.push_str("exit 7\n");
     }
-    body.push_str(&format!(
-        "case \"$*\" in\n*whoami*) printf '%s\\n' '{identity}';;\n"
-    ));
+    writeln!(
+        body,
+        "case \"$*\" in\n*whoami*) printf '%s\\n' '{identity}';;"
+    )
+    .unwrap();
     for method in [
         "session.new_window",
         "target.resolve",
@@ -110,9 +112,11 @@ pub(super) fn fake_rex(bin: &Path, mode: &str) {
                 }
             }
         });
-        body.push_str(&format!(
-            "*'api describe {method}'*) printf '%s\\n' '{description}';;\n"
-        ));
+        writeln!(
+            body,
+            "*'api describe {method}'*) printf '%s\\n' '{description}';;"
+        )
+        .unwrap();
     }
     let creators = json!({"creators": [{
         "host_id": "11111111-1111-4111-8111-111111111111",
@@ -125,9 +129,11 @@ pub(super) fn fake_rex(bin: &Path, mode: &str) {
             }}
         }]
     }]});
-    body.push_str(&format!(
+    write!(
+        body,
         "*'api call block_creator.list'*) printf '%s\\n' '{creators}';;\n*) exit 93;;\nesac"
-    ));
+    )
+    .unwrap();
     executable(bin, "rex", &body);
 }
 

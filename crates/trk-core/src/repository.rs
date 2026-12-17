@@ -13,6 +13,9 @@ use crate::store::Ctx;
 mod git;
 
 /// Physical identity shared by checkout discovery and materialized run resources.
+///
+/// # Errors
+/// Returns the filesystem error if the metadata cannot be read.
 pub fn file_identity(path: &Path) -> std::io::Result<String> {
     git::identity(path)
 }
@@ -63,7 +66,13 @@ pub struct Repository {
 fn row_to_repository(row: &Row<'_>) -> rusqlite::Result<Repository> {
     Ok(Repository {
         id: row.get(0)?,
-        checkout: Checkout::from_row(row, 1)?.expect("repository root is not nullable"),
+        checkout: Checkout::from_row(row, 1)?.ok_or_else(|| {
+            rusqlite::Error::InvalidColumnType(
+                1,
+                "primary_root".into(),
+                rusqlite::types::Type::Null,
+            )
+        })?,
         label: row.get(4)?,
         unavailable_since: row.get(5)?,
     })
@@ -72,6 +81,9 @@ fn row_to_repository(row: &Row<'_>) -> rusqlite::Result<Repository> {
 const SELECT: &str = "SELECT id, primary_root, git_common_dir, git_identity, label, unavailable_since FROM repository";
 
 impl Ctx<'_> {
+    ///
+    /// # Errors
+    /// Reports an unknown repository or a failed database read.
     pub fn repository(&self, id: &str) -> Result<Repository> {
         self.conn
             .query_row(&format!("{SELECT} WHERE id = ?1"), [id], row_to_repository)
@@ -79,6 +91,9 @@ impl Ctx<'_> {
             .ok_or_else(|| not_found("repository", id))
     }
 
+    ///
+    /// # Errors
+    /// Returns a database error if the inventory cannot be read or decoded.
     pub fn repositories(&self) -> Result<Vec<Repository>> {
         let mut stmt = self
             .conn
@@ -90,6 +105,9 @@ impl Ctx<'_> {
 
     /// A read-only lookup. Partial identity matches need explicit repair, not
     /// automatic relocation or a second registration at an occupied path.
+    ///
+    /// # Errors
+    /// Rejects invalid checkout metadata, conflicting identities and failed database reads.
     pub fn repository_id(&self, checkout: &Checkout) -> Result<Option<String>> {
         checkout.validate()?;
         let found: Option<(String, bool)> = self
@@ -120,6 +138,9 @@ impl Ctx<'_> {
 
     /// Associate an issue or human-controlled worker with this checkout in a
     /// write transaction. Previews and ordinary lookups use `repository_id`.
+    ///
+    /// # Errors
+    /// Rejects invalid or conflicting identities and failed database reads or writes.
     pub fn associate(&self, checkout: &Checkout) -> Result<String> {
         if let Some(id) = self.repository_id(checkout)? {
             return Ok(id);
@@ -134,6 +155,9 @@ impl Ctx<'_> {
 
     /// Rebind the same physical Git directory to its new primary path. This
     /// modifies only the inventory; runs and accepted waits remain immutable.
+    ///
+    /// # Errors
+    /// Rejects unknown, occupied, mismatched or in-use checkouts and database failures.
     pub fn move_repository(&self, old_root: &str, checkout: &Checkout) -> Result<Repository> {
         checkout.validate()?;
         let mut repository = self

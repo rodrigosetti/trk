@@ -561,7 +561,7 @@ fn headless_gate_is_rejected_without_waking_an_older_session() {
         .unwrap();
     let detached = store
         .write("agent:omp:headless-replacement", false, |c| {
-            c.claim(&id, Default::default())
+            c.claim(&id, trk_core::ops::ClaimOpts::default())
         })
         .unwrap();
     assert_unroutable_gate(&ui, &id, "the selected session has no terminal");

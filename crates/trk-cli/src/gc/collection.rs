@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    BTreeSet, Collection, IssueResult, Owner, Path, Resource, Result, Targets, Value, branch,
+    capture, file_identity, host_matches, json, resolved, session, session_dir, worktree,
+};
 
 fn item(owner: &Owner, resource: Resource, removed: &mut Vec<String>) -> Result<Value> {
     if resource.status == "removed" {
@@ -54,7 +57,8 @@ impl Collection<'_> {
                 } else if owner.resources.as_ref().is_some_and(|proof| {
                     proof.home_identity != home_identity
                         || uuid::Uuid::parse_str(&proof.run_id).is_err()
-                        || proof.session_dir != home.sessions_dir().join(&proof.run_id)
+                        || proof.session_dir.as_path()
+                            != home.sessions_dir().join(proof.run_id.as_str())
                 }) {
                     Some("resource belongs to a different installation")
                 } else {
@@ -144,15 +148,12 @@ impl Collection<'_> {
             }
             let resource = if let Some(reason) = blocked {
                 Resource::new("skipped", reason)
-            } else if let (Some(run), Some(proof)) = (&owner.run, &owner.resources)
-                && run.checkout.is_some()
-                && let Some(name) = &run.branch
-            {
-                if seen_branches.insert(name) {
-                    branch_owners.push((owner, run, proof, name));
+            } else if let Some(git) = super::GitOwner::recorded(owner) {
+                if seen_branches.insert(git.name) {
+                    branch_owners.push((owner, git));
                 }
                 capture(
-                    worktree(run, proof, targets, self.env, self.cwd, self.dry_run),
+                    worktree(git, targets, self.env, self.cwd, self.dry_run),
                     &mut self.errors,
                 )
             } else if std::fs::symlink_metadata(path)
@@ -173,19 +174,13 @@ impl Collection<'_> {
             paths.push(entry);
         }
         let worktree = Resource::summary(paths, "no recorded worktrees");
-        for (owner, run, proof, name) in branch_owners {
+        for (owner, git) in branch_owners {
             let resource = capture(
-                branch(
-                    run,
-                    proof,
-                    worktree.collected(),
-                    &planned_paths,
-                    self.dry_run,
-                ),
+                branch(git, worktree.collected(), &planned_paths, self.dry_run),
                 &mut self.errors,
             );
             let mut entry = item(owner, resource, removed)?;
-            entry["branch"] = json!(name);
+            entry["branch"] = json!(git.name);
             branches.push(entry);
         }
         let branch = if branches.is_empty() && !worktree.collected() {

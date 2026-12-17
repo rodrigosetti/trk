@@ -1985,7 +1985,10 @@ fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_tar
             .create(&["Waiting retains slot", "--type", "research"]);
         let tick = resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
         assert_eq!(tick["occupied"], 1, "{tick}");
-        assert!(tick["results"].as_array().unwrap().is_empty());
+        assert_eq!(
+            tick["results"].as_array().unwrap().as_slice(),
+            [] as [serde_json::Value; 0]
+        );
         assert!(fixture.e.ok(&["show", &queued])["claim"].is_null());
         let checked = resume::success(legacy_command(&fixture), &["queue", "run", &id]);
         assert_eq!(checked["results"][0]["result"], "failed", "{checked}");

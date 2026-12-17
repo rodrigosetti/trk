@@ -70,18 +70,18 @@ impl End {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
-    issue: String,
-    run_id: String,
-    generation: i64,
+    issue: trk_core::identity::IssueId,
+    run_id: trk_core::identity::RunId,
+    generation: trk_core::identity::AuthorityGeneration,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hello {
     token: String,
-    issue: String,
-    run_id: String,
-    generation: i64,
+    issue: trk_core::identity::IssueId,
+    run_id: trk_core::identity::RunId,
+    generation: trk_core::identity::AuthorityGeneration,
 }
 
 struct Attempt {
@@ -107,7 +107,7 @@ impl Attempt {
                         claim.host.is_some()
                             && claim.host == run.host
                             && claim.host.as_deref() == trk_core::system::hostname()
-                            && rex.run_id == target.run_id
+                            && rex.run_id == target.run_id.as_str()
                             && rex.registered
                             && rex.block_id.is_some()
                             && rex.block_id == claim.terminal
@@ -247,8 +247,8 @@ async fn relay(browser: &mut Browser, attempt: &Attempt) -> Result<()> {
     });
     let ended = async {
         tokio::select! {
-            _ = attempt.session.ended() => End::Auth,
-            _ = crate::server::stopping(attempt.service.shutdown.clone()) => End::Detached,
+            () = attempt.session.ended() => End::Auth,
+            () = crate::server::stopping(attempt.service.shutdown.clone()) => End::Detached,
         }
     };
     tokio::pin!(ended);
@@ -263,7 +263,7 @@ async fn relay(browser: &mut Browser, attempt: &Attempt) -> Result<()> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                _ = tokio::time::sleep_until(snapshot_by), if !decoder.ready() => return Err(End::Timeout),
+                () = tokio::time::sleep_until(snapshot_by), if !decoder.ready() => return Err(End::Timeout),
                 _ = tick.tick() => timeout(DEADLINE, attempt.check(&mut control)).await.map_err(|_| End::Timeout)??,
                 packet = browser.socket.recv() => {
                     let input = match packet {

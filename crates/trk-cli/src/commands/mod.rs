@@ -33,6 +33,11 @@ use crate::env::Env;
 use crate::render::{Format, Out, Renderer};
 use crate::{Cmd, Global, ImportCmd, QueueCmd, WorkerCmd, check, dashboard, run, server};
 
+fn blocker_mode(mode: &str) -> Result<trk_core::model::BlockerMode> {
+    trk_core::model::BlockerMode::parse(mode)
+        .ok_or_else(|| bad_args("--blocker-mode must be all or any"))
+}
+
 /// A value given as text, `@file`, or `@-` for stdin.
 fn read_value(v: &str) -> Result<String> {
     if let Some(p) = v.strip_prefix('@') {
@@ -58,7 +63,7 @@ const SHOWN: With = With {
 pub(super) fn dispatch(
     g: &Global,
     cmd: Cmd,
-    completed: Vec<check::CheckView>,
+    completed: &[check::CheckView],
     r: &Renderer,
 ) -> Result<Out> {
     if matches!(cmd, Cmd::Install { .. }) {
@@ -166,8 +171,19 @@ pub(super) fn dispatch(
     } else {
         Env::new(g)?
     };
+    execute(g, cmd, completed, r, env, checkout)
+}
+
+fn execute(
+    g: &Global,
+    cmd: Cmd,
+    completed: &[check::CheckView],
+    r: &Renderer,
+    env: Env,
+    checkout: Option<Checkout>,
+) -> Result<Out> {
     let query = |q| server::query(&env, q, r.color).map(server::output);
-    let action = |a| server::action(&env, a, r.color, &completed);
+    let action = |a| server::action(&env, a, r.color, completed);
     match cmd {
         Cmd::Install { .. } | Cmd::Upgrade { .. } | Cmd::Graph(_) | Cmd::Import { .. } => {
             unreachable!()
@@ -205,10 +221,12 @@ pub(super) fn dispatch(
             start_if_gone,
             expect_wait_id,
         } => {
-            let message = message.or(message_option).expect("clap requires a message");
+            let message = message
+                .or(message_option)
+                .ok_or_else(|| bad_args("resume requires a message"))?;
             tracking::resume(
                 &env,
-                id,
+                &id,
                 message,
                 chat_reply,
                 allow_pass_wake,
@@ -216,46 +234,7 @@ pub(super) fn dispatch(
                 expect_wait_id,
             )
         }
-        Cmd::Queue {
-            cmd: None | Some(QueueCmd::List),
-        } => query(Query::QueueList {}),
-        Cmd::Queue {
-            cmd: Some(QueueCmd::Schedule),
-        } => query(Query::QueueSchedule {}),
-        Cmd::Queue {
-            cmd: Some(QueueCmd::Locks),
-        } => query(Query::QueueLocks {}),
-        Cmd::Queue {
-            cmd: Some(QueueCmd::Start { pause, no_gc }),
-        } => action(Action::StartQueue { pause, no_gc }),
-        Cmd::Queue {
-            cmd: Some(QueueCmd::Stop),
-        } => action(Action::StopQueue {}),
-        Cmd::Queue {
-            cmd: Some(QueueCmd::Status),
-        } => query(Query::QueueStatus {}),
-        Cmd::Queue {
-            cmd: Some(QueueCmd::Log { follow, lines }),
-        } => check::lifecycle::log(&env, follow, lines),
-        Cmd::Queue {
-            cmd:
-                Some(QueueCmd::Run {
-                    id,
-                    all,
-                    watch,
-                    dry_run,
-                    no_gc,
-                }),
-        } => action(Action::Check {
-            id,
-            all,
-            watch: watch.map(Option::unwrap_or_default),
-            dry_run,
-            no_gc,
-        }),
-        Cmd::Queue {
-            cmd: Some(QueueCmd::Unlock),
-        } => action(Action::UnlockQueue {}),
+        Cmd::Queue { cmd } => queue(&env, cmd.unwrap_or(QueueCmd::List), r, completed),
         Cmd::Gc {
             ids,
             dry_run,
@@ -306,45 +285,10 @@ pub(super) fn dispatch(
                 action(Action::Launch(launch))
             }
         }
-        Cmd::Worker { repo, cmd } => match cmd {
-            WorkerCmd::List => query(Query::Workers { repo }),
-            WorkerCmd::Start {
-                names,
-                query,
-                slots,
-            } => action(Action::StartWorkers {
-                repo,
-                names,
-                query,
-                slots,
-            }),
-            WorkerCmd::Stop { names, all } => action(Action::StopWorkers { repo, names, all }),
-            WorkerCmd::Status { name } => query(Query::WorkerStatus { repo, name }),
-            WorkerCmd::Destination {
-                name,
-                rebind: false,
-            } => query(Query::Destination { repo, name }),
-            WorkerCmd::Destination { name, rebind: true } => action(Action::Rebind { repo, name }),
-            WorkerCmd::Forget { name } => action(Action::Forget { repo, name }),
-            WorkerCmd::Tick {
-                name,
-                dry_run: true,
-            } => query(Query::Selection { repo, name }),
-            WorkerCmd::Tick {
-                name,
-                dry_run: false,
-            } => action(Action::Tick { repo, name }),
-            WorkerCmd::Admit { name } => {
-                if repo.is_some() {
-                    return Err(bad_args("admission uses the saved worker identity"));
-                }
-                show_snapshot::check_upgrade(&env.loc.home.db)?;
-                crate::worker::admit(&env, &name)
-            }
-        },
+        Cmd::Worker { repo, cmd } => worker(&env, repo, cmd, r, completed),
         Cmd::Sessions => query(Query::Sessions {}),
         Cmd::Runs { id } => run::history(&env, &id),
-        Cmd::Server { cmd } => crate::server::command(env, r, cmd),
+        Cmd::Server { cmd } => crate::server::command(env, r, &cmd),
         Cmd::Dashboard {
             repo,
             no_open,
@@ -375,7 +319,7 @@ pub(super) fn dispatch(
             if r.format == Format::Pretty {
                 return server::dashboard(env, r, checkout.as_ref(), no_open, tailscale);
             }
-            dashboard::client(&env, checkout, wait_change, timeout)
+            dashboard::client(&env, checkout, wait_change, timeout.as_deref())
         }
         Cmd::Attach { id, run } => action(Action::Attach { id, run }),
         Cmd::Send { id, text } => action(Action::Send { id, text }),
@@ -386,6 +330,81 @@ pub(super) fn dispatch(
         Cmd::Backup { path } => {
             show_snapshot::check_upgrade(&env.loc.home.db)?;
             project::backup(&env, &path)
+        }
+    }
+}
+
+fn queue(env: &Env, cmd: QueueCmd, r: &Renderer, completed: &[check::CheckView]) -> Result<Out> {
+    let query = |q| server::query(env, q, r.color).map(server::output);
+    let action = |a| server::action(env, a, r.color, completed);
+    match cmd {
+        QueueCmd::List => query(Query::QueueList {}),
+        QueueCmd::Schedule => query(Query::QueueSchedule {}),
+        QueueCmd::Locks => query(Query::QueueLocks {}),
+        QueueCmd::Start { pause, no_gc } => action(Action::StartQueue { pause, no_gc }),
+        QueueCmd::Stop => action(Action::StopQueue {}),
+        QueueCmd::Status => query(Query::QueueStatus {}),
+        QueueCmd::Log { follow, lines } => check::lifecycle::log(env, follow, lines),
+        QueueCmd::Run {
+            id,
+            all,
+            watch,
+            dry_run,
+            no_gc,
+        } => action(Action::Check {
+            id,
+            all,
+            watch,
+            dry_run,
+            no_gc,
+        }),
+        QueueCmd::Unlock => action(Action::UnlockQueue {}),
+    }
+}
+
+fn worker(
+    env: &Env,
+    repo: Option<std::path::PathBuf>,
+    cmd: WorkerCmd,
+    r: &Renderer,
+    completed: &[check::CheckView],
+) -> Result<Out> {
+    let query = |q| server::query(env, q, r.color).map(server::output);
+    let action = |a| server::action(env, a, r.color, completed);
+    match cmd {
+        WorkerCmd::List => query(Query::Workers { repo }),
+        WorkerCmd::Start {
+            names,
+            query,
+            slots,
+        } => action(Action::StartWorkers {
+            repo,
+            names,
+            query,
+            slots,
+        }),
+        WorkerCmd::Stop { names, all } => action(Action::StopWorkers { repo, names, all }),
+        WorkerCmd::Status { name } => query(Query::WorkerStatus { repo, name }),
+        WorkerCmd::Destination {
+            name,
+            rebind: false,
+        } => query(Query::Destination { repo, name }),
+        WorkerCmd::Destination { name, rebind: true } => action(Action::Rebind { repo, name }),
+        WorkerCmd::Forget { name } => action(Action::Forget { repo, name }),
+        WorkerCmd::Tick {
+            name,
+            dry_run: true,
+        } => query(Query::Selection { repo, name }),
+        WorkerCmd::Tick {
+            name,
+            dry_run: false,
+        } => action(Action::Tick { repo, name }),
+        WorkerCmd::Admit { name } => {
+            if repo.is_some() {
+                return Err(bad_args("admission uses the saved worker identity"));
+            }
+            show_snapshot::check_upgrade(&env.loc.home.db)?;
+            crate::worker::admit(env, &name)
         }
     }
 }

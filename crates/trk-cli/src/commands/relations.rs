@@ -14,20 +14,26 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
         Cmd::Dep {
             cmd: DepCmd::Add(args),
         } => {
-            let (blocker, blocked) = args.endpoints();
+            let (blocker, dependent) = args.endpoints()?;
             (
-                format!("{blocker} is a blocker for {blocked}"),
-                Change::DepAdd { blocker, blocked },
+                format!("{blocker} is a blocker for {dependent}"),
+                Change::DepAdd {
+                    blocker,
+                    blocked: dependent,
+                },
                 Some("added"),
             )
         }
         Cmd::Dep {
             cmd: DepCmd::Remove(args),
         } => {
-            let (blocker, blocked) = args.endpoints();
+            let (blocker, dependent) = args.endpoints()?;
             (
-                format!("{blocker} is no longer a blocker for {blocked}"),
-                Change::DepRemove { blocker, blocked },
+                format!("{blocker} is no longer a blocker for {dependent}"),
+                Change::DepRemove {
+                    blocker,
+                    blocked: dependent,
+                },
                 None,
             )
         }

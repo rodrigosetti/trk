@@ -43,12 +43,12 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
             message: other.to_string(),
             issue: None,
             hint: None,
-            detail: Default::default(),
+            detail: serde_json::Map::new(),
         }),
     })
 }
 
-/// Process-local cwd, launcher placement, SQLite snapshot locks and signal
+/// Process-local cwd, launcher placement, `SQLite` snapshot locks and signal
 /// handlers must never be installed on the shared HTTP runtime. The bootstrap
 /// process supplies its own host environment; only named placement coordinates
 /// may cross from a client to a running service.
@@ -99,7 +99,11 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    let sent = child.stdin.take().unwrap().write_all(&input);
+    let sent = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("tracking service input pipe missing"))
+        .and_then(|mut stdin| stdin.write_all(&input));
     let response = child.wait_with_output()?;
     sent?;
     if !response.status.success() {
@@ -141,11 +145,13 @@ pub(crate) fn serve_request() {
         if protocol != super::client::PROTOCOL || version != env!("TRK_VERSION") {
             return Err(super::client::incompatible("executor protocol differs"));
         }
-        let env = crate::env::Env::installation(&Default::default())?;
+        let env = crate::env::Env::installation(&crate::Global::default())?;
         if let Some(pid) = owner {
             // The listener already checked If-Match. Never recursively call
             // its socket while serving a request (a relay may be serial).
-            if unsafe { libc::getppid() } as u32 != pid {
+            if rustix::process::getppid()
+                .is_none_or(|parent| parent.as_raw_pid().unsigned_abs() != pid)
+            {
                 return Err(super::client::incompatible("executor owner changed"));
             }
         } else if let Some(client) = super::Client::status(&env)? {
@@ -179,19 +185,26 @@ pub(crate) fn serve_request() {
 pub(super) struct Grants(Arc<Mutex<HashMap<String, (Instant, Caller)>>>);
 
 impl Grants {
-    fn issue(&self, caller: Caller) -> String {
-        let mut grants = self.0.lock().unwrap();
+    fn issue(&self, caller: Caller) -> Result<String, Failure> {
+        let mut grants = self
+            .0
+            .lock()
+            .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?;
         let now = Instant::now();
         grants.retain(|_, (until, _)| *until > now);
         let token = Uuid::new_v4().simple().to_string();
         grants.insert(token.clone(), (now + Duration::from_secs(60), caller));
-        token
+        Ok(token)
     }
 
-    pub fn take(&self, header: Option<&str>) -> Result<Caller, StatusCode> {
-        header
+    pub(super) fn take(&self, header: Option<&str>) -> Result<Caller, StatusCode> {
+        let token = header
             .and_then(|v| v.strip_prefix("Bearer "))
-            .and_then(|token| self.0.lock().unwrap().remove(token))
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        self.0
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .remove(token)
             .filter(|(until, _)| *until > Instant::now())
             .map(|(_, caller)| caller)
             .ok_or(StatusCode::UNAUTHORIZED)
@@ -211,7 +224,7 @@ pub(super) fn router(auth: Auth) -> Router {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Grant {
     pub token: String,
-    pub generation: Option<i64>,
+    pub generation: Option<trk_core::identity::AuthorityGeneration>,
 }
 
 async fn session(
@@ -228,7 +241,7 @@ async fn session(
         generation = run.generation;
     }
     Ok(Json(Grant {
-        token: auth.grants.issue(caller),
+        token: auth.grants.issue(caller)?,
         generation,
     }))
 }
@@ -248,7 +261,7 @@ async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Fa
             crate::env::installed_home()
                 .and_then(|home| isolated(&home, &caller, &request, Some(std::process::id())))
         } else {
-            crate::env::Env::installation(&Default::default())
+            crate::env::Env::installation(&crate::Global::default())
                 .and_then(|env| execute(env, caller, request, false))
         };
         Json(reply(result))

@@ -9,7 +9,11 @@ use trk_core::dashboard::{CheckPhase, CheckSchedule, QueueState};
 use trk_core::scheduler::Admission;
 use trk_core::waits::{GateEvidence, WaitPayload};
 
-use super::*;
+use super::{
+    Access, Arc, Code, Dashboard, Deserialize, Env, Error, Extension, Failure, HeaderMap, Json,
+    Outcome, Principal, Query, Response, Result, Router, Serialize, Service, Session, State,
+    StatusCode, encode, get, human, json, request_id,
+};
 use crate::check::lifecycle;
 use crate::render::Out;
 use crate::worker::console as workers;
@@ -56,8 +60,10 @@ fn schedule(c: &Ctx, mut schedule: CheckSchedule) -> Result<Vec<Schedule>> {
         let wait = schedule
             .waiting
             .remove(&issue.id)
-            .expect("shared check schedule");
-        let accepted = wait.accepted.expect("accepted wait");
+            .ok_or_else(|| Error::new(Code::Internal, "queued issue missing from schedule"))?;
+        let accepted = wait
+            .accepted
+            .ok_or_else(|| Error::new(Code::Internal, "queued issue has no accepted wait"))?;
         let WaitPayload::Gated { gate } = accepted.payload else {
             continue;
         };
@@ -67,7 +73,9 @@ fn schedule(c: &Ctx, mut schedule: CheckSchedule) -> Result<Vec<Schedule>> {
             wait_id: accepted.wait_id,
             gate: gate.gate,
             phase: wait.phase,
-            admission: wait.admission.expect("gated wait admission"),
+            admission: wait
+                .admission
+                .ok_or_else(|| Error::new(Code::Internal, "scheduled gate has no admission"))?,
             position: wait.queue_position,
             next_run_at: wait.next_check_at,
             started_at: wait.started_at,
@@ -90,7 +98,7 @@ fn schedule(c: &Ctx, mut schedule: CheckSchedule) -> Result<Vec<Schedule>> {
 }
 
 #[derive(Serialize)]
-struct Attempt {
+struct GateAttempt {
     issue: String,
     gate: String,
     wait_id: String,
@@ -110,7 +118,7 @@ struct Observation {
 
 // Include unfinished reservations, not just successful checks. Never send the
 // accepted handler, arguments, scripts, or broker context to this surface.
-fn attempts(c: &Ctx) -> Result<Vec<Attempt>> {
+fn attempts(c: &Ctx) -> Result<Vec<GateAttempt>> {
     let mut stmt = c.conn.prepare(
         "SELECT e.issue_id, json_extract(w.snapshot,'$.gate'), w.wait_id,
                 json_extract(e.payload,'$.gate_attempt.attempt_id'),
@@ -125,7 +133,7 @@ fn attempts(c: &Ctx) -> Result<Vec<Attempt>> {
             .get::<_, Option<String>>(5)?
             .map(|id| c.gate_result(&id))
             .transpose()?;
-        attempts.push(Attempt {
+        attempts.push(GateAttempt {
             issue: row.get(0)?,
             gate: row.get(1)?,
             wait_id: row.get(2)?,
@@ -150,7 +158,7 @@ struct Automation {
     pause: String,
     no_gc: bool,
     schedule: Vec<Schedule>,
-    attempts: Vec<Attempt>,
+    attempts: Vec<GateAttempt>,
     workers: Vec<workers::Worker>,
 }
 
@@ -378,7 +386,8 @@ async fn action(
                     return Ok(Outcome::Recorded(json!({"outcome":"paused"})));
                 }
                 Control::BindWorker { worker, .. } => {
-                    c.set_worker_rex_destination(worker, &destination.expect("validated binding"))?;
+                    let destination = destination.ok_or_else(|| Error::new(Code::InvalidState, "worker binding has no validated destination"))?;
+                    c.set_worker_rex_destination(worker, &destination)?;
                     return Ok(Outcome::Recorded(json!({"outcome":"bound"})));
                 }
             }

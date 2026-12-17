@@ -111,16 +111,16 @@ fn offline_history_is_mapped_but_never_revived_and_rolls_back_intact() {
     let a = archived(&e, "self-host", true, false);
     let b = archived(&e, "offline", false, false);
     let before = [snapshot(&a), snapshot(&b)];
-    let p = build(&e, &[&a, &b], "review");
+    let report = build(&e, &[&a, &b], "review");
     let file = manifest(&e, "review");
-    let counts = &source(&p, &a)["inventory"]["counts"];
+    let counts = &source(&report, &a)["inventory"]["counts"];
     assert_eq!(counts["schema25_check_watch"], 1);
     assert_eq!(counts["schema25_watcher_probe"], 1);
     assert_eq!(counts["schema25_accepted_wait"], 2);
     assert_eq!(counts["schema25_legacy_wait_result"], 1);
     assert_eq!(counts["check_watch"], 0);
-    assert_eq!(p["dependencies"].as_array().unwrap().len(), 2);
-    let retired = |path: &Path| keys(&p, path)["schema25_accepted_wait"]["retired"].clone();
+    assert_eq!(report["dependencies"].as_array().unwrap().len(), 2);
+    let retired = |path: &Path| keys(&report, path)["schema25_accepted_wait"]["retired"].clone();
     assert_ne!(retired(&a), retired(&b));
     e.ok(&["import", "activate", &file]);
     {
@@ -132,7 +132,7 @@ fn offline_history_is_mapped_but_never_revived_and_rolls_back_intact() {
         let original = |token: &str, kind: &str, old: &str| {
             db.query_row("SELECT original FROM import_mapping WHERE source_token=? AND entity_kind=? AND old_key=?", [token,kind,old], |r| r.get::<_,Vec<u8>>(0)).unwrap()
         };
-        let token = |path: &Path| source(&p, path)["token"].as_str().unwrap();
+        let token = |path: &Path| source(&report, path)["token"].as_str().unwrap();
         assert_eq!(
             original(token(&a), "schema25_watcher_probe", r#"[42,"old"]"#),
             PROBE.as_bytes()
@@ -142,7 +142,7 @@ fn offline_history_is_mapped_but_never_revived_and_rolls_back_intact() {
             br#"[42,"old","2026-01-01","2026-01-02",null,null,null,null,null,null]"#
         );
         for path in [&a, &b] {
-            let k = keys(&p, path);
+            let k = keys(&report, path);
             let token = token(path);
             assert_eq!(
                 original(token, "schema25_accepted_wait", "retired"),
@@ -226,7 +226,7 @@ fn offline_history_is_mapped_but_never_revived_and_rolls_back_intact() {
         e.ok(&["import", "rollback", &file])["status"],
         "rolled_back"
     );
-    assert!(before == [snapshot(&a), snapshot(&b)]);
+    assert_eq!(before, [snapshot(&a), snapshot(&b)]);
     assert_eq!(e.ok(&["list"]), json!([]));
 }
 

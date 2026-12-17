@@ -1,6 +1,6 @@
-//! Admit or snapshot a tracker without SQLite changing its source sidecars.
+//! Admit or snapshot a tracker without `SQLite` changing its source sidecars.
 //!
-//! SQLite read-only connections can still create WAL/SHM files. Admission uses
+//! `SQLite` read-only connections can still create WAL/SHM files. Admission uses
 //! guarded read-only modes when possible, and a disposable snapshot otherwise.
 
 use std::fs::{File, OpenOptions};
@@ -31,18 +31,29 @@ fn lock(
     exclusive: bool,
     source: &Path,
 ) -> Result<()> {
-    // SAFETY: all-zero is a valid initial flock; all fields used by F_SETLK
-    // are assigned below. The file descriptor and pointer live through fcntl.
-    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = if exclusive {
-        libc::F_WRLCK as _
-    } else {
-        libc::F_RDLCK as _
+    // rustix::fs::fcntl_lock always locks the entire file. The database
+    // needs SQLite's exact byte range and process-scoped POSIX locks.
+    fn short(value: impl TryInto<libc::c_short>) -> io::Result<libc::c_short> {
+        value
+            .try_into()
+            .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "invalid fcntl lock constant"))
+    }
+    let lock = libc::flock {
+        l_type: short(if exclusive {
+            libc::F_WRLCK
+        } else {
+            libc::F_RDLCK
+        })?,
+        l_whence: short(libc::SEEK_SET)?,
+        l_start: start,
+        l_len: len,
+        l_pid: 0,
     };
-    lock.l_whence = libc::SEEK_SET as _;
-    lock.l_start = start;
-    lock.l_len = len;
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) } == -1 {
+    #[allow(unsafe_code, reason = "rustix does not expose byte-range F_SETLK")]
+    // SAFETY: file keeps the descriptor open, and F_SETLK only reads the
+    // initialized flock synchronously; it does not retain the pointer.
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &raw const lock) };
+    if result == -1 {
         let error = io::Error::last_os_error();
         if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EAGAIN)) {
             return Err(Error::new(
@@ -115,7 +126,7 @@ impl SourceGuard {
     }
 }
 
-/// The caller must have no SQLite connections to the source: POSIX record locks
+/// The caller must have no `SQLite` connections to the source: POSIX record locks
 /// are process-wide, and closing any descriptor for an inode releases its locks.
 /// Locks are nonblocking and released by closing these files after the copy.
 /// Only the private destination is ever written, including during WAL recovery.
@@ -125,7 +136,7 @@ pub(crate) fn copy(source: &Path, destination: &Path) -> Result<()> {
     SourceGuard::acquire(source, true)?.copy_to(source, destination)
 }
 
-/// Offline cutover must keep SQLite clients out until the last rename is
+/// Offline cutover must keep `SQLite` clients out until the last rename is
 /// durable. Do not open and close *any* other descriptor for the original
 /// database while this guard is held (POSIX locks are process-wide).
 pub(super) struct Exclusive(File);
@@ -150,10 +161,10 @@ impl Exclusive {
 }
 
 fn read_only_uri(source: &Path, parameter: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let bytes = source.as_os_str().as_encoded_bytes();
     let mut uri = String::with_capacity(bytes.len() + parameter.len() + 6);
     uri.push_str("file:");
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for &byte in bytes {
         if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
             uri.push(char::from(byte));
@@ -189,8 +200,8 @@ fn admission_guard(
     }
 }
 
-/// Run before opening any source SQLite connections, including read-only ones.
-/// Existing writable connections in this process can bypass readonly_shm by
+/// Run before opening any source `SQLite` connections, including read-only ones.
+/// Existing writable connections in this process can bypass `readonly_shm` by
 /// sharing their WAL index; closing probe descriptors also releases their locks.
 pub(crate) fn check_upgrade(source: &Path) -> Result<()> {
     inspect(source, |_| Ok(()))
@@ -202,8 +213,7 @@ pub(crate) fn inspect<T>(source: &Path, read: impl Fn(&Connection) -> Result<T>)
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         // Even read-only SQLite opens can adjust WAL/SHM ownership when run as root.
-        // SAFETY: geteuid has no arguments or memory-safety preconditions.
-        if unsafe { libc::geteuid() } != 0 {
+        if !rustix::process::geteuid().is_root() {
             {
                 let Some(guard) = admission_guard(&physical, false, deadline)? else {
                     continue;

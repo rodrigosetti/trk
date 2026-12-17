@@ -1,5 +1,6 @@
 //! Human controls persist intent. Local server startup only reconciles it.
 
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -176,12 +177,14 @@ pub(super) fn failure(env: &Env, message: &str) -> Result<()> {
 }
 
 pub(crate) fn status(env: &Env) -> Result<Out> {
-    let queue = env.store()?.read(None, |c| c.queue())?;
+    let queue = env.store()?.read(None, |c: &trk_core::Ctx<'_>| c.queue())?;
     let mut data = serde_json::to_value(&queue)?;
     data["log_path"] = json!(env.loc.home.dir.join("queue.log"));
     let mut text = format!(
         "queue: {} (enabled: {})",
-        data["status"].as_str().unwrap(),
+        data["status"]
+            .as_str()
+            .ok_or_else(|| Error::new(Code::Internal, "queue status is missing"))?,
         queue.setting.enabled
     );
     if data["status"] == "down" {
@@ -190,39 +193,43 @@ pub(crate) fn status(env: &Env) -> Result<Out> {
         );
     }
     if let Some(supervisor) = &queue.supervisor {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\nsupervisor pid: {}\nhost: {}",
             supervisor.pid, supervisor.host
-        ));
+        );
     }
     if let Some(runner) = queue.runner {
-        text.push_str(&format!("\npid: {}\nhost: {}\nstarted: {}\nheartbeat: {}\nlast pass started: {}\nlast pass finished: {}\nnext pass: {}",
-            runner.pid, runner.host.as_deref().unwrap_or("?"), runner.started_at, runner.heartbeat_at,
+        let _ = write!(
+            text,
+            "\npid: {}\nhost: {}\nstarted: {}\nheartbeat: {}\nlast pass started: {}\nlast pass finished: {}\nnext pass: {}",
+            runner.pid,
+            runner.host.as_deref().unwrap_or("?"),
+            runner.started_at,
+            runner.heartbeat_at,
             runner.last_pass_started_at.as_deref().unwrap_or("-"),
             runner.last_pass_finished_at.as_deref().unwrap_or("-"),
-            runner.next_pass_at.as_deref().unwrap_or("-")));
+            runner.next_pass_at.as_deref().unwrap_or("-")
+        );
     }
-    text.push_str(&format!(
+    let _ = write!(
+        text,
         "\nlog: {}",
         env.loc.home.dir.join("queue.log").display()
-    ));
-    if !data["last_failure"].is_null() {
-        text.push_str(&format!(
-            "\nlast failure: {} ({})",
-            data["last_failure"]["message"].as_str().unwrap_or("?"),
-            data["last_failure"]["at"].as_str().unwrap_or("?")
-        ));
-        if let Some(failure) = &queue.last_failure
-            && let Some(retry) = failure.next_retry_at.as_deref()
+    );
+    if let Some(failure) = &queue.last_failure {
+        let _ = write!(text, "\nlast failure: {} ({})", failure.message, failure.at);
+        if let Some(retry) = failure.next_retry_at.as_deref()
             && let Ok(retry) = retry.parse::<jiff::Timestamp>()
             && queue.supervisor.is_some()
             && queue.setting.enabled
         {
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 "\nrestarting in {}s after {} failures",
                 (retry.as_second() - jiff::Timestamp::now().as_second()).max(0),
                 failure.consecutive_failures
-            ));
+            );
         }
     }
     text.push('\n');
@@ -247,7 +254,7 @@ pub(crate) fn revive(env: &Env) -> Result<()> {
     let actor = human(env)?;
     let _control = control(env)?;
     let mut store = env.store()?;
-    let state = store.read(None, |c| c.queue())?;
+    let state = store.read(None, |c: &trk_core::Ctx<'_>| c.queue())?;
     if state.setting.enabled && state.runner.is_none() && state.supervisor.is_none() {
         start_runner(env, &mut store, actor, false)?;
     }
@@ -261,9 +268,9 @@ pub(crate) fn start_runner(
     in_server: bool,
 ) -> Result<Out> {
     use crate::server::workers;
-    let state = store.read(None, |c| c.queue())?;
+    let state = store.read(None, |c: &trk_core::Ctx<'_>| c.queue())?;
     if let Some(supervisor) = state.supervisor {
-        return started(
+        return Ok(started(
             env,
             store.read(None, |c| {
                 Ok(c.queue_watchers()?
@@ -274,10 +281,14 @@ pub(crate) fn start_runner(
             &supervisor.host,
             true,
             Some(supervisor.pid),
-        );
+        ));
     }
-    if let Some(watch) = store.read(None, |c| c.queue_watchers())?.into_iter().next() {
-        return started(env, Some(watch.pid), &watch.host, true, None);
+    if let Some(watch) = store
+        .read(None, |c: &trk_core::Ctx<'_>| c.queue_watchers())?
+        .into_iter()
+        .next()
+    {
+        return Ok(started(env, Some(watch.pid), &watch.host, true, None));
     }
     bound_log(&env.loc.home.dir)?;
     if !in_server {
@@ -330,7 +341,7 @@ pub(crate) fn start_runner(
             || failure.is_some_and(|f| f.next_retry_at.is_some())
             || Instant::now() >= deadline
         {
-            return started(env, pid, &owner.host, false, Some(owner.pid));
+            return Ok(started(env, pid, &owner.host, false, Some(owner.pid)));
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -355,9 +366,9 @@ fn started(
     host: &str,
     adopted: bool,
     supervisor_pid: Option<i64>,
-) -> Result<Out> {
+) -> Out {
     let log = env.loc.home.dir.join("queue.log");
-    Ok(Out::Text(
+    Out::Text(
         format!(
             "{} queue runner {} on {host}{}\nlog: {}",
             if adopted { "adopted" } else { "started" },
@@ -366,7 +377,7 @@ fn started(
             log.display()
         ),
         json!({"enabled": true, "pid": pid, "supervisor_pid": supervisor_pid, "host": host, "log_path": log, "adopted": adopted}),
-    ))
+    )
 }
 
 pub(crate) fn stop(env: &Env) -> Result<Out> {
@@ -379,7 +390,7 @@ pub(crate) fn stop(env: &Env) -> Result<Out> {
 
 /// Caller holds the lifecycle lock and has committed disabled queue intent.
 pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str) -> Result<Out> {
-    let watches = store.read(None, |c| c.queue_watchers())?;
+    let watches = store.read(None, |c: &trk_core::Ctx<'_>| c.queue_watchers())?;
     let (local, remote): (Vec<_>, Vec<_>) = watches
         .into_iter()
         .partition(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()));
@@ -388,7 +399,7 @@ pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str)
     let server = crate::server::workers::health(&env.loc.home.dir)?;
     let server_pid = server.identity().map(|s| s.pid);
     let supervisor = store
-        .read(None, |c| c.queue_registration())?
+        .read(None, |c: &trk_core::Ctx<'_>| c.queue_registration())?
         .filter(|s| hostname() == Some(s.host.as_str()));
     if let Some(owner) = &supervisor
         && !owner.host.is_empty()
@@ -405,9 +416,9 @@ pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str)
     }
     let deadline = Instant::now() + STOP_TIMEOUT;
     let stopped = loop {
-        let remaining = store.read(None, |c| c.queue_watchers())?;
+        let remaining = store.read(None, |c: &trk_core::Ctx<'_>| c.queue_watchers())?;
         let supervisor_alive = store
-            .read(None, |c| c.queue_supervisor())?
+            .read(None, |c: &trk_core::Ctx<'_>| c.queue_supervisor())?
             .is_some_and(|s| {
                 supervisor
                     .as_ref()
@@ -450,10 +461,11 @@ pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str)
         "queue disabled; timed out waiting for local runner to stop".to_owned()
     };
     for watch in &remote {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\nremote runner {} on {} not signalled; exits at its next pass boundary",
             watch.pid, watch.host
-        ));
+        );
     }
     Ok(Out::Text(
         text,
@@ -467,15 +479,13 @@ fn signal(pid: i64, started_at: &str) -> Result<()> {
         return Ok(());
     }
     let pid = i32::try_from(pid)
-        .map_err(|_| Error::new(Code::InvalidState, "invalid queue process pid"))?;
-    // SAFETY: only a verified local positive process pid is signalled.
-    if unsafe { libc::kill(pid, libc::SIGTERM) } == -1 {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(error.into());
-        }
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| Error::new(Code::InvalidState, "invalid queue process pid"))?;
+    match rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(std::io::Error::from(error).into()),
     }
-    Ok(())
 }
 
 pub(crate) fn log(env: &Env, follow: bool, lines: usize) -> Result<Out> {
@@ -488,19 +498,20 @@ pub(crate) fn log(env: &Env, follow: bool, lines: usize) -> Result<Out> {
         Err(error) => return Err(error.into()),
     };
     // Read backwards in fixed blocks: -n 0 and a small tail never load the log.
-    let end = file.metadata()?.len();
-    let mut position = end;
+    let length = file.metadata()?.len();
+    let mut position = length;
     let mut count = 0;
-    let mut start = end;
+    let mut start = length;
     let mut buffer = [0; 8192];
     while position > 0 && lines > 0 {
-        let size = position.min(buffer.len() as u64) as usize;
+        let size =
+            usize::try_from(position.min(buffer.len() as u64)).map_err(std::io::Error::other)?;
         position -= size as u64;
         file.seek(SeekFrom::Start(position))?;
         file.read_exact(&mut buffer[..size])?;
         for index in (0..size).rev() {
             let offset = position + index as u64;
-            if buffer[index] == b'\n' && offset + 1 != end {
+            if buffer[index] == b'\n' && offset + 1 != length {
                 count += 1;
                 if count == lines {
                     start = offset + 1;

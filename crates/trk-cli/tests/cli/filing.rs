@@ -229,14 +229,16 @@ fn filing_routine_discovery_is_independent_of_provenance_depth() {
         let mut parent = "types.investigation".to_owned();
         for index in 0..depth {
             let name = format!("layer{index}");
-            config.push_str(&format!("\n[types.{name}]\nextends = \"{parent}\"\n"));
+            writeln!(config, "\n[types.{name}]\nextends = \"{parent}\"").unwrap();
             parent = format!("types.{name}");
         }
-        config.push_str(&format!(
+        writeln!(
+            config,
             "\n[types.discovery]\nextends = \"{parent}\"\n\
              [routes.discovery]\ntype = \"types.discovery\"\n\
-             agent = \"agents.researcher\"\nworkflow = \"workflows.notes\"\n"
-        ));
+             agent = \"agents.researcher\"\nworkflow = \"workflows.notes\""
+        )
+        .unwrap();
         std::fs::write(e.trk_dir().join("config.toml"), config).unwrap();
         let current = e.ok(&["fields", "--type", "discovery"]);
         assert_eq!(

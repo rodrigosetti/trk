@@ -62,6 +62,8 @@ pub struct Listing<T> {
     pub fields: Option<Vec<String>>,
 }
 
+/// # Errors
+/// Rejects an empty list or any project-qualified issue reference.
 pub fn show_ids(ids: &[String]) -> Result<()> {
     if ids.is_empty() {
         return Err(bad_args("show requires an issue ID"));
@@ -74,6 +76,9 @@ pub fn show_ids(ids: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// # Errors
+/// Returns an error if the issue, requested mentions or launch history
+/// cannot be resolved, read or serialized.
 pub fn show(c: &Ctx<'_>, id: &str, with: With, verbose: bool, mentions: bool) -> Result<Value> {
     let mut issue = serde_json::to_value(crate::detail(c, id, with)?)?;
     if mentions {
@@ -118,7 +123,7 @@ pub fn show(c: &Ctx<'_>, id: &str, with: With, verbose: bool, mentions: bool) ->
             if matches!(run.phase.as_str(), "started" | "waiting")
                 || run.outcome.as_deref() == Some("session_ended")
             {
-                started_runs.insert(run.id);
+                started_runs.insert(String::from(run.id));
             }
         }
     }
@@ -171,6 +176,11 @@ pub struct GraphNode {
     pub prerequisites: Vec<String>,
 }
 
+/// Traverse prerequisite or dependent edges from the selected issues.
+///
+/// # Errors
+/// Returns an error if a visited issue cannot be loaded or any view lacks
+/// dependency data. Request dependencies for both the seeds and `shown`.
 pub fn graph(
     c: &Ctx<'_>,
     seeds: Vec<IssueView>,
@@ -193,7 +203,9 @@ pub fn graph(
         } else {
             break;
         };
-        let deps = issue.deps.expect("dependencies requested");
+        let deps = issue
+            .deps
+            .ok_or_else(|| bad_args("graph requires issue views with dependencies"))?;
         let prerequisites: Vec<_> = deps.blocked_by.into_iter().map(|edge| edge.id).collect();
         if hop < depth {
             if dependents {
@@ -222,9 +234,9 @@ pub fn graph(
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub struct ObserverClaim {
-    issue: String,
+    issue: trk_core::identity::IssueId,
     id: i64,
-    generation: i64,
+    generation: trk_core::identity::AuthorityGeneration,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -233,6 +245,8 @@ pub struct Observation {
     pub revision: Option<i64>,
 }
 
+/// # Errors
+/// Rejects empty or project-qualified target and observer IDs.
 pub fn observation_ids(target: &str, observer: Option<&str>) -> Result<()> {
     for id in [Some(target), observer].into_iter().flatten() {
         if id.is_empty() || id.contains(':') {
@@ -244,6 +258,7 @@ pub fn observation_ids(target: &str, observer: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+#[must_use]
 pub fn outcome(issue: &str, value: &str) -> Error {
     Error::new(
         Code::InvalidState,
@@ -282,7 +297,7 @@ fn managed_claim(c: &Ctx<'_>) -> Result<Option<ObserverClaim>> {
     )?;
     if !current
         || claim.actor != run.actor
-        || claim.run_id.as_deref() != Some(run.id.as_str())
+        || claim.run_id.as_ref() != Some(&run.id)
         || claim.authority_generation != Some(run.authority_generation)
         || claim
             .lease_until
@@ -299,12 +314,15 @@ fn managed_claim(c: &Ctx<'_>) -> Result<Option<ObserverClaim>> {
 }
 
 impl Observation {
+    /// # Errors
+    /// Rejects missing issues, stale managed claims, observer mismatches,
+    /// dependency cycles and abandoned targets. Propagates store errors.
     pub fn read(c: &Ctx<'_>, target: &str, observer: Option<&str>) -> Result<Self> {
         observation_ids(target, observer)?;
         let issue = c.issue(target)?; // Exact lookup, never resolve a prefix.
         let claim = managed_claim(c)?;
         if let (Some(observer), Some(managed)) = (observer, &claim)
-            && observer != managed.issue
+            && observer != managed.issue.as_str()
         {
             return Err(Error::new(
                 Code::NotPermitted,

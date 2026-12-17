@@ -1,11 +1,17 @@
 use super::*;
 
-fn seed_check_holder(e: &Env, pid: i64, host: Option<&str>, started: &str, pgid: Option<i64>) {
+fn seed_check_holder(
+    e: &Env,
+    pid: i64,
+    host: Option<&str>,
+    started: &str,
+    process_group: Option<i64>,
+) {
     let store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store.conn().execute(
         "INSERT OR REPLACE INTO check_lock (id, pid, host, started_at, pgid) VALUES (1, ?1, ?2, ?3, ?4)",
-        (pid, host, started, pgid),
+        (pid, host, started, process_group),
     ).unwrap();
 }
 
@@ -42,20 +48,11 @@ fn check_keeps_ambiguous_process_identity_and_live_groups_locked() {
     let e = Env::new();
     let id = e.waiting("protected", "touch \"$TRK_REPO/unsafe\"; exit 75");
     let pid = i64::from(std::process::id());
-    let output = StdCommand::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "pgid="])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let pgid = String::from_utf8(output.stdout)
-        .unwrap()
-        .trim()
-        .parse::<i64>()
-        .unwrap();
+    let process_group = i64::from(rustix::process::getpgrp().as_raw_pid());
     for (started, group) in [
         ("invalid timestamp", None),
         ("9999-01-01T00:00:00Z", None),
-        ("2000-01-01T00:00:00Z", Some(pgid)),
+        ("2000-01-01T00:00:00Z", Some(process_group)),
     ] {
         seed_check_holder(&e, pid, Some(&local_host()), started, group);
         assert_eq!(e.ok(&["queue", "run", &id])["busy"], true);
@@ -144,25 +141,17 @@ fn stop_recovery_watcher(e: &Env, watcher: &CheckRunner) {
     // can be frozen holding it.
     watcher.signal("-STOP");
     check_wait_until("the recovery watcher to stop", || {
-        let mut status = 0;
-        // SAFETY: this is our unreaped child and status points to writable memory.
-        let pid = unsafe {
-            libc::waitpid(
-                watcher.child.id() as libc::pid_t,
-                &mut status,
-                libc::WNOHANG | libc::WUNTRACED,
-            )
-        };
-        assert!(
-            pid >= 0,
-            "waitpid failed: {}",
-            std::io::Error::last_os_error()
-        );
-        if pid == 0 {
+        use rustix::process::{Pid, Signal, WaitOptions, waitpid};
+        let child = Pid::from_child(&watcher.child);
+        let options = WaitOptions::NOHANG | WaitOptions::UNTRACED;
+        let Some((_, status)) = waitpid(Some(child), options).unwrap() else {
             return false;
-        }
-        assert!(libc::WIFSTOPPED(status), "watcher exited before stopping");
-        assert_eq!(libc::WSTOPSIG(status), libc::SIGSTOP);
+        };
+        assert_eq!(
+            status.stopping_signal(),
+            Some(Signal::STOP.as_raw()),
+            "watcher exited before stopping: {status:?}"
+        );
         true
     });
     // Signal delivery alone is not a barrier: release only after the stop.

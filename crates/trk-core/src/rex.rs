@@ -57,6 +57,9 @@ fn full_id(value: &str, kind: &str) -> Result<()> {
 
 impl Ctx<'_> {
     /// Worker placement survives supervisor replacement independently of run routing.
+    ///
+    /// # Errors
+    /// Fails if the persisted placement cannot be read or decoded.
     pub fn worker_rex_destination(&self, worker: &str) -> Result<Option<WorkerDestination>> {
         let target: Option<String> = self
             .conn
@@ -73,6 +76,9 @@ impl Ctx<'_> {
 
     /// Only an explicit human control operation may establish or replace placement.
     /// This never migrates retained runs or enables admissions.
+    ///
+    /// # Errors
+    /// Rejects nonhuman actors, mismatched launcher scope and invalid server identity.
     pub fn set_worker_rex_destination(
         &self,
         worker: &str,
@@ -114,7 +120,7 @@ impl Ctx<'_> {
                 params![
                     worker,
                     serde_json::to_string(destination)?,
-                    self.actor_str(),
+                    self.actor_str()?,
                     self.ts()
                 ],
             )?;
@@ -131,6 +137,9 @@ impl Ctx<'_> {
 
     /// Persist before any window RPC. Only true authorizes that external call;
     /// a repeated attempt cannot launch again, even with identical parameters.
+    ///
+    /// # Errors
+    /// Rejects invalid routing data or a run that no longer admits a launch.
     pub fn rex_prepare(&self, run_id: &str, target: &RexTarget, cwd: &str) -> Result<bool> {
         let (run, claim) = self.rex_owned_run(run_id)?;
         if run.phase != "launching" {
@@ -184,6 +193,9 @@ impl Ctx<'_> {
         )? != 0)
     }
 
+    ///
+    /// # Errors
+    /// Fails if stored terminal routing cannot be read or decoded.
     pub fn rex_run(&self, run_id: &str) -> Result<Option<RexRun>> {
         Ok(self
             .conn
@@ -210,18 +222,21 @@ impl Ctx<'_> {
 
     /// A late RPC reply is diagnostic evidence, not admission authority. Keep
     /// the first block, especially a winner registered before the reply arrived.
+    ///
+    /// # Errors
+    /// Rejects invalid identifiers, a foreign actor or stale run authority.
     pub fn rex_record_reply(&self, run_id: &str, window_id: &str, block_id: &str) -> Result<()> {
         full_id(window_id, "window")?;
         full_id(block_id, "block")?;
         let run = self.run_record(run_id)?;
-        if run.actor != self.actor_str() {
+        if run.actor != self.actor_str()? {
             return Err(Error::new(
                 Code::NotClaimant,
                 "only the run session may record its Rex launch reply",
             ));
         }
         if self.opts.run_authority.as_ref().is_some_and(|authority| {
-            authority.run_id != run_id
+            authority.run_id.as_str() != run_id
                 || authority
                     .generation
                     .is_some_and(|generation| generation != run.authority_generation)
@@ -242,6 +257,9 @@ impl Ctx<'_> {
 
     /// A successful registration is consumed once, including for the same
     /// block. It binds routing but does not confirm that the harness spawned.
+    ///
+    /// # Errors
+    /// Rejects a terminal binding that conflicts with the recorded run.
     pub fn rex_register(&self, run_id: &str, block_id: &str) -> Result<()> {
         full_id(block_id, "block")?;
         let (run, claim) = self.rex_owned_run(run_id)?;
@@ -270,6 +288,9 @@ impl Ctx<'_> {
 
     /// Called only after the supervising process has successfully spawned its
     /// harness child. Fast completion or waiting must not resurrect ownership.
+    ///
+    /// # Errors
+    /// Rejects a mismatched owner or stale launch state.
     pub fn rex_started(&self, run_id: &str) -> Result<()> {
         if !self.rex_run(run_id)?.is_some_and(|run| run.registered) {
             return Err(Error::new(
@@ -283,7 +304,7 @@ impl Ctx<'_> {
 
     fn rex_owned_run(&self, run_id: &str) -> Result<(RunRecord, Claim)> {
         let run = self.run_record(run_id)?;
-        if run.actor != self.actor_str() {
+        if run.actor != self.actor_str()? {
             return Err(Error::new(
                 Code::NotClaimant,
                 "only the run session may manage its Rex admission",

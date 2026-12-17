@@ -1,9 +1,14 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
 use std::collections::BTreeMap;
 
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Value, json};
 use trk_core::content::{FieldList, IssueContent};
-use trk_core::ops::{Edit, NewIssue};
+use trk_core::ops::{ClaimOpts, Edit, NewIssue};
 use trk_core::view::With;
 use trk_core::{Code, Store, StoreOpts};
 
@@ -42,13 +47,11 @@ fn setup() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-fn answers(pairs: &[(&str, &str)]) -> Option<Vec<(String, String)>> {
-    Some(
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).into(), (*v).into()))
-            .collect(),
-    )
+fn answers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).into(), (*v).into()))
+        .collect()
 }
 
 fn bug() -> NewIssue {
@@ -56,7 +59,10 @@ fn bug() -> NewIssue {
         title: "Keep original author text".into(),
         difficulty: Some("hard".into()),
         // Deliberately not in declaration order.
-        answers: answers(&[("acceptance", "Must round trip"), ("reproduction", TEXT)]),
+        answers: Some(answers(&[
+            ("acceptance", "Must round trip"),
+            ("reproduction", TEXT),
+        ])),
         ..Default::default()
     }
 }
@@ -131,7 +137,7 @@ fn ordered_original_content_round_trips_through_shared_readers_and_backup() {
                 },
             )?;
             c.note(&id, "Original evidence remains available", None)?;
-            c.claim(&id, Default::default())?;
+            c.claim(&id, ClaimOpts::default())?;
             c.close(&id, "done", None, false)
         })
         .unwrap();
@@ -190,7 +196,7 @@ fn empty_lists_remain_fields_and_require_no_answers() {
         store
             .write(HUMAN, false, |c| c.create(NewIssue {
                 issue_type: Some("empty".into()),
-                answers: answers(&[("description", "not accepted")]),
+                answers: Some(answers(&[("description", "not accepted")])),
                 ..bug()
             }))
             .unwrap_err()
@@ -210,43 +216,43 @@ fn invalid_create_answers_never_write_any_associated_records() {
     let invalid = [
         (None, "missing", json!(["reproduction", "acceptance"])),
         (
-            answers(&[]),
+            Some(answers(&[])),
             "missing",
             json!(["reproduction", "acceptance"]),
         ),
         (
-            answers(&[("reproduction", "reported")]),
+            Some(answers(&[("reproduction", "reported")])),
             "missing",
             json!(["acceptance"]),
         ),
         (
-            answers(&[("reproduction", ""), ("acceptance", "criteria")]),
+            Some(answers(&[("reproduction", ""), ("acceptance", "criteria")])),
             "blank",
             json!(["reproduction"]),
         ),
         (
-            answers(&[
+            Some(answers(&[
                 ("reproduction", " \n\t\u{2003}"),
                 ("acceptance", "criteria"),
-            ]),
+            ])),
             "blank",
             json!(["reproduction"]),
         ),
         (
-            answers(&[
+            Some(answers(&[
                 ("reproduction", "reported"),
                 ("reproduction", "duplicate"),
                 ("acceptance", "criteria"),
-            ]),
+            ])),
             "duplicate",
             json!(["reproduction"]),
         ),
         (
-            answers(&[
+            Some(answers(&[
                 ("reproduction", "reported"),
                 ("acceptance", "criteria"),
                 ("unknown", "extra"),
-            ]),
+            ])),
             "unknown",
             json!(["unknown"]),
         ),
@@ -320,11 +326,11 @@ fn edits_validate_current_contract_and_change_type_and_answers_atomically() {
     let old_content = show(&store, &id)["content"].clone();
     for submitted in [
         None,
-        answers(&[]),
-        answers(&[("request", "")]),
-        answers(&[("request", " \n\t")]),
-        answers(&[("request", "one"), ("request", "two")]),
-        answers(&[("request", "one"), ("reproduction", TEXT)]),
+        Some(answers(&[])),
+        Some(answers(&[("request", "")])),
+        Some(answers(&[("request", " \n\t")])),
+        Some(answers(&[("request", "one"), ("request", "two")])),
+        Some(answers(&[("request", "one"), ("reproduction", TEXT)])),
     ] {
         let before = snapshot(&store);
         assert_eq!(
@@ -391,7 +397,7 @@ fn edits_validate_current_contract_and_change_type_and_answers_atomically() {
                 &id,
                 Edit {
                     issue_type: Some("task".into()),
-                    answers: answers(&[("request", "New task\nwith details\n")]),
+                    answers: Some(answers(&[("request", "New task\nwith details\n")])),
                     ..Default::default()
                 },
             )

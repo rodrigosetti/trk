@@ -1,3 +1,9 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "fixture helpers require valid profiles, names and adapters"
+)]
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -37,7 +43,7 @@ fn compute(manifest: &Manifest, name: &str) -> ComputeProfile {
 fn render(
     adapter: &Harness,
     compute: &ComputeProfile,
-    servers: BTreeMap<Name, Integration>,
+    servers: &BTreeMap<Name, Integration>,
 ) -> LoweredHarness {
     let context = json!({
         "issue": "00a7z",
@@ -62,7 +68,7 @@ fn render(
     lower(LowerInput {
         adapter,
         tools: &ToolPolicy::Unrestricted {},
-        integrations: &servers,
+        integrations: servers,
         model: compute.model.as_deref(),
         reasoning: compute.reasoning,
         context: &context,
@@ -115,7 +121,7 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
             let actual = render(
                 named(&manifest.harnesses, adapter_name),
                 &compute,
-                BTreeMap::new(),
+                &BTreeMap::new(),
             );
             // Compare structured settings semantically, independently of TOML
             // and JSON key order, whitespace and quoting choices.
@@ -194,7 +200,7 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
             default.harness.as_ref().unwrap().name(),
         ),
         &default,
-        BTreeMap::new(),
+        &BTreeMap::new(),
     );
     assert!(
         actual
@@ -230,6 +236,7 @@ fn servers() -> BTreeMap<Name, Integration> {
 fn integrations_reach_each_harness_without_changing_briefing_delivery() {
     let manifest = manifest();
     let expected = json!({"command":"server", "args":["quoted \"arg\"\n{{ literal }}"], "env":{"TOKEN":"literal <&> ' \" \\"}});
+    let integrations = servers();
     for (name, profile) in [
         ("omp", "normal"),
         ("claude-code", "normal_claude"),
@@ -248,7 +255,7 @@ fn integrations_reach_each_harness_without_changing_briefing_delivery() {
             compute.model = Some("openai/gpt-6.1-sol".into());
             compute.reasoning = None;
         }
-        let actual = render(named(&manifest.harnesses, name), &compute, servers());
+        let actual = render(named(&manifest.harnesses, name), &compute, &integrations);
         match name {
             "omp" | "claude-code" => {
                 let path = if name == "omp" {
@@ -475,7 +482,11 @@ fn openai_adapters_accept_explicit_models_at_xhigh() {
         ] {
             let model = format!("{prefix}{model}");
             selected.model = Some(model.clone());
-            let actual = render(named(&manifest.harnesses, name), &selected, BTreeMap::new());
+            let actual = render(
+                named(&manifest.harnesses, name),
+                &selected,
+                &BTreeMap::new(),
+            );
             assert!(
                 actual
                     .argv

@@ -1,6 +1,7 @@
 //! Rendering. Every command builds one typed result; pretty output is a view
 //! of the same JSON, never a separate query.
 
+use std::fmt::Write as _;
 use std::io::Write;
 
 use comfy_table::{Attribute, Cell, Color, Table, presets};
@@ -13,13 +14,13 @@ pub(crate) fn repo_name(root: &str) -> &str {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
+pub(crate) enum Format {
     Pretty,
     Json,
     Jsonl,
 }
 
-pub enum Out {
+pub(crate) enum Out {
     Issue(Value),
     /// Several full issues (`show A B`): a JSON array.
     IssueList(Vec<Value>),
@@ -39,13 +40,13 @@ pub enum Out {
     Silent(Value),
 }
 
-pub struct Renderer {
+pub(crate) struct Renderer {
     pub format: Format,
     pub color: bool,
 }
 
 impl Renderer {
-    pub fn emit(&self, out: Out) {
+    pub(crate) fn emit(&self, out: Out) {
         let stdout = std::io::stdout();
         let mut w = stdout.lock();
         match self.format {
@@ -102,7 +103,7 @@ impl Renderer {
         }
     }
 
-    pub fn error(&self, e: &Error) {
+    pub(crate) fn error(&self, e: &Error) {
         match self.format {
             Format::Json | Format::Jsonl => {
                 let env = json!({"ok": false, "schema_version": trk_core::SCHEMA_VERSION, "error": e.to_json()});
@@ -115,7 +116,7 @@ impl Renderer {
                 } else {
                     "error:".into()
                 };
-                s.push_str(&format!("{label} {}\n", e.message()));
+                let _ = writeln!(s, "{label} {}", e.message());
                 let j = e.to_json();
                 for key in ["blocked_by", "candidates", "allowed", "problems"] {
                     if let Some(Value::Array(a)) = j.get(key)
@@ -130,14 +131,11 @@ impl Renderer {
                             .collect();
                         if key == "problems" {
                             for i in items {
-                                s.push_str(&format!("  - {i}\n"));
+                                let _ = writeln!(s, "  - {i}");
                             }
                         } else {
-                            s.push_str(&format!(
-                                "  {}: {}\n",
-                                key.replace('_', " "),
-                                items.join(", ")
-                            ));
+                            let _ =
+                                writeln!(s, "  {}: {}", key.replace('_', " "), items.join(", "));
                         }
                     }
                 }
@@ -145,13 +143,13 @@ impl Renderer {
                     for result in results {
                         let id = result["issue"].as_str().unwrap_or_default();
                         let status = result["status"].as_str().unwrap_or_default();
-                        s.push_str(&format!("  {id}: {status}"));
+                        let _ = write!(s, "  {id}: {status}");
                         if let Some(message) = result["error"]["message"].as_str() {
-                            s.push_str(&format!(": {message}"));
+                            let _ = write!(s, ": {message}");
                         }
                         s.push('\n');
                         if let Some(hint) = result["error"]["hint"].as_str() {
-                            s.push_str(&format!("    hint: {hint}\n"));
+                            let _ = writeln!(s, "    hint: {hint}");
                         }
                     }
                 }
@@ -161,7 +159,7 @@ impl Renderer {
                     } else {
                         "hint:".into()
                     };
-                    s.push_str(&format!("  {label} {h}\n"));
+                    let _ = writeln!(s, "  {label} {h}");
                 }
                 let mut err = anstream::AutoStream::new(
                     std::io::stderr(),
@@ -192,7 +190,7 @@ impl Renderer {
         }
     }
 
-    pub fn state_label(&self, state: &str) -> String {
+    pub(crate) fn state_label(&self, state: &str) -> String {
         let s = format!("{} {state}", state_glyph(state));
         if !self.color {
             return s;
@@ -293,8 +291,8 @@ impl Renderer {
     }
 
     /// Keep the lifecycle detail even when a new dependency blocks active work.
-    fn detail_cell(&self, i: &Value) -> String {
-        let mut detail = self.lifecycle_detail(i);
+    fn detail_cell(i: &Value) -> String {
+        let mut detail = Self::lifecycle_detail(i);
         let derived = &i["derived"];
         if i["state"] != "closed"
             && derived["blocked_by"]
@@ -305,17 +303,18 @@ impl Renderer {
                 detail.push_str(" · ");
             }
             let progress = &derived["progress"];
-            detail.push_str(&format!(
+            let _ = write!(
+                detail,
                 "⛔ blocked ({}/{} done) by {}",
                 progress["closed"],
                 progress["total"],
                 cell_text(&derived["blocked_by"])
-            ));
+            );
         }
         detail
     }
 
-    fn lifecycle_detail(&self, i: &Value) -> String {
+    fn lifecycle_detail(i: &Value) -> String {
         if let Some(c) = i.get("claim").filter(|c| !c.is_null()) {
             let actor = c["actor"].as_str().unwrap_or("");
             let since = c["claimed_at"].as_str().map(age).unwrap_or_default();
@@ -330,7 +329,7 @@ impl Renderer {
         i["close_reason"].as_str().unwrap_or("").to_string()
     }
 
-    pub fn tags(&self, tags: &std::collections::BTreeMap<String, String>) -> String {
+    pub(crate) fn tags(&self, tags: &std::collections::BTreeMap<String, String>) -> String {
         if tags.is_empty() {
             return self.dim("no tags");
         }
@@ -348,7 +347,7 @@ impl Renderer {
         t.to_string()
     }
 
-    pub fn epics(&self, epics: &[trk_core::model::Epic]) -> String {
+    pub(crate) fn epics(&self, epics: &[trk_core::model::Epic]) -> String {
         if epics.is_empty() {
             return self.dim("no epics");
         }
@@ -371,7 +370,7 @@ impl Renderer {
         t.to_string()
     }
 
-    pub fn table(&self, items: &[Value], fields: Option<&[String]>) -> String {
+    pub(crate) fn table(&self, items: &[Value], fields: Option<&[String]>) -> String {
         if items.is_empty() {
             return self.dim("no issues");
         }
@@ -386,7 +385,7 @@ impl Renderer {
         ];
         let cols: Vec<String> = match fields {
             Some(f) => f.to_vec(),
-            None => default.iter().map(|s| s.to_string()).collect(),
+            None => default.iter().map(ToString::to_string).collect(),
         };
         let mut t = Table::new();
         t.load_style(presets::NOTHING);
@@ -446,7 +445,7 @@ impl Renderer {
                             _ => cell,
                         }
                     }
-                    "detail" | "claim" => Cell::new(self.detail_cell(i)),
+                    "detail" | "claim" => Cell::new(Self::detail_cell(i)),
                     "waiting" => Cell::new(
                         i.get("waiting")
                             .filter(|w| !w.is_null())
@@ -464,11 +463,12 @@ impl Renderer {
         t.to_string()
     }
 
-    pub fn issue(&self, i: &Value) -> String {
+    pub(crate) fn issue(&self, i: &Value) -> String {
         let mut s = String::new();
         let id = i["id"].as_str().unwrap_or("");
-        s.push_str(&format!(
-            "{}  {}  {}{}\n",
+        let _ = writeln!(
+            s,
+            "{}  {}  {}{}",
             self.issue_id(id),
             self.priority_label(i["priority"].as_str().unwrap_or("")),
             self.state_label(i["state"].as_str().unwrap_or("")),
@@ -476,11 +476,8 @@ impl Renderer {
                 .as_str()
                 .map(|r| format!(" ({r})"))
                 .unwrap_or_default()
-        ));
-        s.push_str(&format!(
-            "{}\n",
-            self.bold(i["title"].as_str().unwrap_or(""))
-        ));
+        );
+        let _ = writeln!(s, "{}", self.bold(i["title"].as_str().unwrap_or("")));
         let meta = format!(
             "created {} by {}{}",
             i["created_at"].as_str().map(age).unwrap_or_default(),
@@ -490,51 +487,54 @@ impl Renderer {
                 .map(|t| format!(" · type {t}"))
                 .unwrap_or_default()
         );
-        s.push_str(&format!("{}\n", self.dim(&meta)));
+        let _ = writeln!(s, "{}", self.dim(&meta));
         let repository = i["repository"]["primary_root"]
             .as_str()
             .unwrap_or("No repository");
-        s.push_str(&format!("{} {repository}\n", self.dim("repository")));
+        let _ = writeln!(s, "{} {repository}", self.dim("repository"));
         let blocker_mode = i["blocker_mode"].as_str().unwrap_or("all");
         let requirement = if blocker_mode == "any" {
             "one blocker must finish as done"
         } else {
             "every blocker must finish as done"
         };
-        s.push_str(&format!(
-            "{} {blocker_mode}: {requirement}; no blockers means unblocked\n",
+        let _ = writeln!(
+            s,
+            "{} {blocker_mode}: {requirement}; no blockers means unblocked",
             self.dim("blocker mode")
-        ));
+        );
         if let Some(epic) = i["epic"].as_str() {
-            s.push_str(&format!("{} {epic}\n", self.dim("epic")));
+            let _ = writeln!(s, "{} {epic}", self.dim("epic"));
         }
-        s.push_str(&format!(
-            "{} {}\n",
+        let _ = writeln!(
+            s,
+            "{} {}",
             self.dim("difficulty"),
             i["difficulty"].as_str().unwrap_or("unset")
-        ));
+        );
         if let Some(count) = i["wake_count"].as_u64() {
-            s.push_str(&format!("{} {count}\n", self.dim("wakes")));
+            let _ = writeln!(s, "{} {count}", self.dim("wakes"));
         }
         for l in i["links"].as_array().into_iter().flatten() {
             let label = l["label"]
                 .as_str()
                 .map(|l| format!("{l}  "))
                 .unwrap_or_default();
-            s.push_str(&format!(
-                "{} {label}{}\n",
+            let _ = writeln!(
+                s,
+                "{} {label}{}",
                 self.dim("link"),
                 l["url"].as_str().unwrap_or("")
-            ));
+            );
         }
         if let Some(routing) = i.get("routing").filter(|r| !r.is_null()) {
-            s.push_str(&format!("\n{}\n", self.heading("Routing")));
+            let _ = writeln!(s, "\n{}", self.heading("Routing"));
             s.push_str(&kv(routing, 2));
         }
         if i["content"]["kind"] == "fields" {
             for name in i["content"]["fields"].as_array().into_iter().flatten() {
                 if let Some(name) = name.as_str() {
-                    s.push_str(&format!("\n{}\n", self.heading(name)));
+                    let _ = writeln!(s, "\n{}", self.heading(name));
                     let text = i["content"]["answers"][name].as_str().unwrap_or("");
                     s.push_str(&markdown(text, self.color));
                     if !s.ends_with('\n') {
@@ -553,81 +553,102 @@ impl Renderer {
             }
         }
         if let Some(origin) = i["content"].get("origin") {
-            s.push_str(&format!("\n{}\n", self.heading("Issue field provenance")));
+            let _ = writeln!(s, "\n{}", self.heading("Issue field provenance"));
             s.push_str(&kv(origin, 2));
         }
+        self.issue_waiting(&mut s, i, id);
+        self.issue_state(&mut s, i);
+        self.issue_history(&mut s, i);
+        s
+    }
+
+    fn issue_waiting(&self, s: &mut String, i: &Value, id: &str) {
         if let Some(w) = i.get("waiting").filter(|w| !w.is_null()) {
-            s.push_str(&format!("\n{}\n", self.heading("Waiting")));
-            s.push_str(&format!(
-                "  {}  {}\n",
+            let _ = writeln!(s, "\n{}", self.heading("Waiting"));
+            let _ = writeln!(
+                s,
+                "  {}  {}",
                 self.dim("kind"),
                 w["kind"].as_str().unwrap_or("manual")
-            ));
+            );
             if let Some(r) = w["pending_work"].as_str().or_else(|| w["reason"].as_str()) {
-                s.push_str(&format!("  {}    {r}\n", self.dim("for")));
+                let _ = writeln!(s, "  {}    {r}", self.dim("for"));
             }
             match w["kind"].as_str() {
                 Some("gated") => {
-                    s.push_str(&format!(
-                        "  {}   {}\n",
+                    let _ = writeln!(
+                        s,
+                        "  {}   {}",
                         self.dim("gate"),
                         w["gate"].as_str().unwrap_or_default()
-                    ));
-                    s.push_str(&format!("  {}  {}\n", self.dim("state"), waiting_status(w)));
+                    );
+                    let _ = writeln!(s, "  {}  {}", self.dim("state"), waiting_status(w));
                     if w.get("result").is_none() {
-                        s.push_str(&format!("  {}  not checked\n", self.dim("last check")));
+                        let _ = writeln!(s, "  {}  not checked", self.dim("last check"));
                     }
-                    s.push_str(&format!("  {}   {}\n", self.dim("pass"), if w["on_pass"] == "wake" { "wakes the same session" } else { "closes the issue" }));
+                    let _ = writeln!(
+                        s,
+                        "  {}   {}",
+                        self.dim("pass"),
+                        if w["on_pass"] == "wake" {
+                            "wakes the same session"
+                        } else {
+                            "closes the issue"
+                        }
+                    );
                     if let Some(result) = w.get("result") {
                         for (label, value) in crate::gate_view::fields(result) {
-                            s.push_str(&format!("  {}  {value}\n", self.dim(&label)));
+                            let _ = writeln!(s, "  {}  {value}", self.dim(&label));
                         }
                     }
                 }
-                _ => s.push_str(&format!(
-                    "  {}\n",
+                _ => {
+                    let _ = writeln!(s,
+                    "  {}",
                     self.dim(&format!(
                         "manual wait; human: trk resume {id} --message \"<decision>\" --json; or trk close {id} --json / trk reopen {id} --json"
                     ))
-                )),
+                );
+                }
             }
         }
         if let Some(result) = i.get("gate_result") {
-            s.push_str(&format!(
-                "\n{}\n",
-                self.heading("Last accepted gate result")
-            ));
+            let _ = writeln!(s, "\n{}", self.heading("Last accepted gate result"));
             for (label, value) in crate::gate_view::fields(result) {
-                s.push_str(&format!("  {}  {value}\n", self.dim(&label)));
+                let _ = writeln!(s, "  {}  {value}", self.dim(&label));
             }
             let recovery = if i["state"] == "open" {
                 format!("trk run {id} --json")
             } else {
                 format!("trk show {id} --with runs,claims --json")
             };
-            s.push_str(&format!(
-                "  {}  Inspect evidence before retrying; {recovery}\n",
+            let _ = writeln!(
+                s,
+                "  {}  Inspect evidence before retrying; {recovery}",
                 self.dim("recovery")
-            ));
+            );
         }
+    }
+
+    fn issue_state(&self, s: &mut String, i: &Value) {
         if let Some(deps) = i.get("deps") {
-            let by = deps["blocked_by"].as_array().cloned().unwrap_or_default();
-            let blocks = deps["blocks"].as_array().cloned().unwrap_or_default();
+            let by = deps["blocked_by"].as_array().map_or(&[][..], Vec::as_slice);
+            let blocks = deps["blocks"].as_array().map_or(&[][..], Vec::as_slice);
             if !by.is_empty() || !blocks.is_empty() {
-                s.push_str(&format!("\n{}\n", self.heading("Blockers")));
-                for e in &by {
-                    s.push_str(&format!("  {} {}\n", self.dim("blocked by"), self.edge(e)));
+                let _ = writeln!(s, "\n{}", self.heading("Blockers"));
+                for e in by {
+                    let _ = writeln!(s, "  {} {}", self.dim("blocked by"), self.edge(e));
                 }
-                for e in &blocks {
-                    s.push_str(&format!("  {} {}\n", self.dim("blocker for"), self.edge(e)));
+                for e in blocks {
+                    let _ = writeln!(s, "  {} {}", self.dim("blocker for"), self.edge(e));
                 }
             }
         }
         if let Some(c) = i.get("claim").filter(|c| !c.is_null()) {
-            s.push_str(&format!("\n{}\n", self.heading("Claim")));
-            s.push_str(&format!("  {}", c["actor"].as_str().unwrap_or("")));
+            let _ = writeln!(s, "\n{}", self.heading("Claim"));
+            let _ = write!(s, "  {}", c["actor"].as_str().unwrap_or(""));
             if let Some(o) = c["on_behalf_of"].as_str() {
-                s.push_str(&format!(" {} {o}", self.dim("on behalf of")));
+                let _ = write!(s, " {} {o}", self.dim("on behalf of"));
             }
             s.push_str(&self.dim(&format!(
                 " · since {}",
@@ -639,7 +660,7 @@ impl Renderer {
             s.push('\n');
             for k in ["agent", "terminal", "worktree", "host"] {
                 if let Some(v) = c[k].as_str() {
-                    s.push_str(&format!("  {} {v}\n", self.dim(&format!("{k}:"))));
+                    let _ = writeln!(s, "  {} {v}", self.dim(&format!("{k}:")));
                 }
             }
         }
@@ -686,16 +707,20 @@ impl Renderer {
             ));
         }
         if !flags.is_empty() {
-            s.push_str(&format!("\n{}\n", self.heading("State")));
+            let _ = writeln!(s, "\n{}", self.heading("State"));
             for f in flags {
-                s.push_str(&format!("  {f}\n"));
+                let _ = writeln!(s, "  {f}");
             }
         }
+    }
+
+    fn issue_history(&self, s: &mut String, i: &Value) {
         if let Some(notes) = i["notes"].as_array().filter(|a| !a.is_empty()) {
-            s.push_str(&format!("\n{}\n", self.heading("Notes")));
+            let _ = writeln!(s, "\n{}", self.heading("Notes"));
             for n in notes {
-                s.push_str(&format!(
-                    "  {} {} {}{}\n",
+                let _ = writeln!(
+                    s,
+                    "  {} {} {}{}",
                     self.dim(&format!("#{}", n["seq"])),
                     self.dim(n["at"].as_str().unwrap_or("")),
                     short_actor(n["actor"].as_str().unwrap_or("")),
@@ -703,23 +728,24 @@ impl Renderer {
                         .as_i64()
                         .map(|a| self.dim(&format!(" (amends #{a})")))
                         .unwrap_or_default()
-                ));
+                );
                 for line in n["body"].as_str().unwrap_or("").lines() {
-                    s.push_str(&format!("    {line}\n"));
+                    let _ = writeln!(s, "    {line}");
                 }
             }
         }
         if let Some(ev) = i["events"].as_array().filter(|a| !a.is_empty()) {
-            s.push_str(&format!("\n{}\n", self.heading("Timeline")));
+            let _ = writeln!(s, "\n{}", self.heading("Timeline"));
             for e in ev {
-                s.push_str(&format!("  {}\n", self.event_line(e)));
+                let _ = writeln!(s, "  {}", self.event_line(e));
             }
         }
         if let Some(cl) = i["claims"].as_array().filter(|a| !a.is_empty()) {
-            s.push_str(&format!("\n{}\n", self.heading("Claim history")));
+            let _ = writeln!(s, "\n{}", self.heading("Claim history"));
             for c in cl {
-                s.push_str(&format!(
-                    "  {} {} → {} ({}){}\n",
+                let _ = writeln!(
+                    s,
+                    "  {} {} → {} ({}){}",
                     c["actor"].as_str().unwrap_or(""),
                     self.dim(c["claimed_at"].as_str().unwrap_or("")),
                     self.dim(c["released_at"].as_str().unwrap_or("active")),
@@ -728,20 +754,22 @@ impl Renderer {
                         .as_str()
                         .map(|w| format!(" · {w}"))
                         .unwrap_or_default()
-                ));
+                );
             }
         }
         if let Some(launches) = i["launches"].as_array().filter(|items| !items.is_empty()) {
-            s.push_str(&format!(
-                "\n{}\n",
+            let _ = writeln!(
+                s,
+                "\n{}",
                 self.heading("Launch history (recorded at launch)")
-            ));
+            );
             for launch in launches {
                 if launch.get("plan").is_some() {
                     s.push_str(&kv(launch, 2));
                 } else {
-                    s.push_str(&format!(
-                        "  {} · {} · agent {} · model {}{}\n",
+                    let _ = writeln!(
+                        s,
+                        "  {} · {} · agent {} · model {}{}",
                         launch["at"].as_str().unwrap_or(""),
                         launch["status"].as_str().unwrap_or("prepared"),
                         launch["agent"].as_str().unwrap_or("unrecorded"),
@@ -750,11 +778,10 @@ impl Renderer {
                             .as_str()
                             .map(|id| format!(" · run {id}"))
                             .unwrap_or_default()
-                    ));
+                    );
                 }
             }
         }
-        s
     }
 
     fn edge(&self, e: &Value) -> String {
@@ -774,7 +801,7 @@ impl Renderer {
         )
     }
 
-    pub fn event_line(&self, e: &Value) -> String {
+    pub(crate) fn event_line(&self, e: &Value) -> String {
         let p = &e["payload"];
         let op = e["op"].as_str().unwrap_or("");
         let what = match op {
@@ -906,10 +933,10 @@ impl Renderer {
     fn log(&self, issue: &str, events: &[Value]) -> String {
         let mut s = format!("{}\n", self.bold(issue));
         for e in events {
-            s.push_str(&format!("{}\n", self.event_line(e)));
+            let _ = writeln!(s, "{}", self.event_line(e));
             if e["op"] == "note" {
                 for line in e["payload"]["body"].as_str().unwrap_or("").lines().skip(1) {
-                    s.push_str(&format!("        {line}\n"));
+                    let _ = writeln!(s, "        {line}");
                 }
             }
         }
@@ -936,7 +963,7 @@ fn waiting_summary(w: &Value) -> String {
     let kind = w["kind"].as_str().unwrap_or("manual");
     when = format!("{kind} · {when}");
     if let Some(result) = w.get("result") {
-        when.push_str(&format!(" · {}", crate::gate_view::summary(result)));
+        let _ = write!(when, " · {}", crate::gate_view::summary(result));
     }
     if w["kind"] == "gated" {
         when.push_str(if w["on_pass"] == "wake" {
@@ -959,11 +986,13 @@ fn waiting_status(w: &Value) -> String {
         Some("running") => w["started_at"]
             .as_str()
             .and_then(|t| t.parse::<jiff::Timestamp>().ok())
-            .map(|t| {
-                let elapsed = (jiff::Timestamp::now() - t).as_secs().max(0);
-                format!("running {}", span(elapsed))
-            })
-            .unwrap_or_else(|| "running".into()),
+            .map_or_else(
+                || "running".into(),
+                |t| {
+                    let elapsed = (jiff::Timestamp::now() - t).as_secs().max(0);
+                    format!("running {}", span(elapsed))
+                },
+            ),
         Some("queued") => "queued".into(),
         Some("stalled") => "stalled".into(),
         _ => match w["next_run_at"]
@@ -977,9 +1006,12 @@ fn waiting_status(w: &Value) -> String {
         },
     };
     if let Some(admission) = w.get("admission").filter(|a| !a.is_null()) {
-        let admission = serde::Deserialize::deserialize(admission)
-            .expect("waiting admission is a scheduler projection");
-        crate::check::admission_state(&mut status, &admission);
+        match serde::Deserialize::deserialize(admission) {
+            Ok(projection) => crate::check::admission_state(&mut status, &projection),
+            Err(error) => {
+                let _ = write!(status, " · invalid admission: {error}");
+            }
+        }
     }
     status
 }
@@ -994,7 +1026,7 @@ fn short(s: &str, n: usize) -> String {
 
 /// Agent ids are shortened in tables: `claude-code:1293…`; humans show the
 /// local part of their email.
-pub fn short_actor(a: &str) -> String {
+pub(crate) fn short_actor(a: &str) -> String {
     if let Some(rest) = a.strip_prefix("agent:") {
         let (h, sess) = rest.split_once(':').unwrap_or((rest, ""));
         return format!("{h}:{}", short(sess, 4));
@@ -1025,7 +1057,7 @@ fn span(secs: i64) -> String {
 }
 
 /// "12m", "3h", "2d" since an RFC 3339 timestamp.
-pub fn age(ts: &str) -> String {
+pub(crate) fn age(ts: &str) -> String {
     let Ok(t) = ts.parse::<jiff::Timestamp>() else {
         return ts.to_string();
     };
@@ -1033,7 +1065,7 @@ pub fn age(ts: &str) -> String {
 }
 
 /// "in 4m", or "now" when the time has passed.
-pub fn until(ts: &str) -> String {
+pub(crate) fn until(ts: &str) -> String {
     let Ok(t) = ts.parse::<jiff::Timestamp>() else {
         return ts.to_string();
     };
@@ -1044,7 +1076,7 @@ pub fn until(ts: &str) -> String {
     format!("in {}", span(secs))
 }
 
-pub fn cell_text(v: &Value) -> String {
+pub(crate) fn cell_text(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
@@ -1054,7 +1086,7 @@ pub fn cell_text(v: &Value) -> String {
 }
 
 /// A value for `--fields` NAME from an issue object.
-pub fn field_value(i: &Value, name: &str) -> Value {
+pub(crate) fn field_value(i: &Value, name: &str) -> Value {
     match name {
         "status" => i["state"].clone(),
         "reason" => i["close_reason"].clone(),
@@ -1071,7 +1103,7 @@ pub fn field_value(i: &Value, name: &str) -> Value {
     }
 }
 
-pub fn project_fields(i: &Value, fields: &[String]) -> Value {
+pub(crate) fn project_fields(i: &Value, fields: &[String]) -> Value {
     let mut m = serde_json::Map::new();
     for f in fields {
         m.insert(f.clone(), field_value(i, f));
@@ -1101,7 +1133,7 @@ fn markdown(md: &str, color: bool) -> String {
 }
 
 /// Indented key/value text for arbitrary JSON.
-pub fn kv(v: &Value, indent: usize) -> String {
+pub(crate) fn kv(v: &Value, indent: usize) -> String {
     let pad = " ".repeat(indent);
     match v {
         Value::Object(m) => {
@@ -1109,25 +1141,28 @@ pub fn kv(v: &Value, indent: usize) -> String {
             for (k, x) in m {
                 match x {
                     Value::Null if k == "repository" => {
-                        s.push_str(&format!("{pad}{k}: No repository\n"))
+                        let _ = writeln!(s, "{pad}{k}: No repository");
                     }
                     Value::Object(o) if !o.is_empty() => {
-                        s.push_str(&format!("{pad}{k}:\n{}", kv(x, indent + 2)))
+                        let _ = write!(s, "{pad}{k}:\n{}", kv(x, indent + 2));
                     }
-                    Value::Array(a) if a.iter().any(|y| y.is_object()) => {
-                        s.push_str(&format!("{pad}{k}:\n"));
+                    Value::Array(a) if a.iter().any(Value::is_object) => {
+                        let _ = writeln!(s, "{pad}{k}:");
                         for y in a {
                             let inner = kv(y, indent + 4);
-                            s.push_str(&format!(
-                                "{pad}  - {}\n",
+                            let _ = writeln!(
+                                s,
+                                "{pad}  - {}",
                                 inner
                                     .trim_start()
                                     .trim_end()
                                     .replace('\n', &format!("\n{pad}    "))
-                            ));
+                            );
                         }
                     }
-                    _ => s.push_str(&format!("{pad}{k}: {}\n", cell_text(x))),
+                    _ => {
+                        let _ = writeln!(s, "{pad}{k}: {}", cell_text(x));
+                    }
                 }
             }
             s
@@ -1135,7 +1170,7 @@ pub fn kv(v: &Value, indent: usize) -> String {
         Value::Array(a) => {
             let mut s = String::new();
             for y in a {
-                s.push_str(&format!("{pad}- {}\n", kv(y, indent + 2).trim()));
+                let _ = writeln!(s, "{pad}- {}", kv(y, indent + 2).trim());
             }
             s
         }

@@ -1,4 +1,10 @@
 //! Named handlers are real subprocesses; test durable consumer behavior.
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
@@ -275,7 +281,7 @@ fn pre_lock_wait(f: &Fixture, prior_fingerprint: Option<&str>) {
                 .unwrap()
                 .remove("requirements");
             if let Some(previous) = prior_fingerprint {
-                gate.definition_fingerprint = previous.to_owned();
+                previous.clone_into(&mut gate.definition_fingerprint);
                 gate.context["definition_fingerprint"] = json!(previous);
             }
             c.wait_gated(&f.id, &wait.pending_work, *gate)
@@ -438,7 +444,7 @@ display = {{ fields = [{{ key = "status", label = "{label}", type = "string" }},
         std::fs::write(
             &handler,
             format!(
-                r#"#!/usr/bin/env python3
+                r"#!/usr/bin/env python3
 import json, pathlib, sys
 r = json.load(sys.stdin)
 assert r['inputs'] == {{'report': 'release-42'}}
@@ -448,7 +454,7 @@ print(json.dumps({{'protocol': 'gate-v1', 'outcome': r['context']['blocked_outco
     'primary_link': {{'label': 'Release 42', 'url': 'https://{provider}.example.org/releases/42'}},
     'facts': {{'status': {{'type': 'string', 'value': 'blocked'}},
               'reviewers': {{'type': 'integer', 'value': None, 'unknown_reason': 'service unavailable'}}}}}}))
-"#
+"
             ),
         )
         .unwrap();
@@ -692,7 +698,7 @@ fn queue_presents_observations_and_runner_errors_without_process_exit_inference(
         if mode == "error" {
             assert_eq!(result["evidence"]["kind"], "runner_error");
             assert_eq!(result["evidence"]["error"]["code"], "nonzero_exit");
-            assert!(journal["output"].as_str().unwrap().contains("7"));
+            assert!(journal["output"].as_str().unwrap().contains('7'));
         } else {
             assert_eq!(result["evidence"]["observation"]["outcome"], outcome);
             assert_eq!(journal["output"], "Report checked");
@@ -819,9 +825,11 @@ fn interrupted_live_handler_is_not_duplicated_on_restart() {
         std::thread::sleep(Duration::from_millis(5));
     }
     // Graceful runner interruption must stop its group but preserve reservation.
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGTERM);
-    }
+    rustix::process::kill_process(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
     assert!(!child.wait().unwrap().success());
     assert_eq!(f.run()["result"], "woken");
     assert_eq!(
@@ -973,11 +981,11 @@ fn overdue_timer_keeps_its_lane_and_warning_during_unrelated_work() {
     store.write(ACTOR, false, |c| {
         let id = "bv11d";
         c.create(trk_core::ops::NewIssue {id: Some(id.into()), title: "Build".into(), ..Default::default()})?;
-        c.claim(id, Default::default())?;
+        c.claim(id, trk_core::ops::ClaimOpts::default())?;
         c.wait_gated(id, "Build", trk_core::waits::GatedWait {
             gate: "compile".into(), definition_fingerprint: "fixture".into(),
-            inputs: json!({}), context: json!({}), handler: json!({}), display: Default::default(),
-            schedule: trk_core::waits::GateSchedule {interval_seconds: 300, timeout_ms: 600000,
+            inputs: json!({}), context: json!({}), handler: json!({}), display: trk_core::gate::DisplaySchema::default(),
+            schedule: trk_core::waits::GateSchedule {interval_seconds: 300, timeout_ms: 600_000,
                 next_check_at: c.ts(), deadline: None},
             purpose: trk_core::waits::GatePurpose::Completion, on_pass: trk_core::model::OnPass::Close,
             obligations: json!({"requirements":{"locks":[],"locks_defaulted":false,"pool":"build"}}),
@@ -1362,7 +1370,7 @@ fn legacy_wait_survives_upgrade_and_an_owner_lost_before_launch() {
     const CHILD: &str = "TRK_TEST_RESERVE_THEN_EXIT";
     if let Ok(id) = std::env::var(CHILD) {
         let path = std::path::PathBuf::from(std::env::var_os("TRK_HOME").unwrap()).join("trk.db");
-        let mut store = Store::open(&path, Default::default()).unwrap();
+        let mut store = Store::open(&path, trk_core::StoreOpts::default()).unwrap();
         store
             .write(ACTOR, false, |c| {
                 let accepted = c.accepted_wait(&id)?.unwrap();

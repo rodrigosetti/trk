@@ -1,4 +1,5 @@
 use super::*;
+use rustix::process::{Pid, Signal, kill_process};
 use std::process::{Child, Output};
 use std::time::{Duration, Instant};
 
@@ -39,8 +40,8 @@ impl Process {
         }
     }
 
-    fn signal(&self, signal: i32) {
-        assert_eq!(unsafe { libc::kill(self.id() as libc::pid_t, signal) }, 0);
+    fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(self.child.as_ref().unwrap()), signal).unwrap();
     }
 }
 
@@ -64,7 +65,7 @@ fn command(e: &Env, args: &[&str]) -> StdCommand {
     command
 }
 
-fn data(output: Output) -> Value {
+fn data(output: &Output) -> Value {
     assert!(
         output.status.success(),
         "dashboard failed: stdout={} stderr={}",
@@ -78,7 +79,7 @@ fn data(output: Output) -> Value {
 }
 
 fn snapshot(e: &Env) -> Value {
-    data(Process::spawn(command(e, &["--json", "dashboard"])).finish(Duration::from_secs(2)))
+    data(&Process::spawn(command(e, &["--json", "dashboard"])).finish(Duration::from_secs(2)))
 }
 
 fn token(snapshot: &Value) -> &str {
@@ -131,7 +132,7 @@ fn stale_and_empty_tokens_return_the_current_snapshot_without_waiting() {
     // A real, previously valid token becomes stale after a separate CLI write.
     let id = e.create(&["visible before polling"]);
     for (etag, timeout) in [(token(&first), "3s"), ("", "6m")] {
-        let current = data(waiter(&e, etag, timeout).finish(Duration::from_secs(2)));
+        let current = data(&waiter(&e, etag, timeout).finish(Duration::from_secs(2)));
         assert_ne!(token(&current), token(&first));
         assert!(
             current["issues"]
@@ -157,8 +158,8 @@ fn another_cli_process_wakes_a_matching_waiter() {
         &e,
         &["--json", "create", "--repo", ".", "wake the dashboard"],
     ));
-    let id = data(writer.finish(Duration::from_secs(2)))["id"].clone();
-    let changed = data(poll.finish(Duration::from_secs(3)));
+    let id = data(&writer.finish(Duration::from_secs(2)))["id"].clone();
+    let changed = data(&poll.finish(Duration::from_secs(3)));
     assert_ne!(token(&changed), token(&first));
     assert!(
         changed["issues"]
@@ -186,10 +187,10 @@ fn runner_death_wakes_a_matching_waiter_without_a_database_write() {
     let mut poll = waiter(&e, token(&first), "30s");
     std::thread::sleep(Duration::from_millis(350));
     poll.assert_waiting();
-    runner.signal(libc::SIGKILL);
+    runner.signal(Signal::KILL);
     assert!(!runner.finish(Duration::from_secs(1)).status.success());
 
-    let changed = data(poll.finish(Duration::from_secs(3)));
+    let changed = data(&poll.finish(Duration::from_secs(3)));
     assert_eq!(
         version(),
         before,
@@ -222,7 +223,7 @@ fn heartbeat_and_generated_at_changes_do_not_finish_a_matching_poll_early() {
             })
             .unwrap();
     }
-    let current = data(poll.finish(Duration::from_secs(3)));
+    let current = data(&poll.finish(Duration::from_secs(3)));
     assert!(started.elapsed() >= Duration::from_millis(2750));
     assert_eq!(token(&current), token(&first));
     assert_eq!(current["queue_runner"]["pid"], runner.id());
@@ -244,11 +245,11 @@ fn heartbeat_and_generated_at_changes_do_not_finish_a_matching_poll_early() {
 fn zero_timeout_returns_a_matching_snapshot_immediately() {
     let e = Env::new();
     let first = snapshot(&e);
-    let current = data(waiter(&e, token(&first), "0s").finish(Duration::from_secs(2)));
+    let current = data(&waiter(&e, token(&first), "0s").finish(Duration::from_secs(2)));
     assert_eq!(token(&current), token(&first));
 }
 
-fn assert_bad_args(output: Output) {
+fn assert_bad_args(output: &Output) {
     assert_eq!(output.status.code(), Some(2));
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!(
@@ -276,11 +277,11 @@ fn wait_change_requires_literal_json_even_when_json_is_selected_otherwise() {
             "0s",
         ],
     ] {
-        assert_bad_args(Process::spawn(command(&e, &args)).finish(Duration::from_secs(2)));
+        assert_bad_args(&Process::spawn(command(&e, &args)).finish(Duration::from_secs(2)));
     }
     let mut via_environment = command(&e, &["dashboard", "--wait-change", "", "--timeout", "0s"]);
     via_environment.env("TRK_FORMAT", "json");
-    assert_bad_args(Process::spawn(via_environment).finish(Duration::from_secs(2)));
+    assert_bad_args(&Process::spawn(via_environment).finish(Duration::from_secs(2)));
 }
 
 #[test]
@@ -305,7 +306,7 @@ fn timeout_requires_wait_change_and_a_valid_duration() {
             "1fortnight",
         ],
     ] {
-        assert_bad_args(Process::spawn(command(&e, &args)).finish(Duration::from_secs(2)));
+        assert_bad_args(&Process::spawn(command(&e, &args)).finish(Duration::from_secs(2)));
     }
 }
 
@@ -342,8 +343,8 @@ exists = ["sh", "-c", ": > \"$TRK_SIGNAL_READY\""]
     let ready = e.repo().join("signal-ready");
     let mut initial = command(&e, &["--json", "dashboard"]);
     initial.env("TRK_SIGNAL_READY", &ready);
-    let first = data(Process::spawn(initial).finish(Duration::from_secs(2)));
-    for signal in [libc::SIGTERM, libc::SIGPIPE] {
+    let first = data(&Process::spawn(initial).finish(Duration::from_secs(2)));
+    for signal in [Signal::TERM, Signal::PIPE] {
         // Exercise the default long-poll timeout, not a short explicit timeout.
         std::fs::remove_file(&ready).unwrap();
         let mut cmd = command(&e, &["--json", "dashboard", "--wait-change", token(&first)]);
@@ -354,7 +355,7 @@ exists = ["sh", "-c", ": > \"$TRK_SIGNAL_READY\""]
         poll.signal(signal);
         assert!(
             !poll.finish(Duration::from_secs(2)).status.success(),
-            "signal {signal} must not be reported as a successful snapshot"
+            "signal {signal:?} must not be reported as a successful snapshot"
         );
     }
 }
@@ -366,7 +367,7 @@ fn polling_opens_read_only_even_while_another_connection_holds_the_writer_lock()
     let store = store(&e);
     // Store owns rollback on panic, so a failed assertion cannot leak the lock.
     store.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
-    let current = data(waiter(&e, "", "3s").finish(Duration::from_secs(2)));
+    let current = data(&waiter(&e, "", "3s").finish(Duration::from_secs(2)));
     assert_eq!(token(&current), token(&first));
     store.conn().execute_batch("ROLLBACK").unwrap();
 }
@@ -388,7 +389,7 @@ fn polling_preserves_read_only_access_with_clean_files_or_existing_wal() {
         let first = snapshot(&e);
         let original_permissions = std::fs::metadata(&database).unwrap().permissions();
         std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o444)).unwrap();
-        let current = data(waiter(&e, "", "0s").finish(Duration::from_secs(2)));
+        let current = data(&waiter(&e, "", "0s").finish(Duration::from_secs(2)));
         assert_eq!(
             token(&current),
             token(&first),
@@ -434,7 +435,7 @@ fn heartbeat_expiry_wakes_a_waiter_while_the_runner_process_is_still_alive() {
     let mut poll = waiter(&e, token(&first), "30s");
     std::thread::sleep(Duration::from_millis(350));
     poll.assert_waiting();
-    let changed = data(poll.finish(Duration::from_secs(4)));
+    let changed = data(&poll.finish(Duration::from_secs(4)));
     assert_ne!(token(&changed), token(&first));
     assert!(changed["queue_runner"].is_null(), "{changed:#}");
     assert_eq!(version(), before, "expiry must not require a DB write");

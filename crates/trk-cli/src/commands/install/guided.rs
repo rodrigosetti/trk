@@ -103,8 +103,8 @@ pub(super) fn run(g: &Global) -> Result<Out> {
             .replace("{{EMAIL_LINE}}", "# email not set");
         let source = source
             .parse::<toml_edit::DocumentMut>()
-            .expect("rendered bundle config");
-        let mut detected = super::available_bundle_profiles(&source);
+            .map_err(|error| bad_args(format!("invalid bundle configuration: {error}")))?;
+        let mut detected = super::available_bundle_profiles(&source)?;
         if detected.harnesses.is_empty() {
             println!(
                 "No harness detected. Install omp, claude, codex, opencode or pi, then rerun guided setup."
@@ -114,12 +114,7 @@ pub(super) fn run(g: &Global) -> Result<Out> {
         let Some(harness) = choose("Harness", &detected.harnesses)? else {
             return Ok(cancelled());
         };
-        if !super::native_rex_harness(&detected.harnesses[harness]) {
-            println!(
-                "Rex unavailable: harness {} does not support native Rex runs; choose omp, claude-code, codex or pi to use Rex.",
-                detected.harnesses[harness]
-            );
-        } else {
+        if super::native_rex_harness(&detected.harnesses[harness]) {
             match crate::rex::discover_local() {
                 Ok(server) => {
                     detected.launchers.insert(0, "rex".into());
@@ -127,6 +122,11 @@ pub(super) fn run(g: &Global) -> Result<Out> {
                 }
                 Err(error) => println!("Rex unavailable: {error}"),
             }
+        } else {
+            println!(
+                "Rex unavailable: harness {} does not support native Rex runs; choose omp, claude-code, codex or pi to use Rex.",
+                detected.harnesses[harness]
+            );
         }
         let mut launchers = detected.launchers;
         launchers.push("Foreground (use trk run --foreground)".into());
@@ -194,9 +194,13 @@ impl Setup {
             return;
         };
         super::select_compute(config, &choices.harness);
-        let launchers = choices.launcher.iter().cloned().map(Into::into).collect();
-        set(config, "launcher", "use", &toml::Value::Array(launchers));
-        set(config, "run", "verify", &choices.verify.clone().into());
+        let launchers = choices
+            .launcher
+            .iter()
+            .map(String::as_str)
+            .collect::<toml_edit::Array>();
+        set(config, "launcher", "use", launchers);
+        set(config, "run", "verify", choices.verify.as_str());
         if let Some(server) = &choices.rex_server {
             super::set_rex_profile(config, server);
         }
@@ -250,7 +254,7 @@ impl Setup {
                 .map(|names| {
                     names
                         .iter()
-                        .map(|name| name.as_str())
+                        .map(trk_core::config_v2::Name::as_str)
                         .collect::<Vec<_>>()
                         .join(" > ")
                 });
@@ -292,7 +296,7 @@ pub(super) fn set(
     config: &mut toml_edit::DocumentMut,
     section: &str,
     key: &str,
-    value: &toml::Value,
+    value: impl Into<toml_edit::Value>,
 ) {
     let mut table = config.as_item_mut();
     for part in section.split('.') {
@@ -303,9 +307,7 @@ pub(super) fn set(
         }
         table = &mut table[part];
     }
-    let mut replacement =
-        serde::Serialize::serialize(value, toml_edit::ser::ValueSerializer::new())
-            .expect("installer setting value");
+    let mut replacement = value.into();
     if let Some(previous) = table.get(key).and_then(toml_edit::Item::as_value) {
         *replacement.decor_mut() = previous.decor().clone();
     }

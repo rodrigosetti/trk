@@ -68,7 +68,10 @@ pub(super) fn missing_root(path: &Path) -> Result<PathBuf> {
     loop {
         match fs::canonicalize(prefix) {
             Ok(canonical) => {
-                return Ok(canonical.join(path.strip_prefix(prefix).expect("ancestor")));
+                let suffix = path
+                    .strip_prefix(prefix)
+                    .map_err(|_| bad_args("invalid checkout path prefix"))?;
+                return Ok(canonical.join(suffix));
             }
             Err(error) if error.kind() == ErrorKind::NotFound && prefix.file_name().is_some() => {
                 match fs::symlink_metadata(prefix) {
@@ -80,7 +83,9 @@ pub(super) fn missing_root(path: &Path) -> Result<PathBuf> {
                         ));
                     }
                 }
-                prefix = prefix.parent().expect("path with a filename has a parent");
+                prefix = prefix
+                    .parent()
+                    .ok_or_else(|| bad_args("missing checkout parent"))?;
             }
             Err(error) => return Err(error.into()),
         }

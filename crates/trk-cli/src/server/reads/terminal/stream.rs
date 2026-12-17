@@ -44,7 +44,7 @@ pub(super) struct TerminalDemux {
 }
 
 impl TerminalDemux {
-    pub fn new(nonce: u64, client: String) -> Self {
+    pub(super) fn new(nonce: u64, client: String) -> Self {
         Self {
             marker: format!("\x1b_rex1;{nonce};").into_bytes(),
             client,
@@ -54,24 +54,24 @@ impl TerminalDemux {
         }
     }
 
-    pub fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         self.record.is_none()
     }
-    pub fn exited(&self) -> bool {
+    pub(super) fn exited(&self) -> bool {
         self.exited
     }
 
-    fn snapshot(&mut self, frames: &mut Vec<Message>) -> Result<Option<Bytes>> {
-        let mut offset = self.record.unwrap();
+    fn snapshot(&mut self, mut offset: usize, frames: &mut Vec<Message>) -> Result<Option<Bytes>> {
         let n = HEADER.len().min(self.pending.len());
         if self.pending[..n] != HEADER[..n] {
             return Err(End::Incompatible);
         }
         // Keep a cursor: rescanning history on each chunk is quadratic.
         while let Some(header) = self.pending.get(offset..offset + 10) {
-            let tag = u16::from_le_bytes(header[..2].try_into().unwrap());
-            let len = u32::from_le_bytes(header[2..6].try_into().unwrap()) as usize;
-            let end = offset + 10 + len;
+            let tag = u16::from_le_bytes([header[0], header[1]]);
+            let len = u32::from_le_bytes([header[2], header[3], header[4], header[5]]);
+            let len = usize::try_from(len).map_err(|_| End::Incompatible)?;
+            let end = (offset + 10).checked_add(len).ok_or(End::Incompatible)?;
             if end > MAX_SNAPSHOT {
                 return Err(End::Incompatible);
             }
@@ -122,12 +122,12 @@ impl TerminalDemux {
         Ok(Message::Text(value.to_string().into()))
     }
 
-    pub fn push(&mut self, mut bytes: Bytes) -> Result<Vec<Message>> {
+    pub(super) fn push(&mut self, mut bytes: Bytes) -> Result<Vec<Message>> {
         let mut frames = Vec::new();
         if !self.ready() || !self.pending.is_empty() {
             self.pending.extend_from_slice(&bytes);
-            if !self.ready() {
-                let Some(rest) = self.snapshot(&mut frames)? else {
+            if let Some(offset) = self.record {
+                let Some(rest) = self.snapshot(offset, &mut frames)? else {
                     return Ok(frames);
                 };
                 bytes = rest;

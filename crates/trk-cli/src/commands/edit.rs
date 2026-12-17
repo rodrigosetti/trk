@@ -8,7 +8,6 @@ use super::read_value;
 use crate::{editor, server};
 use trk_app::tracking::issues::{Change, EditEditor, Read, empty, needs_stored};
 use trk_core::error::bad_args;
-use trk_core::model::BlockerMode;
 use trk_core::ops::Edit;
 use trk_core::repository::Checkout;
 
@@ -62,7 +61,8 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
                 clear_tags,
                 blocker_mode: blocker_mode
                     .as_deref()
-                    .map(|mode| BlockerMode::parse(mode).expect("clap validates blocker mode")),
+                    .map(super::blocker_mode)
+                    .transpose()?,
             },
             dry_run,
         ),

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, kill_process};
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::ActorId;
 use trk_core::{Ctx, Store};
@@ -16,11 +17,57 @@ use crate::env::Env;
 
 mod presentation;
 
-struct Signals(Vec<signal_hook::SigId>);
+/// Store the index of the latest signal, not a platform-dependent signed number.
+pub(crate) struct Signals {
+    latest: Arc<AtomicUsize>,
+    handlers: Vec<signal_hook::SigId>,
+    forwarded: Option<Instant>,
+}
+
+impl Signals {
+    const WATCHED: [Signal; 3] = [Signal::INT, Signal::TERM, Signal::HUP];
+
+    pub(crate) fn register() -> std::io::Result<Self> {
+        let mut signals = Self {
+            latest: Arc::new(AtomicUsize::new(Self::WATCHED.len())),
+            handlers: Vec::with_capacity(Self::WATCHED.len()),
+            forwarded: None,
+        };
+        for (index, signal) in Self::WATCHED.into_iter().enumerate() {
+            signals.handlers.push(signal_hook::flag::register_usize(
+                signal.as_raw(),
+                Arc::clone(&signals.latest),
+                index,
+            )?);
+        }
+        Ok(signals)
+    }
+
+    fn pending(&self) -> Option<Signal> {
+        Self::WATCHED
+            .get(self.latest.load(Ordering::Relaxed))
+            .copied()
+    }
+
+    /// Best effort: the child can exit between `try_wait` and forwarding.
+    /// Preserve the terminal process group and escalate only after the grace period.
+    pub(crate) fn escalate(
+        &mut self,
+        child: &std::process::Child,
+        grace: Duration,
+    ) -> Option<Signal> {
+        let signal = self.pending()?;
+        let since = self.forwarded.get_or_insert_with(|| {
+            let _ = kill_process(Pid::from_child(child), signal);
+            Instant::now()
+        });
+        (since.elapsed() >= grace).then_some(signal)
+    }
+}
 
 impl Drop for Signals {
     fn drop(&mut self) {
-        for handler in self.0.drain(..) {
+        for handler in self.handlers.drain(..) {
             signal_hook::low_level::unregister(handler);
         }
     }
@@ -67,7 +114,9 @@ fn renew(
             if latest.release_reason.as_deref() == Some("expired")
                 && run.outcome.as_deref() == Some("expired")
             {
-                if let Some(slots) = crate::worker::original_slots(env, &run)? {
+                if let (Some(slots), Some(worker)) =
+                    (crate::worker::original_slots(env, &run)?, run.worker)
+                {
                     // A long-lived supervisor may predate a lowered installation limit.
                     let opts = trk_core::StoreOpts {
                         worker_capacity: slots.installation,
@@ -78,10 +127,10 @@ fn renew(
                         actor: c.actor.clone(),
                         ..*c
                     };
-                    let workers = [(run.worker.expect("worker slots"), slots.worker)].into();
+                    let workers = [(worker, slots.worker)].into();
                     current.recover_claim(issue, &workers)?;
                 } else {
-                    c.recover_claim(issue, &Default::default())?;
+                    c.recover_claim(issue, &std::collections::BTreeMap::new())?;
                 }
                 result = Renewal::Recovered;
             }
@@ -117,19 +166,14 @@ fn release(store: &mut Store, actor: &str, run_id: Option<&str>, reason: &str) -
     })
 }
 
-pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> Result<i32> {
-    if !ActorId::parse(actor)?.is_agent() {
-        return Err(Error::new(
-            Code::NotPermitted,
-            "session supervision requires an agent actor",
-        ));
-    }
-    let mut global = global.clone();
-    global.actor = Some(actor.to_owned());
-    let env = Env::new(&global)?;
-    // Startup only: renewal reloads configuration while retaining its Store.
-    crate::commands::show_snapshot::check_upgrade(&env.loc.home.db)?;
-    let mut store = env.store()?;
+fn bind_session(
+    store: &mut Store,
+    actor: &str,
+    issue: &str,
+) -> Result<(
+    Option<trk_core::rex::RexRun>,
+    Option<trk_core::identity::RunId>,
+)> {
     let bootstrap = store.read(Some(actor), |c| {
         c.active_claim(issue)?
             .and_then(|claim| claim.run_id)
@@ -137,7 +181,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             .transpose()
             .map(Option::flatten)
     })?;
-    let block = if let Some(rex) = &bootstrap {
+    let binding = if let Some(rex) = &bootstrap {
         crate::rex::verify_bootstrap(rex)?;
         if std::env::var("TRK_RUN_ID").ok().as_deref() != Some(rex.run_id.as_str()) {
             return Err(Error::new(
@@ -160,11 +204,11 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                 "Rex bootstrap requires actual REX_BLOCK",
             )
         })?;
-        Some(block)
+        Some((&rex.run_id, block))
     } else {
         None
     };
-    let (rex_run, run_id) = store.write(actor, false, |c| {
+    store.write(actor, false, |c| {
         let claim = c.active_claim(issue)?;
         if claim.as_ref().is_none_or(|claim| claim.actor != actor) {
             return Err(Error::new(
@@ -180,15 +224,16 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             .transpose()?
             .flatten();
         if let Some(rex) = &rex_run {
-            if bootstrap.as_ref().map(|bound| &bound.run_id) != Some(&rex.run_id) {
+            let Some((_, block)) = binding.as_ref().filter(|(bound, _)| *bound == &rex.run_id)
+            else {
                 return Err(Error::new(
                     Code::NotPermitted,
                     "Rex bootstrap identity changed during preflight",
                 ));
-            }
+            };
             // A repeated bootstrap, including one in the same restored block,
             // must never start another harness after registration.
-            c.rex_register(&rex.run_id, block.as_deref().expect("validated Rex block"))?;
+            c.rex_register(&rex.run_id, block)?;
         } else if let Some(run_id) = &run_id
             && c.run_record(run_id)?.phase == "reserved"
         {
@@ -199,7 +244,23 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
         }
         c.renew(issue, None)?;
         Ok((rex_run, run_id))
-    })?;
+    })
+}
+
+pub(crate) fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> Result<i32> {
+    if !ActorId::parse(actor)?.is_agent() {
+        return Err(Error::new(
+            Code::NotPermitted,
+            "session supervision requires an agent actor",
+        ));
+    }
+    let mut global = global.clone();
+    global.actor = Some(actor.to_owned());
+    let env = Env::new(&global)?;
+    // Startup only: renewal reloads configuration while retaining its Store.
+    crate::commands::show_snapshot::check_upgrade(&env.loc.home.db)?;
+    let mut store = env.store()?;
+    let (rex_run, run_id) = bind_session(&mut store, actor, issue)?;
     // Keep the launch's identity in this supervisor, never adopt a later actor
     // claim. Wakes/recovery advance generations within this same run.
     if let Some(run_id) = &run_id {
@@ -210,15 +271,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     }
     let mut presentation = presentation::Presentation::new(rex_run.as_ref());
 
-    let signal = Arc::new(AtomicUsize::new(0));
-    let mut handlers = Signals(Vec::with_capacity(3));
-    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        handlers.0.push(signal_hook::flag::register_usize(
-            sig,
-            Arc::clone(&signal),
-            sig as usize,
-        )?);
-    }
+    let mut signals = Signals::register()?;
     let mut child = Command::new(&argv[0]);
     crate::env::clear_git_context(&mut child);
     let mut child = match child.args(&argv[1..]).spawn() {
@@ -262,7 +315,6 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     let interval = Duration::from_secs_f64(env.agent_lease()?.as_secs_f64() / 3.0)
         .clamp(Duration::from_millis(50), Duration::from_secs(300));
     let mut next_renewal = Instant::now();
-    let mut interrupted = None;
     loop {
         if let Some(status) = child.try_wait()? {
             release(
@@ -274,19 +326,14 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             if let Some(presentation) = &mut presentation {
                 presentation.refresh(
                     &store,
-                    Some(!status.success() && signal.load(Ordering::Relaxed) == 0),
+                    Some(!status.success() && signals.pending().is_none()),
                 );
             }
             return Ok(status
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)));
         }
-        let sig = signal.load(Ordering::Relaxed);
-        if sig != 0 && interrupted.is_none() {
-            unsafe { libc::kill(child.id() as libc::pid_t, sig as libc::c_int) };
-            interrupted = Some(Instant::now());
-        }
-        if interrupted.is_some_and(|at| at.elapsed() >= Duration::from_secs(1)) {
+        if let Some(sig) = signals.escalate(&child, Duration::from_secs(1)) {
             child.kill()?;
             let status = child.wait()?;
             release(
@@ -299,7 +346,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             if let Some(presentation) = &mut presentation {
                 presentation.refresh(&store, Some(false));
             }
-            return Ok(128 + sig as i32);
+            return Ok(128 + sig.as_raw());
         }
         if Instant::now() >= next_renewal {
             match renew(&mut store, actor, issue, run_id.as_deref(), &env) {

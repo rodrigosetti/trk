@@ -196,8 +196,14 @@ limit = 20
 fn run_query_cannot_override_readiness() {
     let e = Env::new();
     configure(&e, "");
-    let blocker = e.create(&["Unrelated ready blocker"]);
-    let blocked = e.create(&["Blocked bug", "--type", "bug", "--blocked-by", &blocker]);
+    let prerequisite = e.create(&["Unrelated ready blocker"]);
+    let blocked = e.create(&[
+        "Blocked bug",
+        "--type",
+        "bug",
+        "--blocked-by",
+        &prerequisite,
+    ]);
     let claimed = e.create(&["Claimed bug", "--type", "bug"]);
     e.ok(&["claim", &claimed]);
     let waiting = e.create(&["Waiting bug", "--type", "bug"]);
@@ -221,7 +227,7 @@ fn run_query_cannot_override_readiness() {
             );
         }
     }
-    assert_eq!(e.ok(&["show", &blocker])["state"], "open");
+    assert_eq!(e.ok(&["show", &prerequisite])["state"], "open");
     assert_eq!(e.ok(&["show", &blocked])["state"], "open");
     assert!(!e.trk_dir().join("worktrees").exists());
     assert!(!e.trk_dir().join("sessions").exists());
@@ -382,8 +388,11 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
     let results = launched["results"].as_array().unwrap();
     assert_eq!(results.len(), 3);
     let mut actors = std::collections::HashSet::new();
+    let mut expected_launches = String::new();
     for (result, issue) in results.iter().zip(ready.as_array().unwrap()) {
         let id = issue["id"].as_str().unwrap();
+        expected_launches.push_str(result["data"]["terminal"].as_str().unwrap());
+        expected_launches.push('\n');
         assert_eq!(result["issue"], id);
         assert_eq!(result["status"], "started");
         assert!(actors.insert(result["data"]["actor"].as_str().unwrap()));
@@ -399,10 +408,7 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
     }
     assert_eq!(
         std::fs::read_to_string(e.repo().join("launches")).unwrap(),
-        results
-            .iter()
-            .map(|r| format!("{}\n", r["data"]["terminal"].as_str().unwrap()))
-            .collect::<String>()
+        expected_launches
     );
     let remaining = ready[3]["id"].as_str().unwrap();
     assert_eq!(

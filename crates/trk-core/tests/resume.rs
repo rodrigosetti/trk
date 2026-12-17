@@ -1,5 +1,10 @@
 //! Human resume and claim lifecycle races, isolated from live sessions.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
 mod common;
 
 use trk_core::gate::{GateObservation, GateOutcome};

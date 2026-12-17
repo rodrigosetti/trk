@@ -80,6 +80,9 @@ impl Ctx<'_> {
     /// Recognize standalone `#ID` tokens, optionally wrapped in prose
     /// punctuation. A URL, path, Markdown destination or bare ID is not a
     /// mention. Only exact canonical IDs in this database can resolve.
+    ///
+    /// # Errors
+    /// Fails if the database cannot check a mentioned ID. Unknown IDs remain unresolved.
     pub fn issue_mentions<'a>(&self, text: &'a str) -> Result<Vec<IssueMention<'a>>> {
         let mut mentions = Vec::new();
         for (start, word) in words(text) {
@@ -97,6 +100,10 @@ impl Ctx<'_> {
 
     /// Find canonical mentions and historical `path:ID` references in source
     /// order. `origin` is the canonical ID of the issue containing `text`.
+    ///
+    /// # Errors
+    /// Propagates lookup failures other than missing or ambiguous references,
+    /// which are reported on the individual reference.
     pub fn issue_references(&self, origin: &str, text: &str) -> Result<Vec<IssueReference>> {
         let mut references = Vec::new();
         for (start, word) in words(text) {

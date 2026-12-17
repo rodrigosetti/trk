@@ -1,5 +1,7 @@
 //! Explicit ticks and independently opted-in supervised admissions.
 
+use std::fmt::Write as _;
+
 use serde_json::{Value, json};
 use trk_core::config_v2::settings::{LauncherDriver, WorkerRexRouting};
 use trk_core::error::{Code, Error, Result};
@@ -17,6 +19,7 @@ use scope::Scope;
 pub(crate) use scope::original_slots;
 use trk_core::worker_scope::split;
 
+#[derive(Clone, Copy)]
 pub(crate) struct Launch<'a> {
     pub name: &'a str,
     pub slots: usize,
@@ -69,7 +72,7 @@ pub(crate) fn command(
     repo: Option<&std::path::Path>,
     mut cmd: Operation,
 ) -> Result<Out> {
-    use Operation::*;
+    use Operation::{Destination, Forget, List, Start, Status, Stop, Tick};
     let names = match &mut cmd {
         Start { names, .. } if names.is_empty() => {
             return Err(trk_core::error::bad_args(
@@ -227,19 +230,7 @@ fn tick_inner(
         )?;
         Ok((occupied, available, issues))
     })?;
-    let args = RunArgs {
-        note: None,
-        id: None,
-        query: None,
-        limit: None,
-        agent: None,
-        harness: None,
-        model: None,
-        foreground: false,
-        print: false,
-        dry_run: false,
-        full: false,
-    };
+    let args = RunArgs::default();
     // The worker's defining scope authorizes the Rex profile and endpoint.
     // An issue's checkout can still select its launcher, but cannot redirect a
     // repository-routed worker to a different Rex profile or out of Rex.
@@ -249,13 +240,14 @@ fn tick_inner(
         && uses_rex(&current)
     {
         crate::launcher::selected(&current.schema2, scope.cwd(env))?
-            .filter(|launcher| launcher.is_rex())
+            .filter(crate::launcher::Launcher::is_rex)
             .map(|launcher| {
-                (
-                    crate::rex::profile_key(&current, scope.id.as_deref(), &launcher),
+                Ok::<_, Error>((
+                    crate::rex::profile_key(&current, scope.id.as_deref(), &launcher)?,
                     launcher.profile.server,
-                )
+                ))
             })
+            .transpose()?
     } else {
         None
     };
@@ -263,7 +255,7 @@ fn tick_inner(
     let mut first_error = None;
     let mut failure_message = None;
     for issue in issues {
-        let id = issue.id.clone();
+        let id = &issue.id;
         if dry_run {
             results.push(json!({"issue": id, "status": "preview"}));
             continue;
@@ -272,7 +264,7 @@ fn tick_inner(
             env,
             &store,
             &args,
-            issue,
+            &issue,
             Some(Launch {
                 name,
                 slots,
@@ -310,39 +302,9 @@ fn tick_inner(
             .collect::<Result<Vec<_>>>()
     })?;
     let occupied_after = attempts.len();
-    let decision = if results.iter().any(|result| result["status"] == "failed") {
-        "failed"
-    } else if !results.is_empty() && results.iter().all(|result| result["status"] == "skipped") {
-        "skipped"
-    } else if !results.is_empty() {
-        if dry_run { "preview" } else { "dispatched" }
-    } else if available == 0 {
-        "full"
-    } else if query.limit == Some(0) {
-        "view_limit"
-    } else {
-        "no_match"
-    };
+    let decision = tick_decision(&results, available, query.limit, dry_run);
     if !dry_run && !scope.unused() {
-        let dispatch_results: Vec<_> = results
-            .iter()
-            .map(|result| {
-                json!({
-                    "issue": result["issue"], "status": result["status"], "error": result["error"],
-                    "run_id": result["data"]["run_id"],
-                })
-            })
-            .collect();
-        store.write(actor, false, |c| {
-            c.record_worker_dispatch(
-                name,
-                &json!({
-                    "at": jiff::Timestamp::now().to_string(),
-                    "decision": decision,
-                    "results": dispatch_results,
-                }),
-            )
-        })?;
+        record_dispatch(&mut store, actor, name, decision, &results)?;
     }
     let data = json!({
         "worker": name, "slots": slots, "occupied": occupied,
@@ -370,22 +332,73 @@ fn tick_inner(
         if dry_run { " (preview)" } else { "" }
     );
     for result in &results {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  {} {}",
             result["issue"].as_str().unwrap_or_default(),
             result["status"].as_str().unwrap_or_default()
-        ));
+        );
     }
     for attempt in data["attempts"].as_array().into_iter().flatten() {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  {} [{}; {}]: {}",
             attempt["issue"].as_str().unwrap_or_default(),
             attempt["phase"].as_str().unwrap_or_default(),
             attempt["state"].as_str().unwrap_or_default(),
             attempt["diagnostic"].as_str().unwrap_or_default()
-        ));
+        );
     }
     Ok(Out::Text(text, data))
+}
+
+fn tick_decision(
+    results: &[Value],
+    available: usize,
+    limit: Option<usize>,
+    dry_run: bool,
+) -> &'static str {
+    if results.iter().any(|result| result["status"] == "failed") {
+        "failed"
+    } else if !results.is_empty() && results.iter().all(|result| result["status"] == "skipped") {
+        "skipped"
+    } else if !results.is_empty() {
+        if dry_run { "preview" } else { "dispatched" }
+    } else if available == 0 {
+        "full"
+    } else if limit == Some(0) {
+        "view_limit"
+    } else {
+        "no_match"
+    }
+}
+
+fn record_dispatch(
+    store: &mut trk_core::Store,
+    actor: &str,
+    name: &str,
+    decision: &str,
+    results: &[Value],
+) -> Result<()> {
+    let dispatch_results: Vec<_> = results
+        .iter()
+        .map(|result| {
+            json!({
+                "issue": result["issue"], "status": result["status"], "error": result["error"],
+                "run_id": result["data"]["run_id"],
+            })
+        })
+        .collect();
+    store.write(actor, false, |c| {
+        c.record_worker_dispatch(
+            name,
+            &json!({
+                "at": jiff::Timestamp::now().to_string(),
+                "decision": decision,
+                "results": dispatch_results,
+            }),
+        )
+    })
 }
 
 fn start(
@@ -443,7 +456,7 @@ fn start(
         .try_into()
         .map_err(|error: toml::de::Error| Error::new(Code::ConfigInvalid, error.to_string()))?;
     let mut proposed = None;
-    if let (Some(query), Some(slots)) = (query, slots) {
+    if let (Some(query), Some(slots), Some(slot_value)) = (query, slots, slot_value) {
         let name = &names[0];
         if let Some(existing) = definitions.get(name) {
             if existing.query != query || existing.slots != slots {
@@ -468,7 +481,7 @@ fn start(
             }
             let mut definition = toml_edit::InlineTable::new();
             definition.insert("query", query.into());
-            definition.insert("slots", slot_value.expect("inline slots validated").into());
+            definition.insert("slots", slot_value.into());
             document["workers"][name] = toml_edit::value(definition);
             let rendered = document.to_string();
             trk_core::config_v2::Manifest::parse(&path, &rendered)
@@ -497,7 +510,7 @@ fn start(
     let supervisor_pid = workers::ensure(env)?;
     let mut store = env.store()?;
     scope.register(&mut store, actor)?;
-    if let Some(launcher) = launcher.filter(|launcher| launcher.is_rex()) {
+    if let Some(launcher) = launcher.filter(crate::launcher::Launcher::is_rex) {
         for name in names
             .iter()
             .filter(|name| definitions[*name].rex_routing == WorkerRexRouting::Fixed)
@@ -707,7 +720,7 @@ fn fleet(env: &Env, c: &trk_core::Ctx<'_>, scope: &Scope) -> Result<Vec<WorkerSt
     let mut owners = std::collections::BTreeMap::new();
     names.into_iter().map(|name| {
         let (owner, local) = if scope.unused() {
-            (None, name.rsplit(':').next().unwrap())
+            (None, name.rsplit_once(':').map_or(name.as_str(), |(_, local)| local))
         } else {
             split(&name)?
         };
@@ -790,71 +803,79 @@ fn worker_text(worker: &WorkerStatus) -> String {
         worker.selection.decision,
     );
     if !worker.selection.issues.is_empty() {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "; would start: {}",
             worker.selection.issues.join(", ")
-        ));
+        );
     }
     if let Some(error) = &worker.selection.error {
-        text.push_str(&format!("; {}", error["message"].as_str().unwrap_or("?")));
+        let _ = write!(text, "; {}", error["message"].as_str().unwrap_or("?"));
     }
-    text.push_str(&format!(
+    let _ = write!(
+        text,
         "\n  configured: {}; enabled: {}",
         worker.configured, worker.setting.enabled
-    ));
+    );
     for attempt in &worker.attempts {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  {} [{}; {}]: {}",
             attempt["issue"].as_str().unwrap_or("?"),
             attempt["state"].as_str().unwrap_or("?"),
             attempt["phase"].as_str().unwrap_or("?"),
             attempt["diagnostic"].as_str().unwrap_or("?")
-        ));
+        );
     }
     if let Some(by) = &worker.setting.set_by {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  intent set by: {by} ({})",
             worker.setting.set_at.as_deref().unwrap_or("?")
-        ));
+        );
     }
     if let Some(supervisor) = &worker.supervisor {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  server coordinator: pid {} on {}",
             supervisor.pid, supervisor.host
-        ));
+        );
     } else {
         text.push_str("\n  server coordinator: none observed");
     }
     if let Some(dispatch) = &worker.setting.last_dispatch {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  last dispatch: {} ({})",
             dispatch["decision"].as_str().unwrap_or("?"),
             dispatch["at"].as_str().unwrap_or("?")
-        ));
+        );
         for result in dispatch["results"].as_array().into_iter().flatten() {
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 "\n    {}: {}",
                 result["issue"].as_str().unwrap_or("?"),
                 result["status"].as_str().unwrap_or("?")
-            ));
+            );
             if let Some(message) = result["error"]["message"].as_str() {
-                text.push_str(&format!(": {message}"));
+                let _ = write!(text, ": {message}");
             }
         }
     } else {
         text.push_str("\n  last dispatch: none recorded");
     }
     if let Some(failure) = &worker.setting.last_failure {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  last failure: {} ({})",
             failure.message, failure.at
-        ));
+        );
         if let Some(retry) = &failure.next_retry_at {
-            text.push_str(&format!("\n  next retry: {retry}"));
+            let _ = write!(text, "\n  next retry: {retry}");
         }
     }
-    text.push_str(&format!("\n  next: {}", worker.next_action));
-    text.push_str(&format!("\n  log: {}", worker.log_path.display()));
+    let _ = write!(text, "\n  next: {}", worker.next_action);
+    let _ = write!(text, "\n  log: {}", worker.log_path.display());
     text
 }
 
@@ -866,12 +887,13 @@ fn queue_text(queue: &trk_core::dashboard::QueueState) -> Result<String> {
         queue.setting.enabled
     );
     if let Some(failure) = &queue.last_failure {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  queue last failure: {} ({})",
             failure.message, failure.at
-        ));
+        );
         if let Some(retry) = &failure.next_retry_at {
-            text.push_str(&format!("\n  queue next retry: {retry}"));
+            let _ = write!(text, "\n  queue next retry: {retry}");
         }
     }
     Ok(text)
@@ -892,7 +914,7 @@ fn list(env: &Env, scope: &Scope) -> Result<Out> {
             .collect::<Vec<_>>()
             .join("\n\n")
     };
-    text.push_str(&format!("\n\n{}", queue_text(&queue)?));
+    let _ = write!(text, "\n\n{}", queue_text(&queue)?);
     Ok(Out::Text(text, json!({"workers": workers, "queue": queue})))
 }
 
@@ -919,9 +941,9 @@ fn status(env: &Env, scope: &Scope, name: &str) -> Result<Out> {
 fn destination_output(
     name: &str,
     mode: Option<WorkerRexRouting>,
-    target: Option<trk_core::rex::WorkerDestination>,
+    target: Option<&trk_core::rex::WorkerDestination>,
 ) -> Out {
-    let text = match (mode, &target) {
+    let text = match (mode, target) {
         (Some(WorkerRexRouting::Repository), _) => format!(
             "worker: {name}\nRex routing: repository (stored primary checkout folder, or trk-independent)"
         ),
@@ -970,7 +992,7 @@ fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Resul
             }
             Ok(target.filter(|_| mode != Some(WorkerRexRouting::Repository)))
         })?;
-        return Ok(destination_output(name, mode, target));
+        return Ok(destination_output(name, mode, target.as_ref()));
     }
 
     let actor = crate::check::lifecycle::human(env)?;
@@ -990,7 +1012,7 @@ fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Resul
         );
     }
     let Some(launcher) = crate::launcher::selected(&current.schema2, scope.cwd(env))?
-        .filter(|launcher| launcher.is_rex())
+        .filter(crate::launcher::Launcher::is_rex)
     else {
         return Err(
             Error::new(Code::NotPermitted, "the selected launcher is not Rex")
@@ -1004,7 +1026,7 @@ fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Resul
     Ok(destination_output(
         &name,
         Some(WorkerRexRouting::Fixed),
-        Some(target),
+        Some(&target),
     ))
 }
 

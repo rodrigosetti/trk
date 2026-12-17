@@ -8,11 +8,35 @@ edition = "2024"
 license = "MIT"
 rust-version = "1.89"
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -2 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+
+[profile.release]
+overflow-checks = true
+
 [workspace.dependencies]
 trk-core = { path = "crates/trk-core" }
 trk-app = { path = "crates/trk-app" }
 trk-agent = { path = "crates/trk-agent" }
-rusqlite = { version = "0.41", features = ["bundled", "collation", "backup"] }
+rusqlite = { version = "0.41", features = ["bundled", "collation", "backup", "fallible_uint"] }
 rusqlite_migration = "2.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -31,6 +55,7 @@ owo-colors = "4.4"
 comfy-table = "8"
 termimad = "0.35"
 libc = "0.2"
+rustix = { version = "1", features = ["process", "system"] }
 which = "8.0.7"
 signal-hook = "0.3"
 assert_cmd = "2.2"

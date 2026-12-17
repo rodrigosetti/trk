@@ -21,6 +21,10 @@ pub struct OmpBinding {
 }
 
 impl Ctx<'_> {
+    /// Read a historical conversation and its associated terminal block, if any.
+    ///
+    /// # Errors
+    /// Fails if the conversation or block records cannot be read.
     pub fn omp_binding(&self, run_id: &str) -> Result<Option<OmpBinding>> {
         Ok(self
             .conn

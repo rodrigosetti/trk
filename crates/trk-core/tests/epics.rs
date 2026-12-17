@@ -5,6 +5,10 @@ use trk_core::{Code, Store, StoreOpts};
 const HUMAN: &str = "human:alice@example.com";
 const AGENT: &str = "agent:omp:epics";
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 fn setup() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
@@ -47,7 +51,10 @@ fn curated_operations_and_global_events() {
         .unwrap();
     s.write(AGENT, false, |c| c.archive_epic("release-3"))
         .unwrap();
-    assert!(s.read(None, |c| c.epics(false)).unwrap().is_empty());
+    assert_eq!(
+        s.read(None, |c| c.epics(false)).unwrap(),
+        [] as [trk_core::model::Epic; 0]
+    );
     let all = s.read(None, |c| c.epics(true)).unwrap();
     assert_eq!(all.len(), 1);
     assert!(all[0].archived_at.is_some());

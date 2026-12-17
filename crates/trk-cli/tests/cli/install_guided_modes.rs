@@ -1,7 +1,6 @@
 use super::*;
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::time::{Duration, Instant};
 
@@ -13,13 +12,7 @@ struct Terminal {
 impl Terminal {
     fn new() -> Self {
         let (master, slave) = pty::pair();
-        // SAFETY: master is live; only its file status flags are changed.
-        unsafe {
-            assert_eq!(
-                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK),
-                0
-            );
-        }
+        pty::nonblocking(&master);
         Self { master, slave }
     }
 
@@ -66,7 +59,7 @@ impl Terminal {
                 Ok(0) => break,
                 Ok(n) => text.extend_from_slice(&buffer[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                Err(e) if e.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => break,
                 Err(e) => panic!("reading terminal: {e}"),
             }
         }

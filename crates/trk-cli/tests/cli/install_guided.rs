@@ -1,7 +1,7 @@
 use super::*;
+use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
@@ -132,30 +132,12 @@ struct Session {
 impl Session {
     fn start(project: &Project) -> Self {
         let (terminal, slave) = pty::pair();
-        // SAFETY: the descriptors are live and termios is initialized before use.
-        unsafe {
-            let mut attributes = std::mem::MaybeUninit::<libc::termios>::zeroed();
-            assert_eq!(
-                libc::tcgetattr(slave.as_raw_fd(), attributes.as_mut_ptr()),
-                0
-            );
-            let mut attributes = attributes.assume_init();
-            attributes.c_lflag &= !(libc::ECHO | libc::ECHONL);
-            assert_eq!(
-                libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attributes),
-                0
-            );
-            let flags = libc::fcntl(terminal.as_raw_fd(), libc::F_GETFL);
-            assert!(flags >= 0);
-            assert_eq!(
-                libc::fcntl(
-                    terminal.as_raw_fd(),
-                    libc::F_SETFL,
-                    flags | libc::O_NONBLOCK
-                ),
-                0
-            );
-        }
+        let mut attributes = tcgetattr(&slave).unwrap();
+        attributes
+            .local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHONL);
+        tcsetattr(&slave, OptionalActions::Now, &attributes).unwrap();
+        pty::nonblocking(&terminal);
         let mut command = project.command();
         command.args(["install", "--guided"]);
         let child = command
@@ -179,7 +161,11 @@ impl Session {
                 Ok(0) => break,
                 Ok(count) => self.output.extend_from_slice(&buffer[..count]),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
+                Err(error)
+                    if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) =>
+                {
+                    break;
+                }
                 Err(error) => panic!("PTY read failed: {error}"),
             }
         }
@@ -369,7 +355,10 @@ fn agents_save_selected_harness_foreground_local_and_literal_verification() {
         config["compute"]["default"].as_str(),
         Some("std.compute.normal")
     );
-    assert!(config["launcher"]["use"].as_array().unwrap().is_empty());
+    assert_eq!(
+        config["launcher"]["use"].as_array().unwrap().as_slice(),
+        [] as [toml::Value; 0]
+    );
     assert_eq!(config["use"].as_str(), Some("std.compositions.local"));
     assert_eq!(config["run"]["verify"].as_str(), Some(verification));
     assert!(!project.env.repo().join("guided-verify-ran").exists());
@@ -600,11 +589,12 @@ fn missing_harness_cancels_without_installing_and_missing_launcher_offers_foregr
     session.answer("Verification command (empty skips verification):", "\n");
     session.confirm("y\n");
     session.success();
-    assert!(
+    assert_eq!(
         project.config()["launcher"]["use"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .as_slice(),
+        [] as [toml::Value; 0]
     );
     assert!(project.data(&["create", "No launcher needed"])["id"].is_string());
 }
@@ -656,7 +646,7 @@ fn qualified_rex_remains_a_choice_alongside_tmux_and_foreground() {
         let names = config["launcher"]["use"].as_array().unwrap();
         match expected {
             Some(name) => assert_eq!(names, &[toml::Value::from(name)]),
-            None => assert!(names.is_empty()),
+            None => assert_eq!(names.as_slice(), [] as [toml::Value; 0]),
         }
         if expected == Some("rex") {
             assert_eq!(
@@ -723,7 +713,10 @@ fn unsupported_rex_harness_is_explained_without_probing_rex() {
     session.confirm("y\n");
     session.success();
     let config = project.config();
-    assert!(config["launcher"]["use"].as_array().unwrap().is_empty());
+    assert_eq!(
+        config["launcher"]["use"].as_array().unwrap().as_slice(),
+        [] as [toml::Value; 0]
+    );
     assert_eq!(
         config["compute"]["profiles"]["installed"]["harness"].as_str(),
         Some("std.harnesses.opencode")

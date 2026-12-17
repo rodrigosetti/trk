@@ -73,17 +73,15 @@ fn bootstrap(e: &Fixture) -> Value {
     pairing
 }
 
-fn serve_pid(e: &Fixture) -> i32 {
-    fs::read_to_string(e.root.join("pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap()
+fn serve_pid(e: &Fixture) -> Pid {
+    let raw = fs::read_to_string(e.root.join("pid")).unwrap();
+    let id = raw.trim().parse::<i32>().unwrap();
+    assert!(id > 1);
+    Pid::from_raw(id).unwrap()
 }
 
 fn stop(e: &Fixture, mut owner: Process) {
-    // SAFETY: our live, unreaped owner process.
-    assert_eq!(unsafe { libc::kill(owner.0.id() as i32, libc::SIGTERM) }, 0);
+    kill_process(Pid::from_child(&owner.0), Signal::TERM).unwrap();
     assert!(owner.0.wait().unwrap().success());
     stopped(e);
 }
@@ -92,8 +90,7 @@ fn stopped(e: &Fixture) {
     assert!(!e.root.join("tracker/tailscale/api.sock").exists());
     let pid = serve_pid(e);
     for _ in 0..100 {
-        // SAFETY: signal 0 only checks this fixture child's existence.
-        if unsafe { libc::kill(pid, 0) } == -1 {
+        if rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -491,8 +488,7 @@ fn losing_serve_ends_the_dashboard() {
     let e = Fixture::new();
     install(&e);
     let (mut owner, _) = start_remote(&e);
-    // SAFETY: the foreground process reported by this private fixture.
-    assert_eq!(unsafe { libc::kill(serve_pid(&e), libc::SIGTERM) }, 0);
+    kill_process(serve_pid(&e), Signal::TERM).unwrap();
     assert!(!owner.0.wait().unwrap().success());
     stopped(&e);
 }

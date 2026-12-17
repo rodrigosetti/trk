@@ -23,16 +23,17 @@ pub(super) fn identity(
     let (counts, lock, queue, repository, executions) = store.read(None, |c| {
         let repository = match checkout {
             None => serde_json::Value::Null,
-            Some(checkout) => match c.repository_id(checkout)? {
-                Some(id) => json!(c.repository(&id)?),
-                None => {
+            Some(checkout) => {
+                if let Some(id) = c.repository_id(checkout)? {
+                    json!(c.repository(&id)?)
+                } else {
                     let mut value = json!(checkout);
                     value["id"] = serde_json::Value::Null;
                     value["label"] = serde_json::Value::Null;
                     value["unavailable_since"] = serde_json::Value::Null;
                     value
                 }
-            },
+            }
         };
         Ok((
             c.counts()?,
@@ -48,7 +49,7 @@ pub(super) fn identity(
         "home": env.loc.home.dir,
         "repository": repository,
         "db": env.loc.home.db,
-        "worktrees": env.worktrees_dir(),
+        "worktrees": env.worktrees_dir()?,
         "skill": skill::configured_state(&crate::env::user_home()?, &env.user.skill),
         "default_type": env.user.issues.default_type,
         "context": env.catalog_context(&env.user.issues.default_type),

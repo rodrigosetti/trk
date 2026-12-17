@@ -20,9 +20,10 @@ pub struct ImportMapping {
 impl ImportMapping {
     /// Record how an exact `path:ID` qualifier in this source's prose was
     /// resolved at import. The `source_path` row belongs to the **origin**
-    /// ledger: old_key is the authored path (relative or absolute), and
-    /// destination_key is the target's opaque source token. `.` and `./`
+    /// ledger: `old_key` is the authored path (relative or absolute), and
+    /// `destination_key` is the target's opaque source token. `.` and `./`
     /// always mean the origin itself and need no row.
+    #[must_use]
     pub fn source_path(path: &str, target_source: &str) -> Self {
         Self {
             entity_kind: "source_path".into(),
@@ -44,6 +45,9 @@ pub struct ImportedIssue {
 impl Ctx<'_> {
     /// Resolve a historical issue key in this installation's ledger only.
     /// `source` is an exact import token, not a path or a repository name.
+    ///
+    /// # Errors
+    /// Reports missing or ambiguous historical keys and database failures.
     pub fn lookup_imported_issue(
         &self,
         old_id: &str,
@@ -55,32 +59,36 @@ impl Ctx<'_> {
                AND (?2 IS NULL OR source_token = ?2)
              ORDER BY source_token",
         )?;
-        let mut matches = stmt
-            .query_map(params![old_id, source], |row| {
-                Ok(ImportedIssue {
-                    source: row.get(0)?,
-                    old_id: row.get(1)?,
-                    id: row.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        match matches.len() {
-            1 => Ok(matches.pop().unwrap()),
-            0 => Err(Error::new(
+        let mut matches = stmt.query_map(params![old_id, source], |row| {
+            Ok(ImportedIssue {
+                source: row.get(0)?,
+                old_id: row.get(1)?,
+                id: row.get(2)?,
+            })
+        })?;
+        let Some(first) = matches.next().transpose()? else {
+            return Err(Error::new(
                 Code::NotFound,
                 format!("no imported issue matches '{old_id}'"),
             )
             .with_detail("old_id", old_id)
             .with_detail("source", json!(source))
-            .with_hint("check the exact old ID and source token in the import report")),
-            _ => Err(Error::new(
-                Code::AmbiguousReference,
-                format!("'{old_id}' was imported from more than one source"),
-            )
-            .with_detail("old_id", old_id)
-            .with_detail("candidates", json!(matches))
-            .with_hint("repeat the lookup with --source TOKEN from the candidates")),
+            .with_hint("check the exact old ID and source token in the import report"));
+        };
+        let Some(second) = matches.next().transpose()? else {
+            return Ok(first);
+        };
+        let mut candidates = vec![first, second];
+        for candidate in matches {
+            candidates.push(candidate?);
         }
+        Err(Error::new(
+            Code::AmbiguousReference,
+            format!("'{old_id}' was imported from more than one source"),
+        )
+        .with_detail("old_id", old_id)
+        .with_detail("candidates", json!(candidates))
+        .with_hint("repeat the lookup with --source TOKEN from the candidates"))
     }
 
     /// Resolve a path from the issue's original ledger, not its current
@@ -132,6 +140,9 @@ impl Ctx<'_> {
         }
     }
 
+    ///
+    /// # Errors
+    /// Returns a database error if the stored fingerprint cannot be read.
     pub fn import_fingerprint(&self, source: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -145,6 +156,9 @@ impl Ctx<'_> {
 
     /// Record the complete source ledger in the candidate's write transaction.
     /// Never append to a prior source, even if the new keys would be distinct.
+    ///
+    /// # Errors
+    /// Rejects a previously recorded source or a failed ledger insertion.
     pub fn record_import(
         &self,
         source: &str,
@@ -180,7 +194,14 @@ impl Ctx<'_> {
     /// Translate both ends inside the candidate write, after recording the
     /// source ledgers. Never fall back to a similarly spelled live ID. An
     /// unknown source, missing issue or cycle aborts the import transaction.
-    pub fn import_dependency(&self, blocker: (&str, &str), blocked: (&str, &str)) -> Result<bool> {
+    ///
+    /// # Errors
+    /// Reports unresolved endpoints, cycles and database failures.
+    pub fn import_dependency(
+        &self,
+        blocker: (&str, &str),
+        dependent: (&str, &str),
+    ) -> Result<bool> {
         let mut lookup = self.conn.prepare(
             "SELECT i.id FROM import_mapping m JOIN issue i ON i.id = m.issue_id
              WHERE m.source_token = ?1 AND m.entity_kind = 'issue' AND m.old_key = ?2",
@@ -197,9 +218,12 @@ impl Ctx<'_> {
                     .with_hint("supply the missing source and issue mapping before importing")
                 })
         };
-        self.dep_insert(&resolve(blocker)?, &resolve(blocked)?)
+        self.dep_insert(&resolve(blocker)?, &resolve(dependent)?)
     }
 
+    ///
+    /// # Errors
+    /// Returns a database error if the mapping cannot be read or decoded.
     pub fn import_mapping(
         &self,
         source: &str,

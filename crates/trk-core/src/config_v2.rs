@@ -30,6 +30,7 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub struct Name(#[schemars(regex(pattern = "^[A-Za-z_][A-Za-z0-9_-]*$"))] String);
 
 impl Name {
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -63,14 +64,14 @@ macro_rules! reference {
         pub struct $name(String);
 
         impl $name {
-            pub fn as_str(&self) -> &str { &self.0 }
-            pub fn alias(&self) -> Option<&str> {
+            #[must_use] pub fn as_str(&self) -> &str { &self.0 }
+            #[must_use] pub fn alias(&self) -> Option<&str> {
                 let mut parts = self.0.split('.');
                 let first = parts.next()?;
                 parts.next()?;
                 parts.next().map(|_| first)
             }
-            pub fn name(&self) -> &str { self.0.rsplit('.').next().unwrap() }
+            #[must_use] pub fn name(&self) -> &str { self.0.rsplit_once('.').map_or(&self.0, |(_, name)| name) }
         }
 
         impl<'de> Deserialize<'de> for $name {
@@ -91,10 +92,10 @@ macro_rules! reference {
         impl JsonSchema for $name {
             fn schema_name() -> std::borrow::Cow<'static, str> { stringify!($name).into() }
             fn json_schema(_: &mut SchemaGenerator) -> Schema {
-                serde_json::from_value(serde_json::json!({
+                schemars::json_schema!({
                     "type": "string",
                     "pattern": concat!("^([A-Za-z_][A-Za-z0-9_-]*\\.)?", $kind, "\\.[A-Za-z_][A-Za-z0-9_-]*$")
-                })).unwrap()
+                })
             }
         }
     };
@@ -117,6 +118,7 @@ reference!(GateRef, "gates");
 pub struct ImportSource(String);
 
 impl ImportSource {
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -134,7 +136,8 @@ impl<'de> Deserialize<'de> for ImportSource {
                     && !api.is_empty()
                     && api.bytes().all(|c| c.is_ascii_digit())
             });
-        let path = s.ends_with(".toml")
+        // This is the case-sensitive grammar suffix, including the filename `.toml`.
+        let path = s.strip_suffix(".toml").is_some()
             && !s
                 .chars()
                 .any(|c| c.is_control() || ":~$*?[]{}`\\".contains(c));
@@ -153,10 +156,10 @@ impl JsonSchema for ImportSource {
         "ImportSource".into()
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        serde_json::from_value(serde_json::json!({
+        schemars::json_schema!({
             "type": "string",
             "pattern": "^(builtin:[A-Za-z_][A-Za-z0-9_-]*@[1-9][0-9]*|[^:~$*?\\[\\]{}`\\\\\\x00-\\x1f\\x7f-\\x9f]*\\.toml)$"
-        })).unwrap()
+        })
     }
 }
 
@@ -185,7 +188,7 @@ impl JsonSchema for SchemaVersion {
         "ConfigSchemaVersion".into()
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        serde_json::from_value(serde_json::json!({"type": "integer", "const": 2})).unwrap()
+        schemars::json_schema!({"type": "integer", "const": 2})
     }
 }
 
@@ -299,6 +302,7 @@ pub enum RepositoryPolicy {
 }
 
 impl RepositoryPolicy {
+    #[must_use]
     pub fn allows(self, has_repository: bool) -> bool {
         self.rejection(has_repository).is_none()
     }
@@ -311,6 +315,7 @@ impl RepositoryPolicy {
         }
     }
 
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Required => "required",
@@ -354,6 +359,7 @@ pub enum ToolPolicy {
 }
 
 impl ToolPolicy {
+    #[must_use]
     pub fn mode(&self) -> ToolMode {
         match self {
             Self::Unrestricted {} => ToolMode::Unrestricted,
@@ -382,6 +388,7 @@ pub enum Integration {
 }
 
 impl Integration {
+    #[must_use]
     pub fn transport(&self) -> IntegrationTransport {
         match self {
             Self::Stdio { .. } => IntegrationTransport::Stdio,
@@ -609,6 +616,9 @@ fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> Result<T, P
 
 /// Detect mode without touching files, interpreting imports or migrating legacy
 /// settings. Any explicit unsupported version is an error, not legacy fallback.
+///
+/// # Errors
+/// Returns a parse error for malformed TOML or an unsupported schema version.
 pub fn detect_grammar(path: &Path, text: &str) -> Result<Grammar, ParseError> {
     #[derive(Deserialize)]
     struct Probe {
@@ -623,6 +633,9 @@ pub fn detect_grammar(path: &Path, text: &str) -> Result<Grammar, ParseError> {
 }
 
 impl Manifest {
+    ///
+    /// # Errors
+    /// Rejects malformed TOML and values that do not satisfy the schema-2 grammar.
     pub fn parse(path: &Path, text: &str) -> Result<Self, ParseError> {
         parse(path, text)
     }
@@ -630,6 +643,7 @@ impl Manifest {
 
 /// Machine-readable structural contract; semantic reference/capability checks
 /// belong to the resolver. Generate with the `config-schema` Cargo example.
+#[must_use]
 pub fn schema() -> Schema {
     let mut schema = schemars::schema_for!(Manifest);
     schema.insert(

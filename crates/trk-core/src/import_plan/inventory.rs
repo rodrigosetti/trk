@@ -21,6 +21,9 @@ pub struct Inventory {
 impl Inventory {
     /// Both installations must be quiescent. Report even expired ownership:
     /// examining a copy neither sweeps leases nor proves a process is gone.
+    ///
+    /// # Errors
+    /// Reports database errors while reading inventory and checking historical evidence.
     pub fn inspect(db: &Connection) -> Result<Self> {
         let mut counts = BTreeMap::new();
         for table in strings(
@@ -43,169 +46,7 @@ impl Inventory {
                 blockers.push(format!("queue execution: {id}"));
             }
         }
-        for (reason, sql) in [
-            (
-                "live claim",
-                "SELECT issue_id || ' by ' || actor FROM claim WHERE released_at IS NULL",
-            ),
-            (
-                "live run",
-                "SELECT id || ' (' || phase || ')' FROM run WHERE ended_at IS NULL",
-            ),
-            (
-                "recoverable session",
-                "SELECT run_id FROM run_session WHERE revoked=0 AND pid IS NOT NULL",
-            ),
-            (
-                "active worker attempt",
-                "SELECT id FROM worker_attempt WHERE phase <> 'ended'",
-            ),
-            ("queue lock", "SELECT CAST(pid AS TEXT) FROM check_lock"),
-            ("GC reservation", "SELECT issue_id FROM gc_reservation"),
-            (
-                "queue observer",
-                "SELECT CAST(pid AS TEXT) FROM check_watch",
-            ),
-            (
-                "queue supervisor",
-                "SELECT 'registered' FROM queue_supervisor WHERE supervisor IS NOT NULL",
-            ),
-            (
-                "enabled queue",
-                "SELECT 'disable before cutover' FROM queue_setting WHERE enabled",
-            ),
-            (
-                "enabled worker",
-                "SELECT name FROM worker_setting WHERE enabled",
-            ),
-            (
-                "pending launcher binding",
-                "SELECT owner_run FROM rex_binding WHERE session_id IS NULL",
-            ),
-            (
-                "pending delivery",
-                "SELECT message_id FROM run_inbox WHERE state IN ('staged','queued','acknowledged','uncertain')",
-            ),
-            (
-                "interrupted gate attempt",
-                "SELECT coalesce(json_extract(payload,'$.gate_attempt.attempt_id'),CAST(seq AS TEXT))
-                 FROM event e WHERE op='note' AND json_type(payload,'$.gate_attempt') IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM gate_result g JOIN accepted_wait w USING(wait_id)
-                     WHERE g.attempt_id=json_extract(e.payload,'$.gate_attempt.attempt_id')
-                       AND g.wait_id=json_extract(e.payload,'$.gate_attempt.wait_id')
-                       AND w.issue_id=e.issue_id)",
-            ),
-            (
-                "interrupted gate replacement",
-                "WITH dispositions AS (
-                   SELECT json_extract(payload,'$.gate_disposition.result_id') AS result_id,
-                          json_extract(payload,'$.gate_disposition.disposition') AS status,
-                          row_number() OVER (PARTITION BY json_extract(payload,'$.gate_disposition.result_id') ORDER BY seq DESC) AS n
-                   FROM event WHERE op='note' AND json_type(payload,'$.gate_disposition')='object'
-                 ) SELECT result_id FROM dispositions WHERE n=1 AND status='replacement_reserved'",
-            ),
-            (
-                "claim/state mismatch",
-                "SELECT id FROM issue i WHERE (state='claimed') <> (SELECT count(*) FROM claim WHERE issue_id=i.id AND released_at IS NULL)",
-            ),
-            (
-                "run/claim authority mismatch",
-                "SELECT r.id FROM run r JOIN claim c ON c.id=r.current_claim WHERE c.issue_id<>r.issue_id OR c.actor<>r.actor OR c.run_id IS NOT r.id OR c.authority_generation IS NOT r.authority_generation OR (r.phase IN ('reserved','launching','started')) <> (c.released_at IS NULL)",
-            ),
-            (
-                "conflicting actor harness in run history",
-                "SELECT r.id FROM run r JOIN actor a ON a.id=r.actor
-                 WHERE r.harness IS NOT NULL AND a.harness IS NOT r.harness",
-            ),
-            (
-                "claim/run lineage mismatch",
-                "SELECT CAST(c.id AS TEXT) FROM claim c LEFT JOIN run r ON r.id=c.run_id
-                 WHERE (c.run_id IS NULL) <> (c.authority_generation IS NULL)
-                    OR (c.run_id IS NOT NULL AND (c.issue_id IS NOT r.issue_id OR c.actor IS NOT r.actor
-                       OR c.authority_generation NOT BETWEEN 1 AND r.authority_generation
-                       OR (c.authority_generation=r.authority_generation AND c.id<>r.current_claim)))",
-            ),
-            (
-                "worker/claim lineage mismatch",
-                "SELECT w.id FROM worker_attempt w JOIN claim c ON w.claim=c.id
-                 WHERE w.issue<>c.issue_id OR w.actor<>c.actor OR w.run_id IS NOT c.run_id",
-            ),
-            (
-                "wait/claim lineage mismatch",
-                "SELECT w.wait_id FROM accepted_wait w JOIN claim c ON c.id=w.original_claim
-                 WHERE w.issue_id<>c.issue_id",
-            ),
-            (
-                "missing wait evidence",
-                "SELECT id FROM issue WHERE state='waiting' AND NOT EXISTS (SELECT 1 FROM accepted_wait WHERE issue_id=issue.id)",
-            ),
-            (
-                "pending executable wait",
-                "SELECT i.id || ' ' || w.wait_id FROM issue i JOIN accepted_wait w ON w.issue_id=i.id WHERE i.state='waiting' AND w.revision=(SELECT max(revision) FROM accepted_wait WHERE issue_id=i.id) AND (json_extract(w.snapshot,'$.kind') IS NOT 'manual' OR i.next_check_at IS NOT NULL OR i.check_interval IS NOT NULL)",
-            ),
-            (
-                "unknown execution metadata in wait",
-                "SELECT w.wait_id FROM accepted_wait w WHERE json_type(w.snapshot,'$.legacy_record') IS NOT NULL
-                 OR (json_extract(w.snapshot,'$.kind')='manual' AND EXISTS (
-                   SELECT 1 FROM json_each(w.snapshot)
-                   WHERE key NOT IN ('wait_id','revision','accepted_at','pending_work','repository',
-                                     'original_claim','obligations','kind')))",
-            ),
-            (
-                "event/claim lineage mismatch",
-                "SELECT CAST(e.seq AS TEXT) FROM event e
-                 JOIN claim c ON c.id=json_extract(e.payload,'$.claim')
-                 WHERE c.issue_id IS NOT e.issue_id OR (json_extract(e.payload,'$.run_id') IS NOT NULL
-                   AND json_extract(e.payload,'$.run_id') IS NOT c.run_id)",
-            ),
-            (
-                "invalid GC session claim",
-                "SELECT CAST(e.seq AS TEXT) FROM event e
-                 LEFT JOIN claim c ON c.id=json_extract(e.payload,'$.gc_session.claim')
-                 WHERE json_type(e.payload,'$.gc_session') IS NOT NULL AND
-                   (e.op<>'note' OR json_type(e.payload,'$.gc_session.claim') IS NOT 'integer'
-                    OR c.id IS NULL OR c.issue_id IS NOT e.issue_id)",
-            ),
-            (
-                "invalid launch delivery run",
-                "SELECT CAST(e.seq AS TEXT) FROM event e
-                 LEFT JOIN run r ON r.id=json_extract(e.payload,'$.launch_delivery.run_id')
-                 WHERE json_type(e.payload,'$.launch_delivery') IS NOT NULL AND
-                   (e.op<>'set' OR json_type(e.payload,'$.launch_delivery.run_id') IS NOT 'text'
-                    OR r.id IS NULL OR r.issue_id IS NOT e.issue_id)",
-            ),
-            (
-                "event/wait lineage mismatch",
-                "SELECT CAST(e.seq AS TEXT) FROM event e
-                 JOIN accepted_wait w ON w.wait_id=json_extract(e.payload,'$.wait_id')
-                 WHERE w.issue_id IS NOT e.issue_id",
-            ),
-            (
-                "event/result lineage mismatch",
-                "SELECT CAST(e.seq AS TEXT) FROM event e
-                 JOIN gate_result g ON g.result_id=coalesce(json_extract(e.payload,'$.result_id'),
-                      json_extract(e.payload,'$.gate_disposition.result_id'))
-                 JOIN accepted_wait w ON w.wait_id=g.wait_id
-                 WHERE w.issue_id IS NOT e.issue_id OR (json_extract(e.payload,'$.wait_id') IS NOT NULL
-                   AND json_extract(e.payload,'$.wait_id') IS NOT w.wait_id)",
-            ),
-            (
-                "invalid note amendment",
-                "SELECT CAST(e.seq AS TEXT) FROM event e WHERE e.op='note' AND json_extract(e.payload,'$.amends') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM event n WHERE n.seq=json_extract(e.payload,'$.amends') AND n.seq<e.seq AND n.op='note' AND n.issue_id=e.issue_id)",
-            ),
-            (
-                "invalid delivery evidence",
-                "SELECT CAST(event_id AS TEXT) FROM wait_delivery d JOIN event e ON d.event_id=e.seq
-                 JOIN claim c ON c.id=d.claim_id WHERE e.issue_id IS NOT c.issue_id OR e.op<>'note'
-                   OR json_extract(d.cause,'$.kind') IS NULL
-                   OR json_extract(d.cause,'$.kind') NOT IN ('chat_reply','human_resume','gate_result','condition')
-                   OR d.status NOT IN ('delivered','failed')
-                   OR json_extract(e.payload,'$.wait_delivery.claim') IS NOT d.claim_id
-                   OR json_extract(e.payload,'$.wait_delivery.status') IS NOT d.status
-                   OR json_extract(e.payload,'$.wait_delivery.detail') IS NOT d.detail
-                   OR json_extract(e.payload,'$.wait_delivery.cause') IS NOT json(d.cause)",
-            ),
-        ] {
+        for &(reason, sql) in BLOCKER_QUERIES {
             for key in strings(db, sql)? {
                 blockers.push(format!("{reason}: {key}"));
             }
@@ -377,3 +218,167 @@ fn validate_history(db: &Connection, installation: bool, blockers: &mut Vec<Stri
     }
     Ok(())
 }
+
+const BLOCKER_QUERIES: &[(&str, &str)] = &[
+            (
+                "live claim",
+                "SELECT issue_id || ' by ' || actor FROM claim WHERE released_at IS NULL",
+            ),
+            (
+                "live run",
+                "SELECT id || ' (' || phase || ')' FROM run WHERE ended_at IS NULL",
+            ),
+            (
+                "recoverable session",
+                "SELECT run_id FROM run_session WHERE revoked=0 AND pid IS NOT NULL",
+            ),
+            (
+                "active worker attempt",
+                "SELECT id FROM worker_attempt WHERE phase <> 'ended'",
+            ),
+            ("queue lock", "SELECT CAST(pid AS TEXT) FROM check_lock"),
+            ("GC reservation", "SELECT issue_id FROM gc_reservation"),
+            (
+                "queue observer",
+                "SELECT CAST(pid AS TEXT) FROM check_watch",
+            ),
+            (
+                "queue supervisor",
+                "SELECT 'registered' FROM queue_supervisor WHERE supervisor IS NOT NULL",
+            ),
+            (
+                "enabled queue",
+                "SELECT 'disable before cutover' FROM queue_setting WHERE enabled",
+            ),
+            (
+                "enabled worker",
+                "SELECT name FROM worker_setting WHERE enabled",
+            ),
+            (
+                "pending launcher binding",
+                "SELECT owner_run FROM rex_binding WHERE session_id IS NULL",
+            ),
+            (
+                "pending delivery",
+                "SELECT message_id FROM run_inbox WHERE state IN ('staged','queued','acknowledged','uncertain')",
+            ),
+            (
+                "interrupted gate attempt",
+                "SELECT coalesce(json_extract(payload,'$.gate_attempt.attempt_id'),CAST(seq AS TEXT))
+                 FROM event e WHERE op='note' AND json_type(payload,'$.gate_attempt') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM gate_result g JOIN accepted_wait w USING(wait_id)
+                     WHERE g.attempt_id=json_extract(e.payload,'$.gate_attempt.attempt_id')
+                       AND g.wait_id=json_extract(e.payload,'$.gate_attempt.wait_id')
+                       AND w.issue_id=e.issue_id)",
+            ),
+            (
+                "interrupted gate replacement",
+                "WITH dispositions AS (
+                   SELECT json_extract(payload,'$.gate_disposition.result_id') AS result_id,
+                          json_extract(payload,'$.gate_disposition.disposition') AS status,
+                          row_number() OVER (PARTITION BY json_extract(payload,'$.gate_disposition.result_id') ORDER BY seq DESC) AS n
+                   FROM event WHERE op='note' AND json_type(payload,'$.gate_disposition')='object'
+                 ) SELECT result_id FROM dispositions WHERE n=1 AND status='replacement_reserved'",
+            ),
+            (
+                "claim/state mismatch",
+                "SELECT id FROM issue i WHERE (state='claimed') <> (SELECT count(*) FROM claim WHERE issue_id=i.id AND released_at IS NULL)",
+            ),
+            (
+                "run/claim authority mismatch",
+                "SELECT r.id FROM run r JOIN claim c ON c.id=r.current_claim WHERE c.issue_id<>r.issue_id OR c.actor<>r.actor OR c.run_id IS NOT r.id OR c.authority_generation IS NOT r.authority_generation OR (r.phase IN ('reserved','launching','started')) <> (c.released_at IS NULL)",
+            ),
+            (
+                "conflicting actor harness in run history",
+                "SELECT r.id FROM run r JOIN actor a ON a.id=r.actor
+                 WHERE r.harness IS NOT NULL AND a.harness IS NOT r.harness",
+            ),
+            (
+                "claim/run lineage mismatch",
+                "SELECT CAST(c.id AS TEXT) FROM claim c LEFT JOIN run r ON r.id=c.run_id
+                 WHERE (c.run_id IS NULL) <> (c.authority_generation IS NULL)
+                    OR (c.run_id IS NOT NULL AND (c.issue_id IS NOT r.issue_id OR c.actor IS NOT r.actor
+                       OR c.authority_generation NOT BETWEEN 1 AND r.authority_generation
+                       OR (c.authority_generation=r.authority_generation AND c.id<>r.current_claim)))",
+            ),
+            (
+                "worker/claim lineage mismatch",
+                "SELECT w.id FROM worker_attempt w JOIN claim c ON w.claim=c.id
+                 WHERE w.issue<>c.issue_id OR w.actor<>c.actor OR w.run_id IS NOT c.run_id",
+            ),
+            (
+                "wait/claim lineage mismatch",
+                "SELECT w.wait_id FROM accepted_wait w JOIN claim c ON c.id=w.original_claim
+                 WHERE w.issue_id<>c.issue_id",
+            ),
+            (
+                "missing wait evidence",
+                "SELECT id FROM issue WHERE state='waiting' AND NOT EXISTS (SELECT 1 FROM accepted_wait WHERE issue_id=issue.id)",
+            ),
+            (
+                "pending executable wait",
+                "SELECT i.id || ' ' || w.wait_id FROM issue i JOIN accepted_wait w ON w.issue_id=i.id WHERE i.state='waiting' AND w.revision=(SELECT max(revision) FROM accepted_wait WHERE issue_id=i.id) AND (json_extract(w.snapshot,'$.kind') IS NOT 'manual' OR i.next_check_at IS NOT NULL OR i.check_interval IS NOT NULL)",
+            ),
+            (
+                "unknown execution metadata in wait",
+                "SELECT w.wait_id FROM accepted_wait w WHERE json_type(w.snapshot,'$.legacy_record') IS NOT NULL
+                 OR (json_extract(w.snapshot,'$.kind')='manual' AND EXISTS (
+                   SELECT 1 FROM json_each(w.snapshot)
+                   WHERE key NOT IN ('wait_id','revision','accepted_at','pending_work','repository',
+                                     'original_claim','obligations','kind')))",
+            ),
+            (
+                "event/claim lineage mismatch",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 JOIN claim c ON c.id=json_extract(e.payload,'$.claim')
+                 WHERE c.issue_id IS NOT e.issue_id OR (json_extract(e.payload,'$.run_id') IS NOT NULL
+                   AND json_extract(e.payload,'$.run_id') IS NOT c.run_id)",
+            ),
+            (
+                "invalid GC session claim",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 LEFT JOIN claim c ON c.id=json_extract(e.payload,'$.gc_session.claim')
+                 WHERE json_type(e.payload,'$.gc_session') IS NOT NULL AND
+                   (e.op<>'note' OR json_type(e.payload,'$.gc_session.claim') IS NOT 'integer'
+                    OR c.id IS NULL OR c.issue_id IS NOT e.issue_id)",
+            ),
+            (
+                "invalid launch delivery run",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 LEFT JOIN run r ON r.id=json_extract(e.payload,'$.launch_delivery.run_id')
+                 WHERE json_type(e.payload,'$.launch_delivery') IS NOT NULL AND
+                   (e.op<>'set' OR json_type(e.payload,'$.launch_delivery.run_id') IS NOT 'text'
+                    OR r.id IS NULL OR r.issue_id IS NOT e.issue_id)",
+            ),
+            (
+                "event/wait lineage mismatch",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 JOIN accepted_wait w ON w.wait_id=json_extract(e.payload,'$.wait_id')
+                 WHERE w.issue_id IS NOT e.issue_id",
+            ),
+            (
+                "event/result lineage mismatch",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 JOIN gate_result g ON g.result_id=coalesce(json_extract(e.payload,'$.result_id'),
+                      json_extract(e.payload,'$.gate_disposition.result_id'))
+                 JOIN accepted_wait w ON w.wait_id=g.wait_id
+                 WHERE w.issue_id IS NOT e.issue_id OR (json_extract(e.payload,'$.wait_id') IS NOT NULL
+                   AND json_extract(e.payload,'$.wait_id') IS NOT w.wait_id)",
+            ),
+            (
+                "invalid note amendment",
+                "SELECT CAST(e.seq AS TEXT) FROM event e WHERE e.op='note' AND json_extract(e.payload,'$.amends') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM event n WHERE n.seq=json_extract(e.payload,'$.amends') AND n.seq<e.seq AND n.op='note' AND n.issue_id=e.issue_id)",
+            ),
+            (
+                "invalid delivery evidence",
+                "SELECT CAST(event_id AS TEXT) FROM wait_delivery d JOIN event e ON d.event_id=e.seq
+                 JOIN claim c ON c.id=d.claim_id WHERE e.issue_id IS NOT c.issue_id OR e.op<>'note'
+                   OR json_extract(d.cause,'$.kind') IS NULL
+                   OR json_extract(d.cause,'$.kind') NOT IN ('chat_reply','human_resume','gate_result','condition')
+                   OR d.status NOT IN ('delivered','failed')
+                   OR json_extract(e.payload,'$.wait_delivery.claim') IS NOT d.claim_id
+                   OR json_extract(e.payload,'$.wait_delivery.status') IS NOT d.status
+                   OR json_extract(e.payload,'$.wait_delivery.detail') IS NOT d.detail
+                   OR json_extract(e.payload,'$.wait_delivery.cause') IS NOT json(d.cause)",
+            ),
+];

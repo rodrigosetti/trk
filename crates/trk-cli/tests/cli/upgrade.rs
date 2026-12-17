@@ -776,13 +776,13 @@ fn upgrade_apply_recomputes_reviewed_plans_and_diagnostics_not_only_the_hash() {
         let semantic = &mut report["data"]["semantic_migration"];
         match change {
             "instructions" => {
-                semantic["types"][0]["new"]["plan"]["instructions"] = json!("approved fiction")
+                semantic["types"][0]["new"]["plan"]["instructions"] = json!("approved fiction");
             }
             "workflow" => {
-                semantic["types"][0]["new"]["plan"]["workspace"]["deliverable"] = json!("notes")
+                semantic["types"][0]["new"]["plan"]["workspace"]["deliverable"] = json!("notes");
             }
             "diagnostics" => {
-                semantic["candidate"]["diagnostics"] = json!(["unreviewed diagnostic"])
+                semantic["candidate"]["diagnostics"] = json!(["unreviewed diagnostic"]);
             }
             "missing_type" => {
                 semantic["types"].as_array_mut().unwrap().pop();
@@ -798,10 +798,8 @@ fn upgrade_apply_recomputes_reviewed_plans_and_diagnostics_not_only_the_hash() {
             .as_object_mut()
             .unwrap()
             .remove("artifact_sha256");
-        let hash: String = Sha256::digest(serde_json::to_vec(semantic).unwrap())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hash =
+            data_encoding::HEXLOWER.encode(&Sha256::digest(serde_json::to_vec(semantic).unwrap()));
         semantic["identities"]["artifact_sha256"] = json!(hash);
         std::fs::write(&path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
         refuse_migration(

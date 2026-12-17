@@ -1,4 +1,10 @@
 //! Exercise the shipped bundle through the same catalog/compiler used by callers.
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "bundle fixtures require declared types, fields and defaults"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -106,6 +112,55 @@ fn compile_with_overrides(
     result
 }
 
+fn assert_catalog_defaults(catalog: &Catalog) {
+    assert_eq!(
+        catalog
+            .types
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        ROUTES.iter().map(|route| route.0).collect()
+    );
+    assert_eq!(
+        catalog
+            .select_type(None)
+            .unwrap()
+            .0
+            .selection
+            .value
+            .identity
+            .name,
+        "change"
+    );
+    let (_, default) = catalog.select_for_filing(None, false).unwrap();
+    assert_eq!(catalog.default_for(false).unwrap().value, "research");
+    assert_eq!(
+        json!(default.fields.as_ref().unwrap().value),
+        json!(["question", "scope"])
+    );
+    assert!(catalog.select_type(Some("pr")).is_err());
+    assert!(catalog.select_type(Some("review")).is_err());
+    assert_eq!(
+        catalog.compute.small.as_ref().unwrap().value.identity.name,
+        "light"
+    );
+    assert_eq!(
+        catalog
+            .compute
+            .standard
+            .as_ref()
+            .unwrap()
+            .value
+            .identity
+            .name,
+        "normal"
+    );
+    assert_eq!(
+        catalog.compute.hard.as_ref().unwrap().value.identity.name,
+        "deep"
+    );
+}
+
 #[test]
 fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_changed() {
     let mut local_plans = BTreeMap::new();
@@ -115,52 +170,7 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
         std::fs::write(&path, configuration(composition)).unwrap();
         let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
         let catalog = Catalog::resolve(None, &graph).unwrap();
-        assert_eq!(
-            catalog
-                .types
-                .keys()
-                .map(String::as_str)
-                .collect::<BTreeSet<_>>(),
-            ROUTES.iter().map(|route| route.0).collect()
-        );
-        assert_eq!(
-            catalog
-                .select_type(None)
-                .unwrap()
-                .0
-                .selection
-                .value
-                .identity
-                .name,
-            "change"
-        );
-        let (_, default) = catalog.select_for_filing(None, false).unwrap();
-        assert_eq!(catalog.default_for(false).unwrap().value, "research");
-        assert_eq!(
-            json!(default.fields.as_ref().unwrap().value),
-            json!(["question", "scope"])
-        );
-        assert!(catalog.select_type(Some("pr")).is_err());
-        assert!(catalog.select_type(Some("review")).is_err());
-        assert_eq!(
-            catalog.compute.small.as_ref().unwrap().value.identity.name,
-            "light"
-        );
-        assert_eq!(
-            catalog
-                .compute
-                .standard
-                .as_ref()
-                .unwrap()
-                .value
-                .identity
-                .name,
-            "normal"
-        );
-        assert_eq!(
-            catalog.compute.hard.as_ref().unwrap().value.identity.name,
-            "deep"
-        );
+        assert_catalog_defaults(&catalog);
         for &(name, role, workflow) in ROUTES {
             for legacy in [false, true] {
                 let input = issue(&catalog, name, legacy);

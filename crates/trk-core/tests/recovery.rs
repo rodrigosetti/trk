@@ -1,3 +1,7 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 mod common;
@@ -9,7 +13,7 @@ use trk_core::gate::GateOutcome;
 use trk_core::model::{Claim, OnPass};
 use trk_core::ops::{CheckResult, ClaimOpts, NewIssue, WaitOpts};
 use trk_core::run::{RunAuthority, RunOpts, RunRecord};
-use trk_core::{Code, State, Store, StoreOpts};
+use trk_core::{Code, Ctx, State, Store, StoreOpts};
 
 const HUMAN: &str = "human:recovery@example.com";
 const OWNER: &str = "agent:omp:original-session";
@@ -96,7 +100,11 @@ fn launch(store: &mut Store, issue: &str, worker: bool) -> (Claim, RunRecord) {
     (claim, store.read(None, |c| c.run_record(&run.id)).unwrap())
 }
 
-fn authorize(store: &mut Store, run: &RunRecord, generation: Option<i64>) {
+fn authorize(
+    store: &mut Store,
+    run: &RunRecord,
+    generation: Option<trk_core::identity::AuthorityGeneration>,
+) {
     store.opts.run_authority = Some(RunAuthority {
         run_id: run.id.clone(),
         generation,
@@ -154,7 +162,7 @@ fn recovery_keeps_original_route_history_and_normal_lifecycle_after_store_restar
     let mut store = Store::open(&dir.path().join("trk.db"), opts).unwrap();
     let recovered = recover(&mut store, &issue).unwrap();
     assert_ne!(recovered.id, original.id);
-    assert_eq!(recovered.authority_generation, Some(2));
+    assert_eq!(recovered.authority_generation.unwrap().get(), 2);
     assert_eq!(recovered.run_id, original.run_id);
     assert_eq!(recovered.actor, original.actor);
     assert_eq!(recovered.worktree, original.worktree);
@@ -175,7 +183,7 @@ fn recovery_keeps_original_route_history_and_normal_lifecycle_after_store_restar
     assert_eq!(current.phase, "started");
     assert_eq!(current.ended_at, None);
     assert_eq!(current.outcome, None);
-    assert_eq!(current.authority_generation, 2);
+    assert_eq!(current.authority_generation.get(), 2);
     assert!(
         store
             .write(OWNER, false, |c| c.renew(&issue, None))
@@ -209,7 +217,11 @@ fn recovery_requires_original_actor_run_and_current_generation_on_every_expiry()
     let (_, run) = launch(&mut store, &issue, false);
     expire(&mut store);
     assert!(recover(&mut store, &issue).is_err());
-    authorize(&mut store, &run, Some(1));
+    authorize(
+        &mut store,
+        &run,
+        Some(trk_core::identity::AuthorityGeneration::INITIAL),
+    );
     assert!(
         store
             .write(OTHER, false, |c| c.recover_claim(&issue, &BTreeMap::new()))
@@ -220,16 +232,20 @@ fn recovery_requires_original_actor_run_and_current_generation_on_every_expiry()
             .write(HUMAN, false, |c| c.recover_claim(&issue, &BTreeMap::new()))
             .is_err()
     );
-    store.opts.run_authority.as_mut().unwrap().run_id = "wrong-run".into();
+    store.opts.run_authority.as_mut().unwrap().run_id = "wrong-run".to_owned().try_into().unwrap();
     assert!(recover(&mut store, &issue).is_err());
-    authorize(&mut store, &run, Some(1));
+    authorize(
+        &mut store,
+        &run,
+        Some(trk_core::identity::AuthorityGeneration::INITIAL),
+    );
     let first = recover(&mut store, &issue).unwrap();
     assert!(recover(&mut store, &issue).is_err());
     expire(&mut store);
     assert!(recover(&mut store, &issue).is_err());
     authorize(&mut store, &run, first.authority_generation);
     let second = recover(&mut store, &issue).unwrap();
-    assert_eq!(second.authority_generation, Some(3));
+    assert_eq!(second.authority_generation.unwrap().get(), 3);
 }
 
 #[test]
@@ -563,7 +579,9 @@ fn expired_workers_need_installation_capacity_but_manual_sessions_do_not() {
             .unwrap();
         assert_eq!(claim.run_id.as_deref(), Some(run.id.as_str()));
         assert_eq!(
-            store.read(None, |c| c.worker_capacity_remaining()).unwrap(),
+            store
+                .read(None, |c: &Ctx<'_>| c.worker_capacity_remaining())
+                .unwrap(),
             Some(0)
         );
     }
@@ -586,7 +604,7 @@ fn recovery_and_replacement_are_serialized_for_issue_and_worker_capacity() {
         let mut recovery = Store::open(&dir.path().join("trk.db"), store.opts.clone()).unwrap();
         let recovery_issue = issue.clone();
         let recovery_barrier = barrier.clone();
-        let recoverer = std::thread::spawn(move || {
+        let recovery_thread = std::thread::spawn(move || {
             recovery_barrier.wait();
             recovery
                 .write(OWNER, false, |c| {
@@ -594,7 +612,7 @@ fn recovery_and_replacement_are_serialized_for_issue_and_worker_capacity() {
                 })
                 .is_ok()
         });
-        let replacer = std::thread::spawn(move || {
+        let replacement_thread = std::thread::spawn(move || {
             barrier.wait();
             if worker {
                 replacement
@@ -611,8 +629,8 @@ fn recovery_and_replacement_are_serialized_for_issue_and_worker_capacity() {
                     .is_ok()
             }
         });
-        let recovered = recoverer.join().unwrap();
-        let replaced = replacer.join().unwrap();
+        let recovered = recovery_thread.join().unwrap();
+        let replaced = replacement_thread.join().unwrap();
         assert_ne!(recovered, replaced);
         if worker {
             let owned = store.read(None, |c| c.worker_attempts("backend")).unwrap();

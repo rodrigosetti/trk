@@ -70,6 +70,7 @@ effective!(EffectiveIssueType {
 
 impl EffectiveIssueType {
     /// No authored origin means the compatibility default, never a wider policy.
+    #[must_use]
     pub fn repository_policy(&self) -> RepositoryPolicy {
         self.repository
             .as_ref()
@@ -177,6 +178,9 @@ fn nested<T>(field: &[&str], name: &str, f: impl FnOnce(&[&str]) -> T) -> T {
     f(&path)
 }
 
+///
+/// # Errors
+/// Reports unresolved type, agent or workflow references in the route.
 pub fn resolve_route(
     graph: &ImportGraph<'_>,
     bundle: &BundleId,
@@ -208,6 +212,9 @@ pub fn resolve_route(
     })
 }
 
+///
+/// # Errors
+/// Reports unresolved references or duplicate bindings for a workflow.
 pub fn resolve_bindings(
     graph: &ImportGraph<'_>,
     bundle: &BundleId,
@@ -253,6 +260,9 @@ pub fn resolve_bindings(
     })
 }
 
+///
+/// # Errors
+/// Reports compute profiles that cannot be resolved in the declaring namespace.
 pub fn resolve_compute_selection(
     graph: &ImportGraph<'_>,
     bundle: &BundleId,
@@ -306,17 +316,19 @@ pub struct Resolver<'g, 'p> {
 macro_rules! resolve_resource {
     ([$($public:ident)?], $inner:ident, $kind:ident, $($map:ident).+, $effective:ident,
      |$this:ident, $authored:ident, $reference:ident| $own:block $(, $append:ident)?) => {
-        $(pub fn $public(&self, reference: &ResolvedReference) -> Result<$effective, GraphError> {
+        $(/// # Errors
+        /// Reports invalid references, inheritance cycles and errors in inherited fields.
+        pub fn $public(&self, reference: &ResolvedReference) -> Result<$effective, GraphError> {
             self.$inner(reference, &mut Vec::new())
         })?
 
         fn $inner(&self, reference: &ResolvedReference, stack: &mut Vec<ResolvedReference>) -> Result<$effective, GraphError> {
-            self.traverse(reference, ResourceKind::$kind, stack, |stack| {
+            Self::traverse(reference, ResourceKind::$kind, stack, |stack| {
                 let $reference = reference;
                 let $this = self;
                 let manifest = self.graph.manifest(&reference.identity.bundle);
                 let map = &manifest.$($map).+;
-                let $authored = definition(map, &reference.identity.name);
+                let $authored = definition(map, reference)?;
                 let own: $effective = $own;
                 $(let appended = self.prompt_list(reference, &$authored.$append, stringify!($append))?;)?
                 let parent = if let Some(parent) = &$authored.extends {
@@ -334,18 +346,26 @@ macro_rules! resolve_resource {
     };
 }
 
-fn definition<'a, T>(map: &'a BTreeMap<Name, T>, name: &str) -> &'a T {
-    // Identities are produced by ImportGraph, which already checks existence.
-    map.iter().find(|(key, _)| key.as_str() == name).unwrap().1
+fn definition<'a, T>(
+    map: &'a BTreeMap<Name, T>,
+    reference: &ResolvedReference,
+) -> Result<&'a T, GraphError> {
+    map.iter()
+        .find_map(|(key, value)| (key.as_str() == reference.identity.name).then_some(value))
+        .ok_or_else(|| GraphError {
+            origin: Some(Box::new(reference.origin.clone())),
+            import_chain: reference.import_chain.clone(),
+            message: format!("missing definition for {:?}", reference.identity),
+        })
 }
 
 impl<'g, 'p> Resolver<'g, 'p> {
+    #[must_use]
     pub fn new(graph: &'g ImportGraph<'p>) -> Self {
         Self { graph }
     }
 
     fn traverse<T>(
-        &self,
         reference: &ResolvedReference,
         kind: ResourceKind,
         stack: &mut Vec<ResolvedReference>,
@@ -396,12 +416,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
         result
     }
 
-    fn path<T>(
-        &self,
-        reference: &ResolvedReference,
-        field: &str,
-        f: impl FnOnce(&[&str]) -> T,
-    ) -> T {
+    fn path<T>(reference: &ResolvedReference, field: &str, f: impl FnOnce(&[&str]) -> T) -> T {
         let id = &reference.identity;
         if id.kind == ResourceKind::Compute {
             f(&["compute", "profiles", &id.name, field])
@@ -414,17 +429,15 @@ impl<'g, 'p> Resolver<'g, 'p> {
         &self,
         reference: &ResolvedReference,
         name: &str,
-        value: &Option<T>,
+        value: Option<&T>,
     ) -> Option<Field<T>> {
-        value
-            .as_ref()
-            .map(|value| self.wrap(reference, name, value.clone()))
+        value.map(|value| self.wrap(reference, name, value.clone()))
     }
 
     fn wrap<T>(&self, reference: &ResolvedReference, name: &str, value: T) -> Field<T> {
         Field {
             value,
-            origins: vec![self.path(reference, name, |path| {
+            origins: vec![Self::path(reference, name, |path| {
                 self.graph.location(&reference.identity.bundle, path)
             })],
         }
@@ -437,7 +450,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
         reference: &str,
         field: &str,
     ) -> Result<ResolvedReference, GraphError> {
-        self.path(owner, field, |path| {
+        Self::path(owner, field, |path| {
             self.graph
                 .resolve(&owner.identity.bundle, kind, reference, path)
         })
@@ -446,11 +459,10 @@ impl<'g, 'p> Resolver<'g, 'p> {
     fn prompts(
         &self,
         owner: &ResolvedReference,
-        references: &Option<Vec<PromptRef>>,
+        references: Option<&[PromptRef]>,
         field: &str,
     ) -> Result<Option<Field<Vec<ResolvedReference>>>, GraphError> {
         references
-            .as_ref()
             .map(|references| {
                 let value = self.prompt_list(owner, references, field)?;
                 Ok(self.wrap(owner, field, value))
@@ -464,7 +476,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
         references: &[PromptRef],
         field: &str,
     ) -> Result<Vec<ResolvedReference>, GraphError> {
-        self.path(owner, field, |path| {
+        Self::path(owner, field, |path| {
             references
                 .iter()
                 .enumerate()
@@ -492,7 +504,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
         if appended.is_empty() {
             return;
         }
-        let origin = self.path(owner, field, |path| {
+        let origin = Self::path(owner, field, |path| {
             self.graph.location(&owner.identity.bundle, path)
         });
         if let Some(guidance) = guidance {
@@ -518,7 +530,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 .types
                 .as_ref()
                 .map(|types| {
-                    let value = this.path(reference, "types", |path| {
+                    let value = Self::path(reference, "types", |path| {
                         types
                             .iter()
                             .map(|(name, target)| {
@@ -541,7 +553,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 .routes
                 .as_ref()
                 .map(|routes| {
-                    let value = this.path(reference, "routes", |path| {
+                    let value = Self::path(reference, "routes", |path| {
                         routes
                             .iter()
                             .map(|(name, route)| {
@@ -561,7 +573,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 .bindings
                 .as_ref()
                 .map(|bindings| {
-                    let value = this.path(reference, "bindings", |path| {
+                    let value = Self::path(reference, "bindings", |path| {
                         resolve_bindings(this.graph, bundle, bindings, path)
                     })?;
                     Ok::<_, GraphError>(this.wrap(reference, "bindings", value))
@@ -571,7 +583,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 .compute
                 .as_ref()
                 .map(|compute| {
-                    let value = this.path(reference, "compute", |path| {
+                    let value = Self::path(reference, "compute", |path| {
                         resolve_compute_selection(this.graph, bundle, compute, path)
                     })?;
                     Ok::<_, GraphError>(this.wrap(reference, "compute", value))
@@ -579,28 +591,31 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 .transpose()?;
             EffectiveComposition {
                 lineage: vec![reference.clone()],
-                description: this.field(reference, "description", &authored.description),
+                description: this.field(reference, "description", authored.description.as_ref()),
                 types,
                 routes,
                 bindings,
                 compute,
-                default_type: this.field(reference, "default_type", &authored.default_type),
+                default_type: this.field(reference, "default_type", authored.default_type.as_ref()),
                 default_type_without_repository: this.field(
                     reference,
                     "default_type_without_repository",
-                    &authored.default_type_without_repository,
+                    authored.default_type_without_repository.as_ref(),
                 ),
             }
         }
     );
 
+    ///
+    /// # Errors
+    /// Reports inheritance errors or missing or duplicate creation fields.
     pub fn issue_type(
         &self,
         reference: &ResolvedReference,
     ) -> Result<EffectiveIssueType, GraphError> {
         let effective = self.type_inner(reference, &mut Vec::new())?;
         let fields = effective.fields.as_ref().ok_or_else(|| GraphError {
-            origin: Some(Box::new(self.path(reference, "fields", |path| {
+            origin: Some(Box::new(Self::path(reference, "fields", |path| {
                 self.graph.location(&reference.identity.bundle, path)
             }))),
             import_chain: reference.import_chain.clone(),
@@ -635,10 +650,10 @@ impl<'g, 'p> Resolver<'g, 'p> {
         |this, authored, reference| {
             EffectiveIssueType {
                 lineage: vec![reference.clone()],
-                description: this.field(reference, "description", &authored.description),
-                repository: this.field(reference, "repository", &authored.repository),
-                fields: this.field(reference, "fields", &authored.fields),
-                guidance: this.prompts(reference, &authored.guidance, "guidance")?,
+                description: this.field(reference, "description", authored.description.as_ref()),
+                repository: this.field(reference, "repository", authored.repository.as_ref()),
+                fields: this.field(reference, "fields", authored.fields.as_ref()),
+                guidance: this.prompts(reference, authored.guidance.as_deref(), "guidance")?,
             }
         },
         append_guidance
@@ -653,11 +668,15 @@ impl<'g, 'p> Resolver<'g, 'p> {
         |this, authored, reference| {
             EffectiveAgent {
                 lineage: vec![reference.clone()],
-                description: this.field(reference, "description", &authored.description),
-                instructions: this.prompts(reference, &authored.instructions, "instructions")?,
-                guidance: this.prompts(reference, &authored.guidance, "guidance")?,
-                tools: this.field(reference, "tools", &authored.tools),
-                integrations: this.field(reference, "integrations", &authored.integrations),
+                description: this.field(reference, "description", authored.description.as_ref()),
+                instructions: this.prompts(
+                    reference,
+                    authored.instructions.as_deref(),
+                    "instructions",
+                )?,
+                guidance: this.prompts(reference, authored.guidance.as_deref(), "guidance")?,
+                tools: this.field(reference, "tools", authored.tools.as_ref()),
+                integrations: this.field(reference, "integrations", authored.integrations.as_ref()),
             }
         },
         append_guidance
@@ -672,15 +691,15 @@ impl<'g, 'p> Resolver<'g, 'p> {
         |this, authored, reference| {
             EffectiveWorkflow {
                 lineage: vec![reference.clone()],
-                description: this.field(reference, "description", &authored.description),
-                workspace: this.field(reference, "workspace", &authored.workspace),
-                deliverable: this.field(reference, "deliverable", &authored.deliverable),
-                guidance: this.prompts(reference, &authored.guidance, "guidance")?,
+                description: this.field(reference, "description", authored.description.as_ref()),
+                workspace: this.field(reference, "workspace", authored.workspace.as_ref()),
+                deliverable: this.field(reference, "deliverable", authored.deliverable.as_ref()),
+                guidance: this.prompts(reference, authored.guidance.as_deref(), "guidance")?,
                 gates: authored
                     .gates
                     .as_ref()
                     .map(|gates| {
-                        let value = this.path(reference, "gates", |path| {
+                        let value = Self::path(reference, "gates", |path| {
                             gates
                                 .iter()
                                 .enumerate()
@@ -713,9 +732,9 @@ impl<'g, 'p> Resolver<'g, 'p> {
         |this, authored, reference| {
             EffectiveLanding {
                 lineage: vec![reference.clone()],
-                description: this.field(reference, "description", &authored.description),
-                kind: this.field(reference, "kind", &authored.kind),
-                guidance: this.prompts(reference, &authored.guidance, "guidance")?,
+                description: this.field(reference, "description", authored.description.as_ref()),
+                kind: this.field(reference, "kind", authored.kind.as_ref()),
+                guidance: this.prompts(reference, authored.guidance.as_deref(), "guidance")?,
                 gate: authored
                     .gate
                     .as_ref()
@@ -730,6 +749,9 @@ impl<'g, 'p> Resolver<'g, 'p> {
         append_guidance
     );
 
+    ///
+    /// # Errors
+    /// Reports invalid inheritance, unresolved references and invalid effective gate policy.
     pub fn gate(&self, reference: &ResolvedReference) -> Result<EffectiveGate, GraphError> {
         let mut effective = self.gate_inner(reference, &mut Vec::new())?;
         // Concurrent execution is an explicit opt-in for each definition,
@@ -751,7 +773,10 @@ impl<'g, 'p> Resolver<'g, 'p> {
             }
         }
         effective.validate_definition().map_err(|error| {
-            let field = error.field.split('.').next().unwrap();
+            let field = error
+                .field
+                .split_once('.')
+                .map_or(error.field.as_str(), |(field, _)| field);
             let origins = match field {
                 "locks" => effective.locks.as_ref().map(|field| &field.origins),
                 "description" => effective.description.as_ref().map(|field| &field.origins),
@@ -776,7 +801,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 path.extend(error.field.split('.').skip(1));
                 self.graph.location(&origin.bundle, &path)
             } else {
-                self.path(reference, field, |path| {
+                Self::path(reference, field, |path| {
                     self.graph.location(&reference.identity.bundle, path)
                 })
             };
@@ -798,24 +823,24 @@ impl<'g, 'p> Resolver<'g, 'p> {
         |this, authored, reference| {
             EffectiveGate {
                 lineage: vec![reference.clone()],
-                locks: this.field(reference, "locks", &authored.locks),
-                pool: this.field(reference, "pool", &authored.pool),
-                description: this.field(reference, "description", &authored.description),
-                parameters: this.field(reference, "parameters", &authored.parameters),
-                handler: this.field(reference, "handler", &authored.handler),
-                purpose: this.field(reference, "purpose", &authored.purpose),
+                locks: this.field(reference, "locks", authored.locks.as_ref()),
+                pool: this.field(reference, "pool", authored.pool.as_ref()),
+                description: this.field(reference, "description", authored.description.as_ref()),
+                parameters: this.field(reference, "parameters", authored.parameters.as_ref()),
+                handler: this.field(reference, "handler", authored.handler.as_ref()),
+                purpose: this.field(reference, "purpose", authored.purpose.as_ref()),
                 completion_policy: this.field(
                     reference,
                     "completion_policy",
-                    &authored.completion_policy,
+                    authored.completion_policy.as_ref(),
                 ),
-                permissions: this.field(reference, "permissions", &authored.permissions),
-                display: this.field(reference, "display", &authored.display),
-                constraints: this.field(reference, "constraints", &authored.constraints),
-                schedule: this.field(reference, "schedule", &authored.schedule),
-                receipt: this.field(reference, "receipt", &authored.receipt),
-                interval: this.field(reference, "interval", &authored.interval),
-                timeout: this.field(reference, "timeout", &authored.timeout),
+                permissions: this.field(reference, "permissions", authored.permissions.as_ref()),
+                display: this.field(reference, "display", authored.display.as_ref()),
+                constraints: this.field(reference, "constraints", authored.constraints.as_ref()),
+                schedule: this.field(reference, "schedule", authored.schedule.as_ref()),
+                receipt: this.field(reference, "receipt", authored.receipt.as_ref()),
+                interval: this.field(reference, "interval", authored.interval.as_ref()),
+                timeout: this.field(reference, "timeout", authored.timeout.as_ref()),
             }
         }
     );
@@ -845,10 +870,10 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 .transpose()?;
             EffectiveComputeProfile {
                 lineage: vec![reference.clone()],
-                description: this.field(reference, "description", &authored.description),
+                description: this.field(reference, "description", authored.description.as_ref()),
                 harness,
-                model: this.field(reference, "model", &authored.model),
-                reasoning: this.field(reference, "reasoning", &authored.reasoning),
+                model: this.field(reference, "model", authored.model.as_ref()),
+                reasoning: this.field(reference, "reasoning", authored.reasoning.as_ref()),
             }
         }
     );
@@ -862,22 +887,29 @@ impl<'g, 'p> Resolver<'g, 'p> {
         |this, authored, reference| {
             EffectiveHarness {
                 lineage: vec![reference.clone()],
-                description: this.field(reference, "description", &authored.description),
-                command: this.field(reference, "command", &authored.command),
-                args: this.field(reference, "args", &authored.args),
-                args_json: this.field(reference, "args_json", &authored.args_json),
-                env: this.field(reference, "env", &authored.env),
-                files: this.field(reference, "files", &authored.files),
-                model_args: this.field(reference, "model_args", &authored.model_args),
-                reasoning_args: this.field(reference, "reasoning_args", &authored.reasoning_args),
-                models: this.field(reference, "models", &authored.models),
-                tool_policy: this.field(reference, "tool_policy", &authored.tool_policy),
-                integrations: this.field(reference, "integrations", &authored.integrations),
-                briefing: this.field(reference, "briefing", &authored.briefing),
+                description: this.field(reference, "description", authored.description.as_ref()),
+                command: this.field(reference, "command", authored.command.as_ref()),
+                args: this.field(reference, "args", authored.args.as_ref()),
+                args_json: this.field(reference, "args_json", authored.args_json.as_ref()),
+                env: this.field(reference, "env", authored.env.as_ref()),
+                files: this.field(reference, "files", authored.files.as_ref()),
+                model_args: this.field(reference, "model_args", authored.model_args.as_ref()),
+                reasoning_args: this.field(
+                    reference,
+                    "reasoning_args",
+                    authored.reasoning_args.as_ref(),
+                ),
+                models: this.field(reference, "models", authored.models.as_ref()),
+                tool_policy: this.field(reference, "tool_policy", authored.tool_policy.as_ref()),
+                integrations: this.field(reference, "integrations", authored.integrations.as_ref()),
+                briefing: this.field(reference, "briefing", authored.briefing.as_ref()),
             }
         }
     );
 
+    ///
+    /// # Errors
+    /// Reports missing prompt content, unresolved references and inheritance cycles.
     pub fn prompt(&self, reference: &ResolvedReference) -> Result<EffectivePrompt, GraphError> {
         self.prompt_inner(reference, &mut Vec::new())
     }
@@ -887,11 +919,11 @@ impl<'g, 'p> Resolver<'g, 'p> {
         reference: &ResolvedReference,
         stack: &mut Vec<ResolvedReference>,
     ) -> Result<EffectivePrompt, GraphError> {
-        self.traverse(reference, ResourceKind::Prompt, stack, |stack| {
+        Self::traverse(reference, ResourceKind::Prompt, stack, |stack| {
             let authored = definition(
                 &self.graph.manifest(&reference.identity.bundle).prompts,
-                &reference.identity.name,
-            );
+                reference,
+            )?;
             let (parent, content, append) = match authored {
                 Prompt::Inline {
                     text,
@@ -945,7 +977,11 @@ impl<'g, 'p> Resolver<'g, 'p> {
             Ok(EffectivePrompt {
                 lineage,
                 // Every source variant either supplies content or requires a parent.
-                content: content_field.unwrap(),
+                content: content_field.ok_or_else(|| GraphError {
+                    origin: Some(Box::new(reference.origin.clone())),
+                    import_chain: reference.import_chain.clone(),
+                    message: "prompt must supply or inherit content".into(),
+                })?,
                 guidance,
             })
         })

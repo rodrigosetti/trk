@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use trk_core::error::Result;
 
-pub const FILE: &str = "install-source.json";
+pub(crate) const FILE: &str = "install-source.json";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Source {
+pub(crate) enum Source {
     Bundle { name: String, composition: String },
     Manifest { path: PathBuf, composition: String },
     Shared,
@@ -24,7 +24,7 @@ struct Metadata {
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub enum Status {
+pub(crate) enum Status {
     Unknown,
     Available {
         source: Source,
@@ -65,7 +65,7 @@ impl fmt::Display for Status {
 }
 
 /// Read without changing project files or guessing from their contents.
-pub fn status(dir: &Path) -> Status {
+pub(crate) fn status(dir: &Path) -> Status {
     let path = dir.join(FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -86,12 +86,7 @@ pub fn status(dir: &Path) -> Status {
             };
         }
     };
-    let reason = if metadata.version != 1 {
-        Some(format!(
-            "unsupported install metadata version {}",
-            metadata.version
-        ))
-    } else {
+    let reason = if metadata.version == 1 {
         match &metadata.source {
             Source::Bundle { name, composition }
                 if name != "builtin:standard@1"
@@ -107,6 +102,11 @@ pub fn status(dir: &Path) -> Status {
                 .map(|e| format!("cannot read bundle manifest {}: {e}", path.display())),
             _ => None,
         }
+    } else {
+        Some(format!(
+            "unsupported install metadata version {}",
+            metadata.version
+        ))
     };
     match reason {
         Some(reason) => Status::Unavailable {
@@ -120,7 +120,7 @@ pub fn status(dir: &Path) -> Status {
 }
 
 /// Publish only after config, database, skill and mod setup have all succeeded.
-pub fn record(dir: &Path, source: Source) -> Result<()> {
+pub(crate) fn record(dir: &Path, source: Source) -> Result<()> {
     let metadata = Metadata { version: 1, source };
     let file = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(file.as_file(), &metadata)?;

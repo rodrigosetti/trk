@@ -13,7 +13,7 @@ use tokio::sync::watch::Receiver;
 use trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS;
 use trk_core::queue::{QueueFailure, QueueSupervisor};
 use trk_core::system::hostname;
-use trk_core::{Code, Error, Result, Store};
+use trk_core::{Code, Error, Result, Store, StoreOpts};
 
 use super::{CheckArgs, Interrupt, WatchRuntime, lifecycle, watch_loop};
 use crate::env::{Env, Location};
@@ -63,19 +63,19 @@ fn activation(
     use crate::server::workers;
 
     let home = &loc.home.dir;
-    let setting = reader.read(None, |c| c.queue_setting())?;
+    let setting = reader.read(None, |c: &trk_core::Ctx<'_>| c.queue_setting())?;
     if !setting.enabled {
         return Ok(None);
     }
     // Explicit start holds control while waiting for our watch to register.
     // Consume its handoff without waiting on the very same lock.
-    if let Some(owner) = reader.read(None, |c| c.queue_registration())?
+    if let Some(owner) = reader.read(None, |c: &trk_core::Ctx<'_>| c.queue_registration())?
         && matches(&owner, started)
     {
         let Some(lock) = lifecycle::runner_lock(home)? else {
             return Ok(None);
         };
-        let store = Store::open(&loc.home.db, Default::default())?;
+        let store = Store::open(&loc.home.db, StoreOpts::default())?;
         return Ok(Some((owner, lock, store)));
     }
 
@@ -105,7 +105,7 @@ fn activation(
         .as_deref()
         .ok_or_else(|| Error::new(Code::InvalidState, "queue has no operator"))?;
     owner.heartbeat_at = jiff::Timestamp::now().to_string();
-    let mut store = Store::open(&loc.home.db, Default::default())?;
+    let mut store = Store::open(&loc.home.db, StoreOpts::default())?;
     let registered = store.write(actor, false, |c| {
         if !current() || c.queue_setting()? != setting {
             return Ok(false);
@@ -117,19 +117,18 @@ fn activation(
 }
 
 pub(crate) fn serve(
-    loc: Location,
+    loc: &Location,
     database: (u64, u64),
-    started: String,
-    shutdown: Receiver<bool>,
+    started: &str,
+    shutdown: &Receiver<bool>,
 ) {
-    let open = || Store::open_read_only(&loc.home.db, Default::default());
-    while current(&loc, database, &shutdown) {
+    let open = || Store::open_read_only(&loc.home.db, StoreOpts::default());
+    while current(loc, database, shutdown) {
         let result = (|| -> Result<()> {
             let reader = open()?;
-            let active = || current(&loc, database, &shutdown);
+            let active = || current(loc, database, shutdown);
             while active() {
-                if let Some((owner, _lock, mut store)) =
-                    activation(&loc, &reader, &started, active)?
+                if let Some((owner, _lock, mut store)) = activation(loc, &reader, started, active)?
                 {
                     coordinate(&mut store, &loc.home.dir, owner, active)?;
                 }
@@ -236,7 +235,7 @@ fn coordinate(
             thread::sleep(POLL);
             continue;
         }
-        let (pause, no_gc) = store.read(None, |c| c.queue_watch_options())?;
+        let (pause, no_gc) = store.read(None, |c: &trk_core::Ctx<'_>| c.queue_watch_options())?;
         let started = Instant::now();
         let result = thread::scope(|scope| -> Result<_> {
             let signal = Arc::new(AtomicUsize::new(0));
@@ -267,10 +266,11 @@ fn coordinate(
         }
         let delay = backoff.failed(started.elapsed());
         let now = jiff::Timestamp::now();
-        retry = Some(now + jiff::SignedDuration::from_secs(delay.as_secs() as i64));
+        let seconds = i64::try_from(delay.as_secs()).map_err(std::io::Error::other)?;
+        retry = Some(now + jiff::SignedDuration::from_secs(seconds));
         let failure = QueueFailure {
             at: now.to_string(),
-            message: error.message().to_owned(),
+            message: error.message().clone(),
             exit: None,
             signal: None,
             consecutive_failures: backoff.failures,
@@ -323,7 +323,7 @@ mod tests {
         let mut backoff = Backoff::default();
         assert_eq!(backoff.failed(Duration::ZERO), Duration::from_secs(10));
         assert_eq!(
-            backoff.failed(STABLE - Duration::from_nanos(1)),
+            backoff.failed(STABLE.checked_sub(Duration::from_nanos(1)).unwrap()),
             Duration::from_secs(20)
         );
         assert_eq!(backoff.failed(STABLE), Duration::from_secs(10));

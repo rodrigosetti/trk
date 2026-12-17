@@ -46,6 +46,7 @@ pub struct EmbeddedBundle {
 }
 
 impl EmbeddedBundle {
+    #[must_use]
     pub fn identity(&self) -> BundleId {
         BundleId::Builtin {
             identifier: self.identifier.clone(),
@@ -56,6 +57,9 @@ impl EmbeddedBundle {
     }
 
     /// Reads a tree-root-relative path, without consulting the filesystem.
+    ///
+    /// # Errors
+    /// Returns an error if the bundle has no file at this path.
     pub fn text(&self, path: &Path) -> Result<&str, String> {
         let spelling = path
             .to_str()
@@ -169,6 +173,9 @@ pub struct Asset {
 
 /// Reads a prompt/include relative to its declaring manifest, never to another
 /// included file or to an ambient project, user directory, or working directory.
+///
+/// # Errors
+/// Rejects invalid paths, escapes from the manifest root and unreadable resources.
 pub fn read_asset(
     context: &ResourceContext,
     provider: &dyn ResourceProvider,
@@ -189,9 +196,9 @@ pub fn read_asset(
                     _ => {}
                 }
             }
-            let root = manifest
-                .parent()
-                .expect("a canonical manifest has a parent directory");
+            let root = manifest.parent().ok_or_else(|| {
+                format!("manifest {} has no parent directory", manifest.display())
+            })?;
             let path = root.join(spelling);
             let canonical = fs::canonicalize(&path)
                 .map_err(|error| format!("cannot resolve asset {}: {error}", path.display()))?;
@@ -230,6 +237,9 @@ pub fn read_asset(
 
 /// Resolves an embedded import or asset against its declaring manifest's parent.
 /// Parent components may traverse the registered tree, but never escape it.
+///
+/// # Errors
+/// Rejects invalid spellings or traversal outside the embedded bundle.
 pub fn embedded_path(manifest: &Path, spelling: &str) -> Result<PathBuf, String> {
     validate_spelling(spelling)?;
     tree_path(

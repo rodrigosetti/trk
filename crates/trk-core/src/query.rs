@@ -52,6 +52,7 @@ pub enum Val {
 }
 
 impl Val {
+    #[must_use]
     pub fn text(&self) -> &str {
         match self {
             Val::Word(s) | Val::Quoted(s) => s,
@@ -159,7 +160,7 @@ fn negation(input: &mut &str) -> winnow::Result<bool> {
     .parse_next(input)
 }
 
-/// (negated, name, Some((op, values, is_in)) for predicates | None for flags)
+/// (negated, name, Some((op, values, `is_in`)) for predicates | None for flags)
 type RawTerm = (bool, String, Option<(Op, Vec<Val>, bool)>);
 
 fn term(input: &mut &str) -> winnow::Result<RawTerm> {
@@ -173,6 +174,10 @@ fn term(input: &mut &str) -> winnow::Result<RawTerm> {
     Ok((negated, n, rest))
 }
 
+/// Parse a sequence of flags and predicates without resolving their values.
+///
+/// # Errors
+/// Returns `BadQuery` for malformed terms, unknown flags or missing separators.
 pub fn parse(q: &str) -> Result<Vec<Term>> {
     let mut input = q.trim();
     let mut terms = vec![];
@@ -182,32 +187,31 @@ pub fn parse(q: &str) -> Result<Vec<Term>> {
             Error::new(Code::BadQuery, format!("cannot parse query at '{before}'"))
                 .with_hint("terms look like name=value, name in (a,b), text~\"words\", or a flag: ready blocked due stale-lease")
         })?;
-        let t = match rest {
-            Some((op, values, is_in)) => Term::Pred {
+        let t = if let Some((op, values, is_in)) = rest {
+            Term::Pred {
                 negated,
                 name: n,
                 op,
                 values,
                 is_in,
-            },
-            None => {
-                let flag = match n.as_str() {
-                    "ready" => Flag::Ready,
-                    "blocked" => Flag::Blocked,
-                    "due" => Flag::Due,
-                    "stale-lease" => Flag::StaleLease,
-                    _ => {
-                        return Err(Error::new(Code::BadQuery, format!("unknown flag '{n}'")).with_hint(
-                            "flags are ready, blocked, due, stale-lease; predicates need an operator, e.g. state=open",
-                        ));
-                    }
-                };
-                Term::Flag { negated, flag }
             }
+        } else {
+            let flag = match n.as_str() {
+                "ready" => Flag::Ready,
+                "blocked" => Flag::Blocked,
+                "due" => Flag::Due,
+                "stale-lease" => Flag::StaleLease,
+                _ => {
+                    return Err(Error::new(Code::BadQuery, format!("unknown flag '{n}'")).with_hint(
+                        "flags are ready, blocked, due, stale-lease; predicates need an operator, e.g. state=open",
+                    ));
+                }
+            };
+            Term::Flag { negated, flag }
         };
         terms.push(t);
         let ws: winnow::Result<&str> = multispace0.parse_next(&mut input);
-        let consumed_ws = ws.map(|w| !w.is_empty()).unwrap_or(false);
+        let consumed_ws = ws.is_ok_and(|w| !w.is_empty());
         if !input.is_empty() && !consumed_ws {
             return Err(
                 Error::new(Code::BadQuery, format!("unexpected input at '{input}'"))
@@ -225,6 +229,10 @@ pub fn parse(q: &str) -> Result<Vec<Term>> {
 pub trait QueryCtx {
     fn me(&self) -> Option<String>;
     fn now(&self) -> jiff::Timestamp;
+    /// Resolve an issue reference used by a relationship predicate.
+    ///
+    /// # Errors
+    /// Fails if the reference cannot be resolved in this query context.
     fn resolve_id(&self, s: &str) -> Result<String>;
 }
 
@@ -301,15 +309,24 @@ fn resolve_value(v: &Val, ctx: &dyn QueryCtx, time: bool) -> Result<SqlValue> {
 }
 
 /// `-7d`, `-12h`, `-30m` relative to now; dates and RFC 3339 timestamps as is.
+///
+/// # Errors
+/// Returns `BadQuery` for unrecognized times and offsets outside the timestamp range.
 pub fn resolve_time(raw: &str, now: jiff::Timestamp) -> Result<String> {
     if let Some(rel) = raw.strip_prefix('-').or_else(|| raw.strip_prefix('+')) {
         let d = crate::config::parse_duration(rel)
             .map_err(|_| Error::new(Code::BadQuery, format!("invalid relative time '{raw}'")))?;
         let ts = if raw.starts_with('-') {
-            now - d
+            now.checked_sub(d)
         } else {
-            now + d
-        };
+            now.checked_add(d)
+        }
+        .map_err(|_| {
+            Error::new(
+                Code::BadQuery,
+                format!("relative time out of range '{raw}'"),
+            )
+        })?;
         return Ok(ts.to_string());
     }
     if raw == "now" {
@@ -365,6 +382,11 @@ pub(crate) fn ready_predicate() -> String {
     format!("i.state = 'open' AND NOT EXISTS (SELECT 1 FROM ({BLOCKING_EDGES}) WHERE dst = i.id)")
 }
 
+/// Compile parsed terms into a filter and its bound values.
+///
+/// # Errors
+/// Rejects unsupported fields and operators, invalid times and unresolved
+/// actor or issue references.
 pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
     let mut parts = vec![];
     let mut params: Vec<SqlValue> = vec![];
@@ -516,6 +538,9 @@ pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
 
 /// ORDER BY clause for `--sort`. A leading `-` sorts descending. Without
 /// one, issues are ordered by priority then age.
+///
+/// # Errors
+/// Returns `BadArgs` if any requested sort field is unknown.
 pub fn order_by(sort: Option<&str>) -> Result<String> {
     let Some(sort) = sort else {
         return Ok("i.priority, i.created_at, i.id".into());
@@ -604,7 +629,7 @@ mod tests {
         assert!(matches!(&t[2], Term::Pred { name, .. } if name == "blocks"));
         assert!(parse("bogus").is_err());
         assert!(parse("state=a\"b").is_err());
-        assert!(parse("").unwrap().is_empty());
+        assert_eq!(parse("").unwrap(), Vec::<Term>::new());
     }
 
     #[test]
@@ -631,5 +656,11 @@ mod tests {
             "2026-11-01T00:00:00Z"
         );
         assert!(resolve_time("yesterday", now).is_err());
+        for (offset, boundary) in [("-1s", jiff::Timestamp::MIN), ("+1s", jiff::Timestamp::MAX)] {
+            assert_eq!(
+                resolve_time(offset, boundary).unwrap_err().code(),
+                Code::BadQuery
+            );
+        }
     }
 }

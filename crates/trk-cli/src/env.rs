@@ -13,12 +13,12 @@ use trk_core::{Store, StoreOpts};
 use crate::Global;
 use crate::schema2::Schema2;
 
-pub const DIR_NAME: &str = ".trk";
-pub const DB_NAME: &str = trk_core::context::DB_NAME;
-pub const HOME_VERSION: &str = "home-version";
-pub const HOME_FORMAT: &str = "1\n";
+pub(crate) const DIR_NAME: &str = ".trk";
+pub(crate) const DB_NAME: &str = trk_core::context::DB_NAME;
+pub(crate) const HOME_VERSION: &str = "home-version";
+pub(crate) const HOME_FORMAT: &str = "1\n";
 
-pub struct Env {
+pub(crate) struct Env {
     pub loc: Location,
     pub config: ConfigDir,
     pub user: UserConfig,
@@ -28,20 +28,18 @@ pub struct Env {
 }
 
 #[derive(Debug, Clone)]
-pub struct GitInfo {
+pub(crate) struct GitInfo {
     /// The checkout the working directory is in (possibly a linked worktree).
     pub toplevel: PathBuf,
     /// The repository's primary checkout, shared by all its worktrees.
     pub primary: PathBuf,
 }
 
-pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+pub(crate) fn home() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
-pub fn expand_tilde(p: &str) -> PathBuf {
+pub(crate) fn expand_tilde(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(rest) => home().join(rest),
         None => PathBuf::from(p),
@@ -79,7 +77,7 @@ pub(crate) fn git_command(dir: &Path) -> Command {
     command
 }
 
-pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = git_command(dir).args(args).output().ok()?;
     if !out.status.success() {
         return None;
@@ -90,7 +88,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// The checkout of `dir` and the primary checkout of its repository. The
 /// primary checkout is the first entry of `git worktree list`; -z avoids
 /// quoting paths that contain spaces or newlines.
-pub fn git_info(dir: &Path) -> Option<GitInfo> {
+pub(crate) fn git_info(dir: &Path) -> Option<GitInfo> {
     let toplevel = canonical(git(dir, &["rev-parse", "--show-toplevel"])?);
     let out = git_command(dir)
         .args(["worktree", "list", "--porcelain", "-z"])
@@ -143,7 +141,7 @@ fn git_info_readonly(dir: &Path) -> Option<GitInfo> {
 }
 
 /// Detect the landing branch from the repository's primary checkout.
-pub fn detect_base(primary: &Path) -> String {
+pub(crate) fn detect_base(primary: &Path) -> String {
     git(
         primary,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
@@ -165,7 +163,7 @@ fn exclude_file(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Exclude a root-anchored pattern relative to `dir`, shared by all worktrees.
-pub fn git_exclude(dir: &Path, pattern: &str) -> Result<()> {
+pub(crate) fn git_exclude(dir: &Path, pattern: &str) -> Result<()> {
     use std::fs::{self, File, OpenOptions};
     use std::io::{ErrorKind, Write};
 
@@ -175,7 +173,9 @@ pub fn git_exclude(dir: &Path, pattern: &str) -> Result<()> {
     let prefix = git(dir, &["rev-parse", "--show-prefix"])
         .ok_or_else(|| std::io::Error::other("could not resolve Git exclude prefix"))?;
     let pattern = format!("/{prefix}{}", pattern.trim_start_matches('/'));
-    let parent = ex.parent().expect("Git exclude parent");
+    let parent = ex
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Git exclude path has no parent"))?;
     fs::create_dir_all(parent)?;
     // Keep a separate, permanent inode: exclude itself is replaced on publication.
     // All worktrees resolve this lock in their shared Git common directory.
@@ -218,7 +218,7 @@ pub fn git_exclude(dir: &Path, pattern: &str) -> Result<()> {
 #[path = "env/git_exclude_tests.rs"]
 mod git_exclude_tests;
 
-/// A home is an explicit installation, not any directory containing SQLite.
+/// A home is an explicit installation, not any directory containing `SQLite`.
 pub(crate) fn tracker_home() -> Result<TrackerHome> {
     let path = match std::env::var_os("TRK_HOME") {
         Some(path) if path.is_empty() => {
@@ -232,7 +232,7 @@ pub(crate) fn tracker_home() -> Result<TrackerHome> {
     let dir = loop {
         match std::fs::canonicalize(parent) {
             Ok(root) if parent == path => break root,
-            Ok(root) => break root.join(path.strip_prefix(parent).expect("ancestor")),
+            Ok(root) => break root.join(path.strip_prefix(parent).map_err(std::io::Error::other)?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 parent = parent.parent().ok_or(error)?;
             }
@@ -278,7 +278,7 @@ fn not_installed(home: &TrackerHome) -> Error {
     .with_hint("run `trk install` once in an empty TRK_HOME (default ~/.trk); preserve old project trackers for offline migration")
 }
 
-pub fn user_home() -> Result<PathBuf> {
+pub(crate) fn user_home() -> Result<PathBuf> {
     let home = home();
     if !home.is_absolute() {
         return Err(trk_core::error::bad_args(
@@ -289,7 +289,7 @@ pub fn user_home() -> Result<PathBuf> {
 }
 
 #[derive(Clone)]
-pub struct Location {
+pub(crate) struct Location {
     pub root: PathBuf,
     pub home: TrackerHome,
     /// Invocation checkout, used only to identify a manual claim's worktree.
@@ -299,7 +299,7 @@ pub struct Location {
 }
 
 impl Location {
-    pub fn find(g: &Global) -> Result<Location> {
+    pub(crate) fn find(g: &Global) -> Result<Location> {
         Self::find_with(g, git_info)
     }
 
@@ -324,19 +324,29 @@ impl Location {
         });
     }
 
-    fn worktrees_dir(&self, schema: &Schema2) -> PathBuf {
+    fn worktrees_dir(&self, schema: &Schema2) -> Result<PathBuf> {
         let setting = schema
             .catalog
             .settings
             .run
             .worktrees
             .as_deref()
-            .expect("resolved worktrees setting");
-        self.home.dir.join(expand_tilde(setting))
+            .ok_or_else(|| {
+                Error::new(
+                    Code::ConfigInvalid,
+                    "missing resolved run.worktrees setting",
+                )
+            })?;
+        Ok(self.home.dir.join(expand_tilde(setting)))
     }
 
-    pub fn issue_worktree(&self, schema: &Schema2, id: &str, repository: Option<&str>) -> PathBuf {
-        let mut root = self.worktrees_dir(schema);
+    pub(crate) fn issue_worktree(
+        &self,
+        schema: &Schema2,
+        id: &str,
+        repository: Option<&str>,
+    ) -> Result<PathBuf> {
+        let mut root = self.worktrees_dir(schema)?;
         // Explicit custom roots retain their configured layout. Synthetic
         // catalog samples have no registered repository identity.
         if schema.catalog.settings.run.worktrees.as_deref() == Some("worktrees")
@@ -344,26 +354,28 @@ impl Location {
         {
             root.push(repository);
         }
-        root.join(id)
+        Ok(root.join(id))
     }
 
     /// The home can live anywhere; its path never selects a checkout subdirectory.
-    pub fn run_paths(
+    pub(crate) fn run_paths(
         &self,
         schema: &Schema2,
         id: &str,
         repository_id: Option<&str>,
         session: &str,
-    ) -> RunPaths<'_> {
-        let repository = self.project_git.as_ref().map(|git| {
-            let worktree = self.issue_worktree(schema, id, repository_id);
-            RepositoryWorkspace {
+    ) -> Result<RunPaths<'_>> {
+        let repository = if let Some(git) = &self.project_git {
+            let worktree = self.issue_worktree(schema, id, repository_id)?;
+            Some(RepositoryWorkspace {
                 primary: &git.primary,
                 cwd: worktree.clone(),
                 worktree,
-            }
-        });
-        RunPaths {
+            })
+        } else {
+            None
+        };
+        Ok(RunPaths {
             project_root: self.root.clone(),
             session_dir: self.home.sessions_dir().join(session),
             configuration: match &repository {
@@ -371,14 +383,14 @@ impl Location {
                 None => schema.user_manifest.clone(),
             },
             repository,
-        }
+        })
     }
 
-    pub fn installed(&self) -> bool {
+    pub(crate) fn installed(&self) -> bool {
         installed(&self.home)
     }
 
-    pub fn not_installed(&self) -> Error {
+    pub(crate) fn not_installed(&self) -> Error {
         not_installed(&self.home)
     }
 }
@@ -386,7 +398,7 @@ impl Location {
 impl Env {
     /// Queue control and wait selection have no invocation checkout. In
     /// particular an unassociated timer must not even probe Git.
-    pub fn installation(g: &Global) -> Result<Self> {
+    pub(crate) fn installation(g: &Global) -> Result<Self> {
         let home = installed_home()?;
         Self::at(
             Location {
@@ -399,7 +411,7 @@ impl Env {
         )
     }
 
-    pub fn new_with_repository(g: &Global, checkout: &Checkout) -> Result<Self> {
+    pub(crate) fn new_with_repository(g: &Global, checkout: &Checkout) -> Result<Self> {
         let mut loc = Location::find(g)?;
         if !loc.installed() {
             return Err(loc.not_installed());
@@ -409,32 +421,35 @@ impl Env {
         Self::resolve(loc, config, g.actor.clone())
     }
 
-    pub fn for_repository(&self, checkout: &Checkout) -> Result<Self> {
+    pub(crate) fn for_repository(&self, checkout: &Checkout) -> Result<Self> {
         let mut loc = self.loc.clone();
         loc.select_repository(checkout);
         let mut selected = Self::resolve(loc, self.config.clone(), self.actor.clone())?;
-        selected.caller = self.caller.clone();
+        selected.caller.clone_from(&self.caller);
         Ok(selected)
     }
 
-    pub fn reload(&self) -> Result<Self> {
+    pub(crate) fn reload(&self) -> Result<Self> {
         let mut selected =
             Self::resolve(self.loc.clone(), self.config.clone(), self.actor.clone())?;
-        selected.caller = self.caller.clone();
+        selected.caller.clone_from(&self.caller);
         Ok(selected)
     }
 
     /// Select from persisted identity, never from cwd or a previous issue in a batch.
-    pub fn for_issue(&self, issue: &serde_json::Value) -> Result<Option<Self>> {
+    pub(crate) fn for_issue(&self, issue: &serde_json::Value) -> Result<Option<Self>> {
         let Some(repository) = issue.get("repository").filter(|value| !value.is_null()) else {
             return Ok(None);
         };
         let checkout = <Checkout as serde::Deserialize>::deserialize(repository)?;
         self.for_stored_checkout(&checkout)
-            .map_err(|error| error.with_issue(issue["id"].as_str().expect("stored issue identity")))
+            .map_err(|error| match issue["id"].as_str() {
+                Some(id) => error.with_issue(id),
+                None => error,
+            })
     }
 
-    pub fn for_stored_checkout(&self, checkout: &Checkout) -> Result<Option<Self>> {
+    pub(crate) fn for_stored_checkout(&self, checkout: &Checkout) -> Result<Option<Self>> {
         checkout.check_metadata()?;
         if self
             .loc
@@ -447,8 +462,8 @@ impl Env {
         self.for_repository(checkout).map(Some)
     }
 
-    /// Require an initialized installation before resolving the catalog or opening SQLite.
-    pub fn new(g: &Global) -> Result<Env> {
+    /// Require an initialized installation before resolving the catalog or opening `SQLite`.
+    pub(crate) fn new(g: &Global) -> Result<Env> {
         let loc = Location::find(g)?;
         if !loc.installed() {
             return Err(loc.not_installed());
@@ -456,7 +471,7 @@ impl Env {
         Env::at(loc, g)
     }
 
-    pub fn new_readonly(g: &Global) -> Result<Env> {
+    pub(crate) fn new_readonly(g: &Global) -> Result<Env> {
         let loc = Location::find_with(g, git_info_readonly)?;
         if !loc.installed() {
             return Err(loc.not_installed());
@@ -464,7 +479,7 @@ impl Env {
         Self::at(loc, g)
     }
 
-    pub fn at(loc: Location, g: &Global) -> Result<Env> {
+    pub(crate) fn at(loc: Location, g: &Global) -> Result<Env> {
         let config = ConfigDir::new(&loc.home.dir);
         Self::resolve(loc, config, g.actor.clone())
     }
@@ -487,7 +502,7 @@ impl Env {
     }
 
     /// Discovery output contains source locations, never command bodies or secrets.
-    pub fn catalog_context(&self, name: &str) -> serde_json::Value {
+    pub(crate) fn catalog_context(&self, name: &str) -> serde_json::Value {
         use serde_json::json;
         use trk_core::config_v2::effective_settings::SettingOrigin;
         let schema = &self.schema2;
@@ -527,7 +542,7 @@ impl Env {
         })
     }
 
-    pub fn actor(&self) -> Result<&str> {
+    pub(crate) fn actor(&self) -> Result<&str> {
         self.actor.as_deref().ok_or_else(|| {
             Error::new(Code::BadArgs, "no acting actor").with_hint(
                 "set [user] email in the tracker home's config.toml, TRK_ACTOR, or pass --as human:<email>",
@@ -535,11 +550,11 @@ impl Env {
         })
     }
 
-    pub fn agent_lease(&self) -> Result<jiff::SignedDuration> {
+    pub(crate) fn agent_lease(&self) -> Result<jiff::SignedDuration> {
         parse_duration(&self.user.claims.agent_lease)
     }
 
-    pub fn store_opts(&self) -> Result<StoreOpts> {
+    pub(crate) fn store_opts(&self) -> Result<StoreOpts> {
         let mut opts = self.installation_opts()?;
         let caller = match &self.caller {
             Some(caller) => caller.clone(),
@@ -550,7 +565,7 @@ impl Env {
         Ok(opts)
     }
 
-    pub fn invocation(&self) -> Result<trk_app::tracking::Caller> {
+    pub(crate) fn invocation(&self) -> Result<trk_app::tracking::Caller> {
         let authority = std::env::var("TRK_RUN_ID")
             .ok()
             .filter(|id| !id.is_empty())
@@ -559,12 +574,21 @@ impl Env {
                     .ok()
                     .filter(|value| !value.is_empty())
                     .map(|value| {
-                        value.parse::<i64>().map_err(|_| {
-                            trk_core::error::bad_args("TRK_AUTHORITY_GENERATION must be an integer")
-                        })
+                        value
+                            .parse::<i64>()
+                            .map_err(|_| {
+                                trk_core::error::bad_args(
+                                    "TRK_AUTHORITY_GENERATION must be an integer",
+                                )
+                            })?
+                            .try_into()
+                            .map_err(trk_core::error::bad_args)
                     })
                     .transpose()?;
-                Ok(trk_core::run::RunAuthority { run_id, generation })
+                Ok(trk_core::run::RunAuthority {
+                    run_id: run_id.try_into().map_err(trk_core::error::bad_args)?,
+                    generation,
+                })
             })
             .transpose()?;
         Ok(trk_app::tracking::Caller {
@@ -577,7 +601,7 @@ impl Env {
 
     /// Server requests supply their own authority, independent of the CLI
     /// environment of the process that opened the listener.
-    pub fn installation_opts(&self) -> Result<StoreOpts> {
+    pub(crate) fn installation_opts(&self) -> Result<StoreOpts> {
         Ok(StoreOpts {
             run_authority: None,
             now: None,
@@ -592,7 +616,7 @@ impl Env {
                 .settings
                 .capacity
                 .slots
-                .map(|n| n.get()),
+                .map(std::num::NonZeroUsize::get),
             routable_launchers: Some(
                 self.schema2
                     .catalog
@@ -612,18 +636,18 @@ impl Env {
             default_type: self.user.issues.default_type.clone(),
             tags: self.user.tags.clone(),
             known_types: self.schema2.catalog.types.keys().cloned().collect(),
-            type_fields: Some(self.schema2.type_fields()),
+            type_fields: Some(self.schema2.type_fields()?),
         })
     }
 
-    pub fn store(&self) -> Result<Store> {
+    pub(crate) fn store(&self) -> Result<Store> {
         Store::open(&self.loc.home.db, self.store_opts()?)
     }
 
     /// Inspect a private copy without creating or modifying source sidecars.
-    /// The caller must hold no SQLite connections to the source database and
+    /// The caller must hold no `SQLite` connections to the source database and
     /// must retain the returned directory for the lifetime of the store.
-    pub fn snapshot_store(&self) -> Result<(tempfile::TempDir, Store)> {
+    pub(crate) fn snapshot_store(&self) -> Result<(tempfile::TempDir, Store)> {
         let snapshot = tempfile::tempdir()?;
         let database = snapshot.path().join(DB_NAME);
         crate::commands::show_snapshot::copy(&self.loc.home.db, &database)?;
@@ -632,7 +656,7 @@ impl Env {
     }
 
     /// `[run] base`, with repository default-branch detection when omitted.
-    pub fn base(&self) -> String {
+    pub(crate) fn base(&self) -> String {
         self.user.run.base.clone().unwrap_or_else(|| {
             self.loc
                 .project_git
@@ -641,12 +665,12 @@ impl Env {
         })
     }
 
-    /// `[run] worktrees`: absolute, `~/…`, or relative to TRK_HOME.
-    pub fn worktrees_dir(&self) -> PathBuf {
+    /// `[run] worktrees`: absolute, `~/…`, or relative to `TRK_HOME`.
+    pub(crate) fn worktrees_dir(&self) -> Result<PathBuf> {
         self.loc.worktrees_dir(&self.schema2)
     }
 
-    pub fn launch_env(&self, run_id: &str) -> std::collections::BTreeMap<String, String> {
+    pub(crate) fn launch_env(&self, run_id: &str) -> std::collections::BTreeMap<String, String> {
         std::collections::BTreeMap::from([
             (
                 "TRK_HOME".into(),
@@ -747,7 +771,7 @@ kit = "bundle.toml"
             )
         }
 
-        fn store(&self, env: &Env) -> Store {
+        fn store(env: &Env) -> Store {
             Store::install(&env.loc.home.db, env.store_opts().unwrap()).unwrap()
         }
     }
@@ -796,7 +820,7 @@ kit = "bundle.toml"
                 .collect::<Vec<_>>(),
             ["base", "task"]
         );
-        let mut store = f.store(&env);
+        let mut store = Fixture::store(&env);
         let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
         let issue = store.read(None, |c| c.issue(&id)).unwrap();
         assert_eq!(issue.issue_type, "filing");
@@ -811,7 +835,9 @@ kit = "bundle.toml"
                 assert_eq!(answers["result"], "Keep the author's result");
                 assert_eq!(origin["reference"]["identity"]["name"], "task");
             }
-            other => panic!("expected named filing content, got {other:?}"),
+            other @ IssueContent::LegacyDescription { .. } => {
+                panic!("expected named filing content, got {other:?}")
+            }
         }
     }
 
@@ -820,7 +846,7 @@ kit = "bundle.toml"
         let f = Fixture::new();
         f.manifest(PROJECT);
         let env = f.env().unwrap();
-        let mut store = f.store(&env);
+        let mut store = Fixture::store(&env);
         for name in ["dormant", "kit.types.dormant", "task"] {
             let error = store
                 .write(HUMAN, false, |c| {
@@ -840,14 +866,14 @@ kit = "bundle.toml"
     fn orphan_reads_and_unrelated_edits_retain_historical_answers() {
         let f = Fixture::new();
         f.manifest(PROJECT);
-        let mut store = f.store(&f.env().unwrap());
+        let mut store = Fixture::store(&f.env().unwrap());
         let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
         let before = store.read(None, |c| c.issue(&id)).unwrap().content;
         drop(store);
 
         f.manifest("schema = 2\n");
         let env = f.env().unwrap();
-        assert!(env.user.issues.default_type.is_empty());
+        assert_eq!(env.user.issues.default_type, "");
         let mut store = env.store().unwrap();
         assert_eq!(store.read(None, |c| c.issue(&id)).unwrap().content, before);
         store
@@ -973,7 +999,7 @@ kit = "bundle.toml"
         let f = Fixture::new();
         f.manifest(PROJECT);
         let env = f.env().unwrap();
-        let mut store = f.store(&env);
+        let mut store = Fixture::store(&env);
         let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
         drop(store);
         let database = std::fs::read(&env.loc.home.db).unwrap();
@@ -990,7 +1016,8 @@ kit = "bundle.toml"
         assert_eq!(
             match issue.content {
                 IssueContent::Fields { answers, .. } => answers["request"].clone(),
-                other => panic!("expected named filing content, got {other:?}"),
+                other @ IssueContent::LegacyDescription { .. } =>
+                    panic!("expected named filing content, got {other:?}"),
             },
             "Keep the author's request"
         );

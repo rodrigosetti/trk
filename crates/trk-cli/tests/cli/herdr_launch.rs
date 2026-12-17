@@ -328,10 +328,10 @@ fn option<'a>(args: &'a [String], flag: &str) -> &'a str {
 }
 
 fn assert_shell_argv(args: &[String]) {
-    let argv: Value = serde_json::from_str(option(args, "--argv")).unwrap();
-    assert_eq!(argv[0], "sh");
-    assert_eq!(argv[1], "-c");
-    assert!(argv[2].as_str().unwrap().contains("TRK_ACTOR"));
+    let command_line: Value = serde_json::from_str(option(args, "--argv")).unwrap();
+    assert_eq!(command_line[0], "sh");
+    assert_eq!(command_line[1], "-c");
+    assert!(command_line[2].as_str().unwrap().contains("TRK_ACTOR"));
 }
 
 #[test]
@@ -564,7 +564,7 @@ fn herdr_swapped_creation_folders_use_live_project_and_exact_dashboard_origin() 
                     .unwrap()
                     .contains("several local Herdr spaces")
             );
-            assert!(ui.creations().is_empty());
+            assert_eq!(ui.creations(), [] as [Vec<String>; 0]);
         }
     }
 }
@@ -644,7 +644,7 @@ fn herdr_ambiguous_local_project_spaces_fail_without_launching() {
         let response: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(response["ok"], false);
         assert_eq!(response["error"]["code"], "internal");
-        assert!(ui.creations().is_empty());
+        assert_eq!(ui.creations(), [] as [Vec<String>; 0]);
         assert!(ui.calls("hc").iter().all(|args| args == &["ls", "--json"]));
     }
 }
@@ -749,6 +749,7 @@ fn launch_completion_preserves_replacement_admissions() {
             let same_actor = replacement == "same";
             let ui = Herdr::new();
             if stage == "prepare" {
+                use std::os::unix::fs::PermissionsExt;
                 ui.e.configure(|config| {
                     config["workflows"]["fixture"] = toml::Value::try_from(json!({
                         "extends": "std.workflows.repository_change"
@@ -762,7 +763,6 @@ fn launch_completion_preserves_replacement_admissions() {
                             "std.landings.local_merge".into(),
                         );
                 });
-                use std::os::unix::fs::PermissionsExt;
                 let git = ui.bin.join("git");
                 std::fs::write(
                     &git,
@@ -800,9 +800,11 @@ exec "$TRK_TEST_REAL_GIT" "$@"
             let launch = std::thread::spawn(move || command.output().unwrap());
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !ui.e.dir.path().join("preflight-ready").exists() {
-                if std::time::Instant::now() >= deadline {
-                    panic!("launch did not pause: {:?}", launch.join().unwrap());
-                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "launch did not pause: {:?}",
+                    launch.join().unwrap()
+                );
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let original = ui.e.ok(&["show", &id]);

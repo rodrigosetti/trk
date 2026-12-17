@@ -13,7 +13,9 @@ use crate::install_source::Source;
 use crate::render::Out;
 
 fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().expect("migration file parent");
+    let parent = path
+        .parent()
+        .ok_or_else(|| bad_args("migration file requires a parent directory"))?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
@@ -40,7 +42,7 @@ pub(in crate::commands) fn apply(
     }
     artifact["identities"]
         .as_object_mut()
-        .unwrap()
+        .ok_or_else(|| bad_args("preview lacks migration identities"))?
         .remove("artifact_sha256");
     if digest(&serde_json::to_vec(&artifact)?) != hash {
         return Err(bad_args(
@@ -136,7 +138,7 @@ pub(in crate::commands) fn apply(
     let candidate = artifact["candidate"]["input"]["path"]
         .as_str()
         .map(Path::new);
-    let Out::Text(_, fresh) = super::inspect(&loc, selected, candidate)? else {
+    let Out::Text(_, fresh) = super::inspect(&loc, selected.as_ref(), candidate)? else {
         unreachable!("upgrade preview is text and JSON")
     };
     if fresh["semantic_migration"]["identities"]["artifact_sha256"] != hash {

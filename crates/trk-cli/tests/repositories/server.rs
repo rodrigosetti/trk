@@ -1,3 +1,4 @@
+use rustix::process::{Pid, Signal, kill_process};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::{Child, ChildStdout};
@@ -117,11 +118,7 @@ fn singleton_stale_recovery_private_permissions_and_independent_homes() {
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let (mut restarted, _) = serve(&e);
     assert_eq!(local(&e, "dashboard")["issues"][0]["title"], "Only here");
-    // SAFETY: this is the child we just started and have not reaped.
-    assert_eq!(
-        unsafe { libc::kill(restarted.0.id() as i32, libc::SIGTERM) },
-        0
-    );
+    kill_process(Pid::from_child(&restarted.0), Signal::TERM).unwrap();
     assert!(restarted.0.wait().unwrap().success());
     assert!(!socket.exists());
     symlink(e.root.join("tracker/trk.db"), &socket).unwrap();
@@ -382,7 +379,11 @@ impl Stream {
 fn streams_follow_writes_and_liveness_then_resync_after_a_gap() {
     let e = Fixture::new();
     let repo = e.init("web", "main");
-    let store = trk_core::Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    let store = trk_core::Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
     let mut runner = Process(e.command("sleep", &e.root).arg("60").spawn().unwrap());
     store
         .read(None, |c| {

@@ -199,7 +199,7 @@ limit = 2
         assert_eq!(issue["state"], "open");
         assert_eq!(issue["claims"], json!([]));
     }
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     assert!(!e.trk_dir().join("sessions").exists());
     assert!(!e.trk_dir().join("worktrees").exists());
 }
@@ -263,7 +263,7 @@ fn worker_tag_saved_view_selection_dispatch_and_briefing_agree() {
     let preview = e.ok(&["worker", "tick", "tagged", "--dry-run"]);
     assert_results(&preview, &[(&newest, "preview"), (&newer, "preview")]);
     assert_eq!(run_launch::tracker_bytes(&e.trk_dir()), before);
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     // Consume one slot first, then prove the next real tick only fills the free slot.
     e.set_config("slots = 2", "slots = 1");
     let first = e.ok(&["worker", "tick", "tagged"]);
@@ -328,7 +328,7 @@ fn worker_tag_removed_between_selection_and_admission_is_skipped() {
     let envelope: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
     assert_eq!(envelope["ok"], true, "{envelope:#}");
     assert_results(&envelope["data"], &[(&id, "skipped")]);
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     assert_eq!(
         e.ok(&["show", &id, "--with", "claims"])["claims"],
         json!([])
@@ -346,7 +346,7 @@ fn worker_configuration_is_inert_and_empty_ticks_succeed() {
     e.ok(&["whoami"]);
     e.ok(&["queue", "run", "--no-gc"]);
     assert_eq!(e.ok(&["show", &id])["state"], "open");
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     for dry in [true, false] {
         let mut args = vec!["worker", "tick", "bugs"];
         if dry {
@@ -362,7 +362,7 @@ fn worker_configuration_is_inert_and_empty_ticks_succeed() {
         e.ok(&["queue", "status"])["enabled"],
         queue_before["enabled"]
     );
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn worker_rejects_missing_definitions_invalid_slots_and_queries_without_launchin
         assert_ne!(status, 0, "{config}: {envelope:#}");
         assert_eq!(envelope["ok"], false, "{config}: {envelope:#}");
         assert!(envelope["error"]["message"].is_string(), "{envelope:#}");
-        assert!(launches(&e).is_empty());
+        assert_eq!(launches(&e), [] as [String; 0]);
         // Restore valid config so the state assertion isn't blocked by parsing.
         configure(&e, "");
         assert_eq!(
@@ -530,7 +530,8 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     let waiting = e.ok(&["worker", "tick", "bugs"]);
     assert_tick(&waiting, "bugs", 1, 1, false);
     assert_results(&waiting, &[]);
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:alice@example.com", false, |c| {
             let failure = trk_core::queue::QueueFailure {
@@ -877,7 +878,7 @@ fn concurrent_ticks(same_worker: bool) {
     let pids = std::fs::read_to_string(&preflights).unwrap();
     let pids: Vec<_> = pids.lines().collect();
     assert_ne!(pids[0], pids[1]);
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     for id in std::iter::once(&first).chain(second.iter()) {
         assert_eq!(e.ok(&["show", id, "--with", "claims"])["claims"], json!([]));
     }
@@ -998,7 +999,7 @@ fn worker_crash_before_launcher_recovers_only_the_dead_reservation() {
         e.ok(&["show", &id])["claim"]["actor"],
         preview["attempts"][0]["actor"]
     );
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     // A new server must respect another live preparer, even though no
     // terminal exists yet. Its own execution child observes a full slot.
     let _cleanup = SupervisedWorkers {
@@ -1203,7 +1204,7 @@ fn worker_zero_limit_saved_view_selects_nothing() {
         e.ok(&["show", &id, "--with", "claims"])["claims"],
         json!([])
     );
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
 }
 
 #[test]
@@ -1274,8 +1275,14 @@ fn worker_preparation_failure_reports_issue_and_continues_later_selected_work() 
 fn worker_queries_never_override_readiness() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 5\n");
-    let blocker = e.create(&["Prerequisite"]);
-    let blocked = e.create(&["Blocked bug", "--type", "bug", "--blocked-by", &blocker]);
+    let prerequisite = e.create(&["Prerequisite"]);
+    let blocked = e.create(&[
+        "Blocked bug",
+        "--type",
+        "bug",
+        "--blocked-by",
+        &prerequisite,
+    ]);
     let claimed = e.create(&["Claimed bug", "--type", "bug"]);
     e.ok(&["claim", &claimed]);
     let waiting = e.create(&["Waiting bug", "--type", "bug"]);
@@ -1363,7 +1370,8 @@ fn worker_stop_all_preserves_sessions_and_queue_and_includes_removed_definitions
         let fence = std::fs::File::create(e.trk_dir().join("queue-runner.lock")).unwrap();
         fence.try_lock().unwrap();
         let mut store =
-            trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+            trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default())
+                .unwrap();
         store
             .write("human:alice@example.com", false, |c| {
                 c.set_worker_enabled("bugs", true)?;
@@ -1428,7 +1436,8 @@ fn worker_stop_all_empty_and_named_output_remain_idempotent() {
         String::from_utf8(output.stdout).unwrap().trim_end(),
         "workers disabled; existing sessions unchanged:"
     );
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:alice@example.com", false, |c| {
             for name in ["a", "b", "c"] {
@@ -1477,8 +1486,8 @@ fn worker_stop_all_rejects_invalid_arguments_and_agents_without_mutation() {
     ] {
         let output = e.cmd().arg("--json").args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(output.stdout.is_empty());
-        assert!(!output.stderr.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
+        assert_ne!(output.stderr, [] as [u8; 0]);
     }
     for args in [
         vec!["worker", "stop", "--all"],
@@ -1573,7 +1582,7 @@ fn queue_only_never_admits_workers_and_worker_only_never_checks_conditions() {
     let waiting = e.waiting("Pending condition", &condition);
     e.ok(&["queue", "start", "--pause", "1s", "--no-gc"]);
     check_wait_until("queue-only condition execution", || marker.exists());
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     assert_eq!(e.ok(&["show", &bug])["state"], "open");
     e.ok(&["queue", "stop"]);
     std::fs::remove_file(&marker).unwrap();
@@ -1864,7 +1873,8 @@ fn kill_worker_supervisor(e: &Env) -> i64 {
     let pid = supervisor["pid"].as_i64().unwrap();
     let started_at = supervisor["started_at"].as_str().unwrap();
     assert!(trk_core::system::process_started_before(pid, started_at));
-    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+    let supervisor = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+    rustix::process::kill_process(supervisor, rustix::process::Signal::KILL).unwrap();
     pid
 }
 
@@ -1901,7 +1911,7 @@ fn stopped_worker_rejects_hidden_admission_without_launching() {
     let bug = e.create(&["Do not admit", "--type", "bug"]);
     let result = e.ok(&["worker", "admit", "bugs"]);
     assert_eq!(result["skipped"], true, "{result:#}");
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     assert_eq!(e.ok(&["show", &bug])["state"], "open");
     assert_eq!(worker_status(&e, "bugs")["attempts"], json!([]));
 }
@@ -2011,7 +2021,9 @@ fn server_only_upgrade_restart_preserves_enabled_workers_and_queue_options() {
         trk_core::StoreOpts::default(),
     )
     .unwrap();
-    let options = store.read(None, |c| c.queue_watch_options()).unwrap();
+    let options = store
+        .read(None, |c: &trk_core::Ctx<'_>| c.queue_watch_options())
+        .unwrap();
     assert_eq!(options, ("2s".to_owned(), true));
     drop(store);
     let marker = e.repo().join("worker-first-check");
@@ -2088,7 +2100,7 @@ fn concurrent_worker_and_queue_controls_share_server_but_not_intent() {
     e.ok(&["worker", "stop", "bugs"]);
     let bug = e.create(&["Stopped after race", "--type", "bug"]);
     assert_eq!(e.ok(&["worker", "admit", "bugs"])["skipped"], true);
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     assert_eq!(e.ok(&["show", &bug])["state"], "open");
 }
 
@@ -2209,7 +2221,7 @@ fn worker_read_models_agree_and_leave_configured_selection_read_only() {
     );
     assert_eq!(std::fs::read(e.trk_dir().join("trk.db")).unwrap(), database);
     assert_eq!(e.ok(&["log"]), before);
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     assert!(!e.trk_dir().join("sessions").exists());
     assert_eq!(
         e.ok(&["show", &issue, "--with", "claims"])["claims"],
@@ -2250,7 +2262,8 @@ fn worker_read_models_empty_invalid_paused_and_enabled_down_states() {
         &e,
         "[workers.invalid]\nquery = '@missing'\nslots = 1\n[workers.paused]\nquery = 'state=open'\nslots = 1\n[workers.down]\nquery = 'state=open'\nslots = 1\n",
     );
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:alice@example.com", false, |c| {
             for name in ["paused", "down", "removed"] {
@@ -2285,7 +2298,7 @@ fn worker_read_models_empty_invalid_paused_and_enabled_down_states() {
         false
     );
     assert_eq!(list["queue"]["enabled"], false);
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     let dashboard = e.ok(&["dashboard"]);
     let resumed = dashboard["workers"]
         .as_array()
@@ -2436,14 +2449,15 @@ fn inline_worker_invalid_inputs_and_agent_controls_have_no_durable_side_effects(
             std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
             config
         );
-        assert!(
+        assert_eq!(
             e.ok(&["worker", "list"])["workers"]
                 .as_array()
                 .unwrap()
-                .is_empty()
+                .as_slice(),
+            [] as [serde_json::Value; 0]
         );
         assert!(e.ok(&["queue", "status"])["supervisor"].is_null());
-        assert!(launches(&e).is_empty());
+        assert_eq!(launches(&e), [] as [String; 0]);
     }
     let output = e
         .std_cmd()
@@ -2460,11 +2474,12 @@ fn inline_worker_invalid_inputs_and_agent_controls_have_no_durable_side_effects(
         std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
         config
     );
-    assert!(
+    assert_eq!(
         e.ok(&["worker", "list"])["workers"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .as_slice(),
+        [] as [serde_json::Value; 0]
     );
 }
 
@@ -2530,7 +2545,7 @@ fn inline_worker_conflicts_and_concurrent_definitions_do_not_replace_policy() {
     let status = worker_status(&e, "new");
     assert_eq!(status["enabled"], true);
     assert_eq!(status["selection"]["decision"], "view_limit");
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     e.ok(&["worker", "stop", "new"]);
     let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
     let other_slots = if status["slots"] == 1 { "2" } else { "1" };
@@ -2608,7 +2623,8 @@ fn inline_worker_preserves_inline_tables_and_validated_names() {
 }
 
 fn retired_worker(e: &Env, name: &str) {
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:alice@example.com", false, |c| {
             c.set_worker_enabled(name, true)?;
@@ -2723,7 +2739,8 @@ fn worker_forget_refuses_configured_enabled_and_waiting_workers() {
     );
     configure(&e, "");
     retired_worker(&e, "enabled");
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:alice@example.com", false, |c| {
             c.set_worker_enabled("enabled", true)
@@ -2772,13 +2789,14 @@ fn worker_forget_rechecks_lifecycle_changes_and_stale_ticks_cannot_recreate_it()
         } else {
             let issue = e.create(&["Concurrent admission", "--type", "bug"]);
             let mut store =
-                trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+                trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default())
+                    .unwrap();
             store
                 .write("human:alice@example.com", false, |c| {
                     if change == "enable" {
                         c.set_worker_enabled("legacy", true)?;
                     } else {
-                        c.reserve_worker("legacy", 1, &issue, Default::default())?;
+                        c.reserve_worker("legacy", 1, &issue, trk_core::ops::ClaimOpts::default())?;
                     }
                     Ok(())
                 })
@@ -2856,7 +2874,8 @@ fn worker_forget_waits_for_inflight_admission_diagnostics() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(cleanup.try_wait().unwrap().is_none());
     // This models final diagnostics written by the admission before it exits.
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:alice@example.com", false, |c| {
             c.record_worker_dispatch("draining", &json!({"decision": "no_match"}))
@@ -3120,7 +3139,8 @@ fn legacy_exclusion_precedes_dispatch_and_removed_workers_keep_global_capacity()
     let path = e.trk_dir().join("queue-supervisor.lock");
     let legacy = std::fs::File::create(&path).unwrap();
     legacy.try_lock().unwrap();
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:operator@example.org", false, |c| {
             c.set_worker_enabled("a", true)
@@ -3138,7 +3158,7 @@ fn legacy_exclusion_precedes_dispatch_and_removed_workers_keep_global_capacity()
     assert_eq!(e.run(&["worker", "start", "b"]).1["error"]["code"], "busy");
     assert_eq!(worker_status(&e, "b")["enabled"], false);
     assert_eq!(e.run(&["worker", "admit", "a"]).1["error"]["code"], "busy");
-    assert!(launches(&e).is_empty());
+    assert_eq!(launches(&e), [] as [String; 0]);
     drop(legacy);
     await_launches(&e, 1);
     assert_eq!(

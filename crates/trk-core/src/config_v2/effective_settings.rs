@@ -65,6 +65,7 @@ macro_rules! fields {
 }
 
 impl EffectiveSettings {
+    #[must_use]
     pub fn resolve(user: Option<&ImportGraph<'_>>, project: &ImportGraph<'_>) -> Self {
         let mut effective = Self::builtins();
         if let Some(user) = user {
@@ -116,10 +117,9 @@ impl EffectiveSettings {
             },
             queue: settings::Queue {
                 concurrency: NonZeroUsize::new(queue.concurrency),
-                pools: queue
-                    .pools
+                pools: config::DEFAULT_POOLS
                     .into_iter()
-                    .map(|(name, limit)| (Name(name), NonZeroUsize::new(limit).unwrap()))
+                    .map(|(name, limit)| (Name(name.into()), limit))
                     .collect(),
                 interval: Some(queue.interval),
                 timeout: Some(queue.timeout),
@@ -276,12 +276,12 @@ impl EffectiveSettings {
                         let field = path(&[
                             "launcher", "profiles", name.as_str(), stringify!($field),
                         ]);
-                        let mut chain = self.provenance.remove(&field).unwrap();
+                        let mut chain = self.provenance.remove(&field).unwrap_or_else(|| vec![SettingOrigin::Builtin]);
                         // Global settings form the fallback before profile
                         // replacements; retain both origin chains.
                         chain.splice(1..1, self.provenance.get(&path(&[
                             "launcher", stringify!($field),
-                        ])).unwrap().iter().skip(1).cloned());
+                        ])).into_iter().flatten().skip(1).cloned());
                         // Interleave global/profile replacements by layer, not
                         // by the order in which fallback chains were assembled.
                         chain.sort_by_key(|origin| match origin {
@@ -298,6 +298,7 @@ impl EffectiveSettings {
     }
 }
 
+#[must_use]
 pub fn resolve_settings(
     user: Option<&ImportGraph<'_>>,
     project: &ImportGraph<'_>,

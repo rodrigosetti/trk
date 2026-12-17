@@ -1,4 +1,10 @@
 //! Schema-2 diagnostics compile plans without preparing or probing a launch.
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -113,7 +119,7 @@ text = "ALTERNATE {{ agent.name }}"
         )
         .unwrap();
         fixture.config(CONFIG);
-        fixture.id = fixture.ok(&[
+        fixture.ok(&[
             "create",
             "Real preview title",
             "--field",
@@ -121,7 +127,7 @@ text = "ALTERNATE {{ agent.name }}"
         ])["id"]
             .as_str()
             .unwrap()
-            .to_owned();
+            .clone_into(&mut fixture.id);
         fixture
     }
 
@@ -259,8 +265,14 @@ fn schema2_diagnostics_are_pure_redacted_and_use_only_active_types() {
                 .iter()
                 .all(|candidate| candidate["availability"] == "unresolved")
         );
-        assert!(!plan["agent"]["lineage"].as_array().unwrap().is_empty());
-        assert!(!plan["provenance"]["route"].as_array().unwrap().is_empty());
+        assert_ne!(
+            plan["agent"]["lineage"].as_array().unwrap().as_slice(),
+            [] as [serde_json::Value; 0]
+        );
+        assert_ne!(
+            plan["provenance"]["route"].as_array().unwrap().as_slice(),
+            [] as [serde_json::Value; 0]
+        );
         assert!(
             plan["execution"]["argv"]
                 .as_array()

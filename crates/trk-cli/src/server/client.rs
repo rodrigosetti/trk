@@ -52,7 +52,7 @@ pub(super) struct Hello {
 }
 
 impl Hello {
-    pub fn new(env: &Env, mode: Mode) -> Result<Self> {
+    pub(super) fn new(env: &Env, mode: Mode) -> Result<Self> {
         let home = &env.loc.home;
         Ok(Self {
             binary: env!("TRK_VERSION").into(),
@@ -193,14 +193,14 @@ fn launch(home: &TrackerHome) -> Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[allow(unsafe_code, reason = "std has no safe pre-exec session detach hook")]
     // SAFETY: setsid is async-signal-safe. The detached owner must survive
     // the command's terminal and process group, without inheriting its pipes.
     unsafe {
         cmd.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
+            rustix::process::setsid()
+                .map(|_| ())
+                .map_err(std::io::Error::from)
         });
     }
     Ok(cmd.spawn()?)
@@ -210,16 +210,16 @@ pub(super) struct Client {
     dir: std::path::PathBuf,
     pub hello: Hello,
     // Serialize start, pairing and stop through the final acknowledgement.
-    _transition: Option<fs::File>,
+    transition: Option<fs::File>,
 }
 
 impl Client {
-    pub fn ensure(env: &Env, mode: Mode) -> Result<Self> {
+    pub(super) fn ensure(env: &Env, mode: Mode) -> Result<Self> {
         Self::discover(&env.loc.home, mode, Some(env), mode == Mode::Local)?
             .ok_or_else(|| incompatible("foreground owner exited"))
     }
 
-    pub fn status(env: &Env) -> Result<Option<Self>> {
+    pub(super) fn status(env: &Env) -> Result<Option<Self>> {
         Self::discover(&env.loc.home, Mode::Local, Some(env), false)
     }
 
@@ -258,7 +258,7 @@ impl Client {
                     return Ok(Some(Self {
                         dir,
                         hello,
-                        _transition: transition,
+                        transition,
                     }));
                 }
                 Err(e)
@@ -280,7 +280,7 @@ impl Client {
         }
     }
 
-    pub fn pairing(&self) -> Result<Pairing> {
+    pub(super) fn pairing(&self) -> Result<Pairing> {
         let pairing: Pairing = request(
             socket::connect(&self.dir)?,
             "bootstrap",
@@ -292,7 +292,7 @@ impl Client {
         Ok(pairing)
     }
 
-    pub fn stop(home: &TrackerHome) -> Result<()> {
+    pub(super) fn stop(home: &TrackerHome) -> Result<()> {
         let Some(client) = Self::discover(home, Mode::Local, None, false)? else {
             return Ok(());
         };

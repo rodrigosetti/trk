@@ -1,11 +1,11 @@
 use super::*;
-use crate::{Store, import_snapshot};
+use crate::{Store, StoreOpts, import_snapshot};
 
 #[test]
 fn import_verifies_durable_api_results_even_when_counts_match() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("destination");
-    let mut store = Store::install(&path, Default::default())?;
+    let mut store = Store::install(&path, StoreOpts::default())?;
     store.operation::<()>(
         "human:owner@example.org",
         uuid::Uuid::new_v4(),
@@ -66,15 +66,15 @@ fn imported_manual_wait_is_history_even_for_the_same_actor() -> Result<()> {
         inputs: "settings",
         checkout: None,
     }];
-    let destination = Store::install(&temp.path().join("destination"), Default::default())?;
+    let destination = Store::install(&temp.path().join("destination"), StoreOpts::default())?;
     let path = temp.path().join("candidate");
-    drop(Store::install(&path, Default::default())?);
+    drop(Store::install(&path, StoreOpts::default())?);
     let mut candidate = Connection::open(&path)?;
     let plan = translate(destination.conn(), &sources)?;
     apply(&mut candidate, &sources, &plan)?;
     verify(&candidate, destination.conn(), &sources, &plan)?;
     let id = &plan.mappings["old"]["issue"]["old-1"];
-    let mut store = Store::open(&path, Default::default())?;
+    let mut store = Store::open(&path, StoreOpts::default())?;
     store.read(None, |ctx| {
         assert!(ctx.session_claim(id)?.is_none());
         assert!(ctx.runs()?.is_empty());

@@ -371,15 +371,12 @@ fn resume_refuses_nonwaiting_and_replacement_claims() {
     for state in ["open", "closed", "replacement"] {
         let ui = WaitingUi::new();
         let id = ui.waiting("exit 75", true);
-        match state {
-            "closed" => {
-                ui.e.ok(&["close", &id]);
-            }
-            _ => {
-                ui.e.ok(&["reopen", &id]);
-                if state == "replacement" {
-                    ui.claim(&id, "new-session", true);
-                }
+        if state == "closed" {
+            ui.e.ok(&["close", &id]);
+        } else {
+            ui.e.ok(&["reopen", &id]);
+            if state == "replacement" {
+                ui.claim(&id, "new-session", true);
             }
         }
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
@@ -556,7 +553,10 @@ fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
             }),
             "{issue:#}"
         );
-        assert!(ui.e.ok(&["sessions"]).as_array().unwrap().is_empty());
+        assert_eq!(
+            ui.e.ok(&["sessions"]).as_array().unwrap().as_slice(),
+            [] as [serde_json::Value; 0]
+        );
         assert_eq!(ui.e.ok(&["whoami"])["queue_running"], Value::Null);
         assert_eq!(ui.text("messages"), "");
         assert_eq!(ui.text("attempts").lines().count(), attempts);
@@ -917,7 +917,7 @@ fn pass_wake_authorization_preserves_human_resume_safeguards() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     let mut command = ui.cmd();
     command.env("TRK_TEST_UI_FAILURE", "missing");
     failure(

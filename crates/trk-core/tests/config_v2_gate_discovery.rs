@@ -1,4 +1,5 @@
 use serde_json::json;
+use std::fmt::Write as _;
 use std::fs;
 use tempfile::TempDir;
 use trk_core::config_v2::{
@@ -44,6 +45,10 @@ display = {{fields = [{{key = "ready", label = "Ready", type = "boolean"}}], lin
     )
 }
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 fn fixture(text: &str) -> (TempDir, ImportGraph<'static>, Catalog) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -801,7 +806,7 @@ workflow = "lib.workflows.ops"
     ] {
         fs::write(
             &path,
-            format!("schema = 2\n{imports}{routes}{local_policy}{local_profile}",),
+            format!("schema = 2\n{imports}{routes}{local_policy}{local_profile}"),
         )
         .unwrap();
         let project = ImportGraph::load(&path, &()).unwrap();
@@ -883,7 +888,7 @@ fn briefing_retains_typed_inputs_defaults_bounds_and_exactly_one_constraints() {
         parameters,
     );
     let (_dir, _graph, catalog) =
-        fixture(&format!("{}{gate}{EXECUTION}{EXECUTOR}", script_routes(),));
+        fixture(&format!("{}{gate}{EXECUTION}{EXECUTOR}", script_routes()));
     let discovery = discover(
         &catalog,
         "demo-inputs",
@@ -925,15 +930,19 @@ fn briefing_is_invariant_to_gate_lineage_while_diagnostics_retain_it() {
     for depth in [1, 8] {
         let mut text = format!("{ROUTES}{}", gate("base0", "prerequisite"));
         for index in 1..depth {
-            text.push_str(&format!(
-                "\n[gates.base{index}]\nextends = 'gates.base{}'\n",
-                index - 1,
-            ));
+            writeln!(
+                text,
+                "\n[gates.base{index}]\nextends = 'gates.base{}'",
+                index - 1
+            )
+            .unwrap();
         }
-        text.push_str(&format!(
-            "\n[gates.report-ready]\nextends = 'gates.base{}'\n",
-            depth - 1,
-        ));
+        writeln!(
+            text,
+            "\n[gates.report-ready]\nextends = 'gates.base{}'",
+            depth - 1
+        )
+        .unwrap();
         let (_dir, _graph, catalog) = fixture(&text);
         let discovery = discover(
             &catalog,

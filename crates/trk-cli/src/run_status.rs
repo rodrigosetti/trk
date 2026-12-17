@@ -70,7 +70,7 @@ pub(crate) fn inspect_with_probes(
         None => "none",
     };
     let waiting = if issue.state == State::Waiting && session.is_some() {
-        c.check_schedule()?.waiting.remove(&record.issue_id)
+        c.check_schedule()?.waiting.remove(record.issue_id.as_str())
     } else {
         None
     };
@@ -173,7 +173,7 @@ pub(crate) fn inspect_with_probes(
     let mut session_dir = None;
     for event in c.events(&record.issue_id)? {
         match event.op.as_str() {
-            "set" if event.payload["launch_plan"]["run_id"] == record.id => {
+            "set" if event.payload["launch_plan"]["run_id"] == record.id.as_str() => {
                 let mut plan = event.payload;
                 workspace = Some(plan["launch_plan"]["workspace"].take());
                 session_dir = Some(plan["launch_plan"]["identity"]["session_dir"].take());
@@ -181,7 +181,7 @@ pub(crate) fn inspect_with_probes(
             "claim" => {
                 owns_revision = event.payload["claim"]
                     .as_i64()
-                    .is_some_and(|claim| claims.contains(&claim))
+                    .is_some_and(|claim| claims.contains(&claim));
             }
             "reopen" => owns_revision = false,
             "note" if owns_revision && event.payload["wake"].is_object() => {
@@ -284,7 +284,7 @@ mod tests {
             .unwrap();
         let plan = json!({"launch_plan": {
             "run_id": run.id,
-            "identity": {"launcher": run.launcher, "launcher_pin": crate::launcher::pin(&env, &profile, None)},
+            "identity": {"launcher": run.launcher, "launcher_pin": crate::launcher::pin(&env, &profile, None).unwrap()},
         }});
         store
             .write(AGENT, false, |c| {
@@ -371,7 +371,7 @@ mod tests {
                         ..Default::default()
                     },
                 )?;
-                c.prepare_run(claim.id, Default::default())
+                c.prepare_run(claim.id, trk_core::run::RunOpts::default())
             })
             .unwrap();
         let status = |store: &Store| {
@@ -442,7 +442,7 @@ mod tests {
         let session = dashboard
             .issues
             .iter()
-            .find(|issue| issue.id == run.issue_id)
+            .find(|issue| issue.id == run.issue_id.as_str())
             .unwrap()
             .session
             .as_ref()
@@ -521,7 +521,7 @@ mod tests {
                             ..Default::default()
                         },
                     )?;
-                    let run = c.prepare_run(claim.id, Default::default())?;
+                    let run = c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
                     c.run_phase(&run.id, "launching")?;
                     c.run_phase(&run.id, "started")?;
                     let runless = c.create(NewIssue {
@@ -529,17 +529,17 @@ mod tests {
                         priority: Some("P0".into()),
                         ..Default::default()
                     })?;
-                    c.claim(&runless, Default::default())?;
+                    c.claim(&runless, ClaimOpts::default())?;
                     Ok((ordinary, runless))
                 })
                 .unwrap();
             let before = store.read(None, |c| c.events(&worker.issue_id)).unwrap();
             let dashboard = trk_app::snapshot(&store, &env, None).unwrap();
-            for id in [&worker.issue_id, &ordinary] {
+            for id in [worker.issue_id.as_str(), ordinary.as_str()] {
                 let issue = dashboard
                     .issues
                     .iter()
-                    .find(|issue| &issue.id == id)
+                    .find(|issue| issue.id == id)
                     .unwrap();
                 let session = issue.session.as_ref().unwrap();
                 assert_eq!(session.alive, presence);
@@ -567,13 +567,25 @@ mod tests {
             let absent = presence == Some(false);
             assert_eq!(dashboard.counts.attention, if absent { 2 } else { 0 });
             assert_eq!(dashboard.counts.running, if absent { 1 } else { 3 });
-            let order: Vec<_> = dashboard.issues.iter().map(|issue| &issue.id).collect();
+            let order: Vec<_> = dashboard
+                .issues
+                .iter()
+                .map(|issue| issue.id.as_str())
+                .collect();
             assert_eq!(
                 order,
                 if absent {
-                    vec![&ordinary, &worker.issue_id, &runless]
+                    vec![
+                        ordinary.as_str(),
+                        worker.issue_id.as_str(),
+                        runless.as_str(),
+                    ]
                 } else {
-                    vec![&runless, &ordinary, &worker.issue_id]
+                    vec![
+                        runless.as_str(),
+                        ordinary.as_str(),
+                        worker.issue_id.as_str(),
+                    ]
                 }
             );
             let runless = dashboard
@@ -676,7 +688,7 @@ mod tests {
                             ..Default::default()
                         },
                     )?;
-                    c.prepare_run(claim.id, Default::default())
+                    c.prepare_run(claim.id, trk_core::run::RunOpts::default())
                 })
                 .unwrap();
             assert!(run.worker.is_none());
@@ -738,7 +750,7 @@ mod tests {
         store
             .write("agent:omp:replacement", false, |c| {
                 let claim = c.claim(&first.issue_id, ClaimOpts::default())?;
-                c.prepare_run(claim.id, Default::default())?;
+                c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
                 c.wait(
                     &first.issue_id,
                     WaitOpts {

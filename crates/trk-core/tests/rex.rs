@@ -1,3 +1,8 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
 use std::path::Path;
 use std::sync::Barrier;
 
@@ -502,12 +507,12 @@ fn preparation_registration_and_spawn_confirmation_fence_actor_run_and_generatio
     );
     for authority in [
         RunAuthority {
-            run_id: "another-run".into(),
+            run_id: "another-run".to_owned().try_into().unwrap(),
             generation: None,
         },
         RunAuthority {
             run_id: run.id.clone(),
-            generation: Some(run.authority_generation + 1),
+            generation: Some((run.authority_generation.get() + 1).try_into().unwrap()),
         },
     ] {
         store.opts.run_authority = Some(authority);
@@ -538,7 +543,8 @@ fn preparation_registration_and_spawn_confirmation_fence_actor_run_and_generatio
             .write(OTHER, false, |ctx| ctx.rex_started(&run.id))
             .is_err()
     );
-    store.opts.run_authority.as_mut().unwrap().generation = Some(run.authority_generation + 1);
+    store.opts.run_authority.as_mut().unwrap().generation =
+        Some((run.authority_generation.get() + 1).try_into().unwrap());
     assert!(
         store
             .write(OWNER, false, |ctx| ctx.rex_started(&run.id))
@@ -823,7 +829,7 @@ fn retired_host_and_omp_history_survives_read_only_reopen_without_runtime_qualif
     assert_eq!(receipts[0]["state"], "staged");
     assert!(receipts[0]["grant"].is_null());
     assert_eq!(receipts[1]["state"], "uncertain");
-    assert_eq!(receipts[1]["grant"]["run_id"], run.id);
+    assert_eq!(receipts[1]["grant"]["run_id"], run.id.as_str());
     assert_eq!(receipts[1]["grant"]["message_id"], "accepted");
     assert_eq!(receipts[1]["grant"]["generation"], 1);
     assert_eq!(receipts[1]["grant"]["instance_id"], "old-host-instance");

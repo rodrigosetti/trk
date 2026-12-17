@@ -54,17 +54,19 @@ impl Allocator {
                 // no accepted_wait/gate_result row, even on a later import.
                 let new = match table {
                     "schema25_accepted_wait" | "schema25_gate_result" => {
-                        let kind = table.strip_prefix("schema25_").unwrap();
-                        keys[kind].get(&old).cloned().unwrap_or_else(|| {
-                            reserve(self.used.get_mut(kind).unwrap(), source.token, table, &old)
-                        })
+                        let kind = if table == "schema25_accepted_wait" {
+                            "accepted_wait"
+                        } else {
+                            "gate_result"
+                        };
+                        match keys.get(kind).and_then(|map| map.get(&old)) {
+                            Some(existing) => existing.clone(),
+                            None => reserve(self.used_keys(kind)?, source.token, table, &old)?,
+                        }
                     }
-                    "schema25_legacy_wait_result" => reserve(
-                        self.used.get_mut("gate_result").unwrap(),
-                        source.token,
-                        table,
-                        &old,
-                    ),
+                    "schema25_legacy_wait_result" => {
+                        reserve(self.used_keys("gate_result")?, source.token, table, &old)?
+                    }
                     "schema25_issue_wait" => keys["issue"].get(&old).cloned().ok_or_else(|| {
                         Error::new(Code::InvalidState, "archived wait references missing issue")
                     })?,

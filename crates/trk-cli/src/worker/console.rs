@@ -8,12 +8,16 @@ use trk_core::model::State;
 use trk_core::queue::QueueFailure;
 use trk_core::rex::WorkerDestination;
 
-use super::*;
+use super::{
+    Code, Env, Error, Health, Result, Scope, WorkerRexRouting, WorkerSelection, selection, split,
+    states, workers,
+};
 use crate::{launcher, rex};
 
 #[derive(Serialize)]
 pub(crate) struct Worker {
-    worker: String,
+    #[serde(rename = "worker")]
+    name: String,
     repository: Option<String>,
     query: Option<String>,
     slots: Option<usize>,
@@ -148,7 +152,7 @@ fn inspect(
         }
     }
     Ok(Worker {
-        worker: name,
+        name,
         repository: scope.checkout.as_ref().map(|r| r.primary_root.clone()),
         query: definition.map(|d| d.query.clone()),
         slots,
@@ -222,7 +226,7 @@ pub(crate) fn reviewed(env: &Env, c: &Ctx, name: &str, revision: &str) -> Result
         selected.as_ref(),
         local,
     )?;
-    if row.revision != revision || row.worker != name {
+    if row.revision != revision || row.name != name {
         return Err(Error::new(Code::StaleIssue, "review worker again"));
     }
     if row.slots.is_none() && !row.enabled {
@@ -272,7 +276,7 @@ pub(crate) fn prepare(
         };
     }
     let Some(launcher) =
-        launcher::selected(&current.schema2, scope.cwd(env))?.filter(|p| p.is_rex())
+        launcher::selected(&current.schema2, scope.cwd(env))?.filter(launcher::Launcher::is_rex)
     else {
         return if bind.is_some() {
             Err(Error::new(Code::InvalidState, "Rex is not selected"))
@@ -285,7 +289,7 @@ pub(crate) fn prepare(
         .server
         .as_deref()
         .ok_or_else(|| Error::new(Code::ConfigInvalid, "missing Rex endpoint"))?;
-    let profile = rex::profile_key(&current, id, &launcher);
+    let profile = rex::profile_key(&current, id, &launcher)?;
     if let Some((chosen, session)) = bind {
         if launcher.name.as_deref() != Some(chosen) {
             return Err(Error::new(Code::InvalidState, "selected profile changed"));

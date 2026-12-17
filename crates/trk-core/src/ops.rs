@@ -11,13 +11,17 @@
 //! ```
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use rand::RngExt;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 use crate::error::{Code, Error, Result, bad_args, not_found};
-use crate::model::*;
+use crate::model::{
+    ActorId, BlockerMode, CLOSE_REASONS, Claim, DEFAULT_PRIORITY, Issue, LINK_LABEL_MAX, Link,
+    OnPass, PRIORITIES, State, fmt_ts,
+};
 use crate::store::{Ctx, ISSUE_COLS, row_to_issue};
 
 pub(crate) const ID_ALPHABET: &str = "0123456789abcdefghjkmnpqrstvwxyz";
@@ -194,6 +198,7 @@ pub struct GateReplacement<'a> {
 }
 
 impl CheckResult {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             CheckResult::Passed => "passed",
@@ -262,6 +267,9 @@ pub(crate) fn tail(s: &str, max: usize) -> &str {
 impl crate::StoreOpts {
     /// The default is projected from the effective catalog for this context.
     /// Check the actual association, never the caller's working directory.
+    ///
+    /// # Errors
+    /// Rejects a missing or unknown type or an incompatible repository selection.
     pub fn filing_type<'a>(
         &'a self,
         name: Option<&'a str>,
@@ -304,6 +312,9 @@ impl crate::StoreOpts {
 impl Ctx<'_> {
     /// Retain the final runner outcome, including retries and stale executions.
     /// Keep this separate from lifecycle events so polling does not flood history.
+    ///
+    /// # Errors
+    /// Returns a storage or serialization error if the result or wake evidence cannot be recorded.
     pub fn check_run_record(
         &self,
         id: &str,
@@ -332,7 +343,7 @@ impl Ctx<'_> {
                 id,
                 result,
                 self.ts(),
-                duration_ms.min(i64::MAX as u64) as i64,
+                i64::try_from(duration_ms).unwrap_or(i64::MAX),
                 run.exit,
                 run.timed_out,
                 output,
@@ -410,7 +421,7 @@ impl Ctx<'_> {
         issue.wait_cwd = None;
     }
 
-    fn invalid_state(&self, issue: &Issue, what: &str) -> Error {
+    fn invalid_state(issue: &Issue, what: &str) -> Error {
         Error::new(
             Code::InvalidState,
             format!("{} is {}; {what}", issue.id, issue.state),
@@ -423,14 +434,14 @@ impl Ctx<'_> {
     fn claimant_check(
         &self,
         issue: &Issue,
-        claim: &Option<Claim>,
+        claim: Option<&Claim>,
         force: bool,
         what: &str,
     ) -> Result<bool> {
         if let Some(c) = claim
-            && c.actor != self.actor_str()
+            && c.actor != self.actor_str()?
         {
-            if force && !self.actor().is_agent() {
+            if force && !self.actor()?.is_agent() {
                 return Ok(true);
             }
             let error = Error::new(
@@ -442,7 +453,7 @@ impl Ctx<'_> {
             )
             .with_issue(&issue.id)
             .with_detail("claimant", c.actor.clone());
-            return Err(if what == "release" && !self.actor().is_agent() {
+            return Err(if what == "release" && !self.actor()?.is_agent() {
                 error.with_hint(format!(
                     "run `trk release {} --force` to override (recorded)",
                     issue.id
@@ -455,18 +466,19 @@ impl Ctx<'_> {
     }
 
     /// Lifecycle writes require the acting agent's active claim.
-    fn agent_gate(&self, issue_id: &str, claim: &Option<Claim>) -> Result<()> {
+    fn agent_gate(&self, issue_id: &str, claim: Option<&Claim>) -> Result<()> {
         if let Some(claim) = claim {
             self.guard_run_claim(claim)?;
         }
-        if self.actor().is_agent() && claim.as_ref().is_none_or(|c| c.actor != self.actor_str()) {
+        let actor = self.actor()?;
+        if actor.is_agent() && claim.is_none_or(|c| c.actor != actor.to_string()) {
             let mut error = Error::new(
                 Code::NotPermitted,
                 "agent lifecycle writes require their active claim",
             )
             .with_issue(issue_id);
             if self.session_claim(issue_id)?.is_some_and(|c| {
-                c.actor == self.actor_str() && c.release_reason.as_deref() == Some("waiting")
+                c.actor == actor.to_string() && c.release_reason.as_deref() == Some("waiting")
             }) {
                 error = error.with_hint(format!(
                     "waiting ended your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply with `trk resume {issue_id} --chat-reply --message \"human reply\"`; otherwise ask a human to run `trk resume {issue_id} \"resume instructions\"`; restored access and marked trk deliveries never restore a claim"
@@ -477,20 +489,30 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    pub(crate) fn lease_deadline(&self, duration: jiff::SignedDuration) -> Result<String> {
+        self.now
+            .checked_add(duration)
+            .map(fmt_ts)
+            .map_err(|_| Error::new(Code::InvalidField, "lease deadline overflows"))
+    }
+
     /// Claimant writes extend only their current managed authority.
+    ///
+    /// # Errors
+    /// Fails if ownership cannot be checked or the new lease deadline cannot be stored.
     pub fn touch_lease(&self, issue_id: &str) -> Result<()> {
         let Some(claim) = self.active_claim(issue_id)? else {
             return Ok(());
         };
         // Maintenance stays available, but never renews a different authority.
-        if claim.actor != self.actor_str() || !self.run_authority_matches(&claim)? {
+        if claim.actor != self.actor_str()? || !self.run_authority_matches(&claim)? {
             return Ok(());
         }
-        let until = fmt_ts(self.now + self.opts.agent_lease);
+        let until = self.lease_deadline(self.opts.agent_lease)?;
         self.conn.execute(
             "UPDATE claim SET lease_until = max(lease_until, ?3)
              WHERE issue_id = ?1 AND actor = ?2 AND released_at IS NULL AND lease_until IS NOT NULL",
-            params![issue_id, self.actor_str(), until],
+            params![issue_id, self.actor_str()?, until],
         )?;
         Ok(())
     }
@@ -561,6 +583,9 @@ impl Ctx<'_> {
         fields.validate(issue_type, answers.unwrap_or_default())
     }
 
+    ///
+    /// # Errors
+    /// Rejects invalid fields, missing dependencies and ID collisions that cannot be resolved.
     pub fn create(&self, new: NewIssue) -> Result<String> {
         self.create_with_candidates(new, |len| {
             let mut rng = rand::rng();
@@ -654,7 +679,7 @@ impl Ctx<'_> {
                 new.description,
                 priority,
                 issue_type,
-                self.actor_str(),
+                self.actor_str()?,
                 self.ts(),
                 new.epic,
                 new.blocker_mode.as_str(),
@@ -698,11 +723,12 @@ impl Ctx<'_> {
         Ok(id)
     }
 
-    /// Change the authored fields. Returns `{field: {from, to}}`.
-    pub fn edit(&self, id: &str, e: Edit) -> Result<Map<String, Value>> {
-        let id = self.resolve_id(id)?;
-        let mut issue = self.issue(&id)?;
-        let mut changes = Map::new();
+    fn edit_tags(
+        &self,
+        issue: &mut Issue,
+        changes: &mut Map<String, Value>,
+        e: &mut Edit,
+    ) -> Result<()> {
         // Explicit additions must be valid even when a later removal cancels
         // them. Replacement documents may round-trip existing orphan tags.
         self.check_tags(&e.add_tags)?;
@@ -713,15 +739,27 @@ impl Ctx<'_> {
             let mut tags = if e.clear_tags {
                 BTreeSet::new()
             } else {
-                e.tags.unwrap_or_else(|| issue.tags.clone())
+                e.tags.take().unwrap_or_else(|| issue.tags.clone())
             };
-            tags.extend(e.add_tags);
+            tags.append(&mut e.add_tags);
             tags.retain(|tag| !e.remove_tags.contains(tag));
             if tags != issue.tags {
                 changes.insert("tags".into(), json!({"from": issue.tags, "to": tags}));
                 issue.tags = tags;
             }
         }
+        Ok(())
+    }
+
+    /// Change the authored fields. Returns `{field: {from, to}}`.
+    ///
+    /// # Errors
+    /// Rejects incompatible answers, forbidden repository moves and invalid field changes.
+    pub fn edit(&self, id: &str, mut e: Edit) -> Result<Map<String, Value>> {
+        let id = self.resolve_id(id)?;
+        let mut issue = self.issue(&id)?;
+        let mut changes = Map::new();
+        self.edit_tags(&mut issue, &mut changes, &mut e)?;
         let target_type = e.issue_type.as_deref().unwrap_or(&issue.issue_type).trim();
         let type_changed = target_type != issue.issue_type;
         if e.repository.is_some() {
@@ -899,6 +937,9 @@ impl Ctx<'_> {
     // ------------------------------------------------------------------
 
     /// Unsatisfied blockers, or none when the issue's blocker mode is satisfied.
+    ///
+    /// # Errors
+    /// Returns an error if the incoming dependencies cannot be queried.
     pub fn blocked_by(&self, id: &str) -> Result<Vec<String>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT src FROM ({}) WHERE dst = ?1 ORDER BY src",
@@ -910,6 +951,9 @@ impl Ctx<'_> {
         Ok(v)
     }
 
+    ///
+    /// # Errors
+    /// Fails for unavailable or blocked issues, conflicting ownership or an invalid lease.
     pub fn claim(&self, id: &str, opts: ClaimOpts) -> Result<Claim> {
         let issue = self.resolve_id(id)?;
         if self.conn.query_row(
@@ -933,7 +977,7 @@ impl Ctx<'_> {
     ) -> Result<Claim> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
-        let me = self.actor_str();
+        let me = self.actor_str()?;
         if let Some(obo) = &opts.on_behalf_of {
             self.ensure_actor(&me, Some(obo))?;
         }
@@ -948,7 +992,7 @@ impl Ctx<'_> {
         // A fresh claim is not session recovery: actor/worktree strings do not
         // prove the session's terminal identity. Check all history so a replaced session cannot
         // reclaim either, and do this before ending a claim or resetting wakes.
-        if self.actor().is_agent() {
+        if self.actor()?.is_agent() {
             let launched_claim: Option<i64> = self
                 .conn
                 .query_row(
@@ -978,12 +1022,12 @@ impl Ctx<'_> {
                 .with_hint(hint));
             }
         }
-        let lease = opts.lease.or(if self.actor().is_agent() {
+        let lease = opts.lease.or(if self.actor()?.is_agent() {
             Some(self.opts.agent_lease)
         } else {
             None
         });
-        let lease_until = lease.map(|d| fmt_ts(self.now + d));
+        let lease_until = lease.map(|d| self.lease_deadline(d)).transpose()?;
         let mut stolen_from = None;
         if let Some(c) = &existing {
             if !opts.force {
@@ -1003,7 +1047,7 @@ impl Ctx<'_> {
                     State::Waiting | State::Closed => format!("trk reopen {id}"),
                     _ => String::new(),
                 };
-                let mut e = self.invalid_state(&issue, "only open issues can be claimed");
+                let mut e = Self::invalid_state(&issue, "only open issues can be claimed");
                 if !hint.is_empty() {
                     e = e.with_hint(hint);
                 }
@@ -1034,8 +1078,8 @@ impl Ctx<'_> {
             "claim": claim_id, "lease_until": lease_until, "worktree": opts.worktree,
             "host": opts.host, "agent": opts.agent, "terminal": opts.terminal,
         });
-        if let Some(launcher) = &opts.launcher {
-            p["launcher"] = json!(launcher);
+        if let Some(launcher) = opts.launcher {
+            p["launcher"] = Value::String(launcher);
         }
         if let Some(s) = stolen_from {
             p["stolen_from"] = json!(s);
@@ -1053,13 +1097,16 @@ impl Ctx<'_> {
     }
 
     /// Bind the launching claimant's session after the terminal address is known.
+    ///
+    /// # Errors
+    /// Rejects a stale or foreign claim or a terminal reserved for cleanup.
     pub fn bind_terminal(&self, id: &str, terminal: &str) -> Result<()> {
         let id = self.resolve_id(id)?;
         let issue = self.issue(&id)?;
         let claim = self
             .active_claim(&id)?
-            .ok_or_else(|| self.invalid_state(&issue, "it is not claimed"))?;
-        if claim.actor != self.actor_str() {
+            .ok_or_else(|| Self::invalid_state(&issue, "it is not claimed"))?;
+        if claim.actor != self.actor_str()? {
             return Err(Error::new(
                 Code::NotClaimant,
                 format!("{id} is claimed by {}", claim.actor),
@@ -1099,17 +1146,20 @@ impl Ctx<'_> {
     }
 
     /// Release the active claim and return the issue to open.
+    ///
+    /// # Errors
+    /// Rejects an absent claim, stale authority or an unauthorized release.
     pub fn release_claim(&self, id: &str, force: bool, note: Option<&str>) -> Result<()> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let claim = self.active_claim(&id)?;
         let Some(c) = claim.clone() else {
-            return Err(self.invalid_state(&issue, "it is not claimed"));
+            return Err(Self::invalid_state(&issue, "it is not claimed"));
         };
-        if self.actor().is_agent() || self.opts.run_authority.is_some() {
-            self.agent_gate(&id, &claim)?;
+        if self.actor()?.is_agent() || self.opts.run_authority.is_some() {
+            self.agent_gate(&id, claim.as_ref())?;
         }
-        let forced = self.claimant_check(&issue, &claim, force, "release")?;
+        let forced = self.claimant_check(&issue, claim.as_ref(), force, "release")?;
         // The note goes first: it is written while the claim still exists.
         if let Some(n) = note {
             self.note(&id, n, None)?;
@@ -1119,6 +1169,9 @@ impl Ctx<'_> {
 
     /// Reap an ended session's claim, excluding launches not yet confirmed started.
     /// A missing terminal is not proof of an ended session while launch is pending.
+    ///
+    /// # Errors
+    /// Fails if claim history or the release cannot be recorded.
     pub fn reap(&self, id: &str, why: &str) -> Result<bool> {
         let claim = self
             .active_claim(id)?
@@ -1140,13 +1193,16 @@ impl Ctx<'_> {
         Ok(true)
     }
 
+    ///
+    /// # Errors
+    /// Rejects a missing or foreign claim, stale authority or an unrepresentable deadline.
     pub fn renew(&self, id: &str, lease: Option<jiff::SignedDuration>) -> Result<Claim> {
         let id = self.resolve_id(id)?;
         let issue = self.issue(&id)?;
         let c = self
             .active_claim(&id)?
-            .ok_or_else(|| self.invalid_state(&issue, "it is not claimed"))?;
-        if c.actor != self.actor_str() {
+            .ok_or_else(|| Self::invalid_state(&issue, "it is not claimed"))?;
+        if c.actor != self.actor_str()? {
             return Err(
                 Error::new(Code::NotClaimant, format!("{id} is claimed by {}", c.actor))
                     .with_issue(&id),
@@ -1161,7 +1217,7 @@ impl Ctx<'_> {
         if let Some(d) = lease {
             self.conn.execute(
                 "UPDATE claim SET lease_until = ?2 WHERE id = ?1",
-                params![c.id, fmt_ts(self.now + d)],
+                params![c.id, self.lease_deadline(d)?],
             )?;
         }
         self.active_claim(&id)?
@@ -1173,15 +1229,18 @@ impl Ctx<'_> {
     // ------------------------------------------------------------------
 
     /// Close from open, claimed or waiting.
+    ///
+    /// # Errors
+    /// Rejects an invalid reason, an already closed issue or insufficient authority.
     pub fn close(&self, id: &str, reason: &str, note: Option<&str>, force: bool) -> Result<()> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let claim = self.active_claim(&id)?;
-        if self.actor().is_agent() || self.opts.run_authority.is_some() {
-            self.agent_gate(&id, &claim)?;
+        if self.actor()?.is_agent() || self.opts.run_authority.is_some() {
+            self.agent_gate(&id, claim.as_ref())?;
         }
         if issue.is_closed() {
-            return Err(self.invalid_state(&issue, "it is already closed"));
+            return Err(Self::invalid_state(&issue, "it is already closed"));
         }
         if !CLOSE_REASONS.contains(&reason) {
             return Err(Error::new(
@@ -1191,7 +1250,7 @@ impl Ctx<'_> {
             .with_issue(&id)
             .with_detail("allowed", json!(CLOSE_REASONS)));
         }
-        let forced = self.claimant_check(&issue, &claim, force, "close")?;
+        let forced = self.claimant_check(&issue, claim.as_ref(), force, "close")?;
         self.guard_publication(&id)?;
         if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
             self.note(&id, n, None)?;
@@ -1215,11 +1274,17 @@ impl Ctx<'_> {
 
     /// End a claim with a manual wait for a human decision.
     /// On a waiting issue this replaces its accepted wait.
+    ///
+    /// # Errors
+    /// Rejects an invalid transition, missing reason or unauthorized claim.
     pub fn wait(&self, id: &str, opts: WaitOpts) -> Result<()> {
         self.accept_wait(id, opts, None)
     }
 
     /// Accept the resolver's pinned snapshot without running a handler.
+    ///
+    /// # Errors
+    /// Rejects an invalid wait, an incompatible gate or a stale session.
     pub fn wait_gated(&self, id: &str, reason: &str, gate: crate::waits::GatedWait) -> Result<()> {
         gate.validate()?;
         self.accept_wait(
@@ -1241,7 +1306,7 @@ impl Ctx<'_> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let claim = self.active_claim(&id)?;
-        self.agent_gate(&id, &claim)?;
+        self.agent_gate(&id, claim.as_ref())?;
         self.guard_publication(&id)?;
         // An imported wait has evidence, not a session. Replacing it in place
         // would let a new executable gate inherit the historical claim/worktree.
@@ -1254,7 +1319,10 @@ impl Ctx<'_> {
                 |r| r.get::<_, bool>(0),
             )?
         {
-            return Err(self.invalid_state(&issue, "imported waits are historical; reopen and claim the issue before submitting a new wait"));
+            return Err(Self::invalid_state(
+                &issue,
+                "imported waits are historical; reopen and claim the issue before submitting a new wait",
+            ));
         }
         let original_claim = claim.clone().or(self.latest_claim(&id)?);
         let reason = opts
@@ -1352,12 +1420,15 @@ impl Ctx<'_> {
         }
         let from = issue.state;
         let forced = match from {
-            State::Claimed => self.claimant_check(&issue, &claim, opts.force, "set waiting")?,
+            State::Claimed => {
+                self.claimant_check(&issue, claim.as_ref(), opts.force, "set waiting")?
+            }
             State::Waiting => false,
             _ => {
-                return Err(self
-                    .invalid_state(&issue, "only a claimed issue can start waiting")
-                    .with_hint(format!("trk claim {id}")));
+                return Err(
+                    Self::invalid_state(&issue, "only a claimed issue can start waiting")
+                        .with_hint(format!("trk claim {id}")),
+                );
             }
         };
         if from == State::Claimed {
@@ -1407,6 +1478,9 @@ impl Ctx<'_> {
     }
 
     /// Return a waiting or closed issue to open.
+    ///
+    /// # Errors
+    /// Fails for ineligible states, conflicting cleanup or an unauthorized session.
     pub fn reopen(&self, id: &str, note: Option<&str>) -> Result<()> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
@@ -1415,15 +1489,14 @@ impl Ctx<'_> {
         {
             self.guard_run_claim(&claim)?;
         }
-        if self.actor().is_agent()
+        if self.actor()?.is_agent()
             && issue.state == State::Waiting
-            && self.session_claim(&id)?.is_some_and(|claim| {
-                claim.actor == self.actor_str()
-                    && (claim.agent.is_some()
-                        || claim.terminal.is_some()
-                        || claim.launcher.is_some()
-                        || claim.run_id.is_some())
-            })
+            && let Some(claim) = self.session_claim(&id)?
+            && claim.actor == self.actor_str()?
+            && (claim.agent.is_some()
+                || claim.terminal.is_some()
+                || claim.launcher.is_some()
+                || claim.run_id.is_some())
         {
             return Err(Error::new(
                 Code::NotPermitted,
@@ -1435,7 +1508,10 @@ impl Ctx<'_> {
             )));
         }
         if !matches!(issue.state, State::Waiting | State::Closed) {
-            return Err(self.invalid_state(&issue, "only waiting or closed issues can be reopened"));
+            return Err(Self::invalid_state(
+                &issue,
+                "only waiting or closed issues can be reopened",
+            ));
         }
         self.guard_publication(&id)?;
         let reserved: bool = self.conn.query_row(
@@ -1445,11 +1521,13 @@ impl Ctx<'_> {
             |r| r.get(0),
         )?;
         if reserved {
-            return Err(self
-                .invalid_state(&issue, "garbage collection is running for this issue")
-                .with_hint(format!(
-                    "retry `trk reopen {id}` after garbage collection finishes"
-                )));
+            return Err(Self::invalid_state(
+                &issue,
+                "garbage collection is running for this issue",
+            )
+            .with_hint(format!(
+                "retry `trk reopen {id}` after garbage collection finishes"
+            )));
         }
         if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
             self.note(&id, n, None)?;
@@ -1466,6 +1544,9 @@ impl Ctx<'_> {
 
     /// Human authorization to continue the original waiting session. The caller
     /// must hold the waiting queue lock and establish liveness before calling.
+    ///
+    /// # Errors
+    /// Rejects unauthorized, changed or no longer restorable waiting sessions.
     pub fn resume(
         &self,
         id: &str,
@@ -1484,7 +1565,10 @@ impl Ctx<'_> {
             || self.active_claim(id)?.is_some()
             || self.issue_revision(id)? != revision
         {
-            return Err(self.invalid_state(&issue, "waiting session changed; resume refused"));
+            return Err(Self::invalid_state(
+                &issue,
+                "waiting session changed; resume refused",
+            ));
         }
         let previous = self
             .session_claim(id)?
@@ -1496,7 +1580,7 @@ impl Ctx<'_> {
                     && ActorId::parse(&c.actor).is_ok_and(|a| a.is_agent())
             })
             .ok_or_else(|| {
-                self.invalid_state(&issue, "original waiting session changed or is absent")
+                Self::invalid_state(&issue, "original waiting session changed or is absent")
             })?;
         let authorization = self.note(
             id,
@@ -1529,7 +1613,7 @@ impl Ctx<'_> {
         self.save_issue(&issue)?;
         let cause = json!({
             "kind": "human_resume", "event": authorization, "event_id": authorization,
-            "wait_id": wait_id, "wait_revision": revision, "actor": self.actor_str(),
+            "wait_id": wait_id, "wait_revision": revision, "actor": self.actor_str()?,
             "message": message, "reason": pending_reason,
             "pass_wake_authorization": pass_wake_authorization,
         });
@@ -1540,6 +1624,9 @@ impl Ctx<'_> {
 
     /// Consume the exact wait and claim for a fresh launch in the same write
     /// transaction. The caller must hold the queue lock and confirm absence.
+    ///
+    /// # Errors
+    /// Rejects stale waiting evidence, missing authorization or a failed replacement claim.
     pub fn claim_replacing_wait(
         &self,
         previous: &Claim,
@@ -1548,7 +1635,7 @@ impl Ctx<'_> {
         message: &str,
         opts: ClaimOpts,
     ) -> Result<Claim> {
-        let id = &previous.issue_id;
+        let id = previous.issue_id.as_str();
         let authorizer = opts
             .on_behalf_of
             .as_deref()
@@ -1576,13 +1663,16 @@ impl Ctx<'_> {
                 .session_claim(id)?
                 .is_none_or(|claim| claim.id != previous.id)
         {
-            return Err(self.invalid_state(&issue, "waiting session changed; replacement refused"));
+            return Err(Self::invalid_state(
+                &issue,
+                "waiting session changed; replacement refused",
+            ));
         }
         let human = Ctx {
             actor: Some(authorizer),
             ..*self
         };
-        human.ensure_actor(&human.actor_str(), None)?;
+        human.ensure_actor(&human.actor_str()?, None)?;
         human.reopen(id, None)?;
         let claim = self.claim_with_lineage(id, opts, None)?;
         human.event(
@@ -1606,6 +1696,9 @@ impl Ctx<'_> {
 
     /// Admit a queue replacement atomically with the exact result, wake
     /// allowance, work ownership and normal ready claim.
+    ///
+    /// # Errors
+    /// Rejects stale result evidence, exhausted wake allowances or an unavailable worker slot.
     pub fn claim_replacing_gate_wait(
         &self,
         request: &GateReplacement<'_>,
@@ -1616,7 +1709,7 @@ impl Ctx<'_> {
         use crate::waits::{GateEvidence, WaitPayload};
         use crate::wake::QUEUE_WAKE_ACTOR;
 
-        let id = &request.previous.issue_id;
+        let id = request.previous.issue_id.as_str();
         let refused = || {
             Error::new(
                 Code::InvalidState,
@@ -1667,7 +1760,7 @@ impl Ctx<'_> {
         }
         let run = self.run_record(previous.run_id.as_deref().ok_or_else(refused)?)?;
         if run.actor != previous.actor
-            || run.issue_id != *id
+            || run.issue_id != request.previous.issue_id
             || previous.authority_generation != Some(run.authority_generation)
             || !(run.phase == "waiting" || run.outcome.as_deref() == Some("session_ended"))
         {
@@ -1678,7 +1771,6 @@ impl Ctx<'_> {
         let (passed, outcome, summary) = match &record.evidence {
             GateEvidence::Observation { observation } => (
                 match observation.outcome {
-                    GateOutcome::Pending => return Err(refused()),
                     GateOutcome::NeedsAttention => false,
                     GateOutcome::Satisfied if gate.on_pass == OnPass::Wake => {
                         crate::receipt::validate(
@@ -1691,7 +1783,7 @@ impl Ctx<'_> {
                         .map_err(|error| Error::new(Code::InvalidState, error))?;
                         true
                     }
-                    GateOutcome::Satisfied => return Err(refused()),
+                    GateOutcome::Pending | GateOutcome::Satisfied => return Err(refused()),
                 },
                 Some(observation.outcome),
                 observation.summary.as_str(),
@@ -1761,7 +1853,10 @@ impl Ctx<'_> {
             claim()?;
             None
         };
-        let claim = self.active_claim(id)?.expect("replacement claim").id;
+        let claim = self
+            .active_claim(id)?
+            .ok_or_else(|| Error::new(Code::Internal, "replacement claim vanished"))?
+            .id;
         queue.note(id, message, None)?;
         queue.record_gate_disposition(
             id,
@@ -1774,6 +1869,9 @@ impl Ctx<'_> {
     }
 
     /// Finalize the already consumed result without touching any newer claim.
+    ///
+    /// # Errors
+    /// Fails if the original result, claim evidence or final disposition cannot be read or stored.
     pub fn record_gate_replacement(
         &self,
         result_id: &str,
@@ -1791,7 +1889,7 @@ impl Ctx<'_> {
             .accepted
             .original_claim
             .as_ref()
-            .expect("reserved original")
+            .ok_or_else(|| Error::new(Code::InvalidState, "reserved result lacks original claim"))?
             .issue_id;
         self.record_gate_disposition(
             id,
@@ -1806,6 +1904,9 @@ impl Ctx<'_> {
     /// Resume this agent's waiting session without a condition after it reports a human
     /// reply in chat. All ownership guards and restoration run in the write
     /// transaction; no terminal delivery is needed for an already-received reply.
+    ///
+    /// # Errors
+    /// Rejects gated waits, disabled chat recovery or a mismatched original session.
     pub fn resume_chat(&self, id: &str, message: &str) -> Result<Claim> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
@@ -1833,7 +1934,7 @@ impl Ctx<'_> {
                 "session chat resume is disabled by [wait] chat_resume",
             ));
         }
-        if !self.actor().is_agent() {
+        if !self.actor()?.is_agent() {
             return Err(refused(
                 "only the waiting agent session may report a human chat reply",
             ));
@@ -1851,10 +1952,11 @@ impl Ctx<'_> {
                 "waits with a condition require human-authorized CLI resume",
             ));
         }
+        let actor = self.actor_str()?;
         let previous = self
             .session_claim(&id)?
             .filter(|c| {
-                c.actor == self.actor_str()
+                c.actor == actor
                     && c.release_reason.as_deref() == Some("waiting")
                     && c.released_at.is_some()
             })
@@ -1879,7 +1981,7 @@ impl Ctx<'_> {
         let cause = json!({
             "kind": "chat_reply", "event": authorization, "event_id": authorization,
             "wait_id": self.accepted_wait(&id)?.map(|wait| wait.wait_id),
-            "wait_revision": self.issue_revision(&id)?, "actor": self.actor_str(),
+            "wait_revision": self.issue_revision(&id)?, "actor": self.actor_str()?,
             "message": message, "reason": issue.waiting_reason,
         });
         issue.state = State::Claimed;
@@ -1896,7 +1998,7 @@ impl Ctx<'_> {
     }
 
     fn resume_human_gate(&self, id: &str) -> Result<()> {
-        if self.actor().is_agent() {
+        if self.actor()?.is_agent() {
             return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
                 .with_issue(id)
                 .with_hint(format!("ask the human to run `trk resume {id} \"resume instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply with `trk resume {id} --chat-reply --message \"human reply\"`")));
@@ -1905,6 +2007,9 @@ impl Ctx<'_> {
     }
 
     /// Record delivery even if the session has already ended its new cycle.
+    ///
+    /// # Errors
+    /// Fails if the delivery evidence cannot be recorded.
     pub fn resume_delivered(&self, id: &str, claim: i64) -> Result<()> {
         self.resume_human_gate(id)?;
         self.record_wait_delivery(id, claim, "delivered", "Human-authorized resume delivered.")?;
@@ -1918,6 +2023,9 @@ impl Ctx<'_> {
     }
 
     /// Compensate only the exact claim restored by this authorization.
+    ///
+    /// # Errors
+    /// Fails if compensating the restored claim or recording its failure is unsuccessful.
     pub fn resume_failed(&self, id: &str, claim: i64, error: &str) -> Result<bool> {
         self.resume_human_gate(id)?;
         if self.restoration_cause(id, claim)?.is_some() {
@@ -1948,6 +2056,9 @@ impl Ctx<'_> {
 
     /// A lifecycle revision avoids ABA races, including a new wait on the same
     /// command within one clock tick. Notes do not invalidate a running condition.
+    ///
+    /// # Errors
+    /// Fails if the issue revision cannot be read from history.
     pub fn issue_revision(&self, id: &str) -> Result<i64> {
         Ok(self.conn.query_row(
             "SELECT coalesce(max(seq), 0) FROM event WHERE issue_id = ?1
@@ -1976,7 +2087,7 @@ impl Ctx<'_> {
         };
         self.check_gc_overlap(previous.worktree.as_deref(), previous.terminal.as_deref())?;
         let generation = self.restore_run_generation(previous)?;
-        let lease_until = fmt_ts(self.now + self.opts.agent_lease);
+        let lease_until = self.lease_deadline(self.opts.agent_lease)?;
         self.conn.execute(
             "INSERT INTO claim
              (issue_id, actor, claimed_at, lease_until, worktree, host, agent, terminal, launcher, run_id, authority_generation)
@@ -2038,6 +2149,9 @@ impl Ctx<'_> {
     }
 
     /// The immediate restoration cause, never an ancestral session policy marker.
+    ///
+    /// # Errors
+    /// Fails if the stored cause cannot be read or decoded.
     pub fn restoration_cause(&self, id: &str, claim: i64) -> Result<Option<Value>> {
         let payload: Option<String> = self
             .conn
@@ -2073,42 +2187,48 @@ impl Ctx<'_> {
                 )
             };
             if let Some(reason) = cause["reason"].as_str() {
-                body.push_str(&format!("\nPending wait reason: {reason}\n"));
+                let _ = writeln!(body, "\nPending wait reason: {reason}");
             }
             if cause["kind"] == "gate_result" {
                 if cause["outcome"].is_null() {
-                    body.push_str(&format!(
-                        "\nGate runner error:\n\n{}\n",
+                    let _ = writeln!(
+                        body,
+                        "\nGate runner error:\n\n{}",
                         cause["summary"]
                             .as_str()
                             .unwrap_or("inspect the exact durable result")
-                    ));
+                    );
                 } else {
-                    body.push_str(&format!(
-                        "\nGate observation: {}\n\n{}\n",
+                    let _ = writeln!(
+                        body,
+                        "\nGate observation: {}\n\n{}",
                         cause["outcome"],
                         cause["summary"].as_str().unwrap_or_default()
-                    ));
+                    );
                 }
             }
             if let Some(message) = cause["message"].as_str() {
-                body.push_str(&format!("\nResume instructions:\n\n{message}\n"));
+                let _ = writeln!(body, "\nResume instructions:\n\n{message}");
             }
             body
         };
         if let Some(event) = cause["event"].as_i64() {
-            body.push_str(&format!("\nRestoration evidence: history event {event}.\n"));
+            let _ = writeln!(body, "\nRestoration evidence: history event {event}.");
         }
         if let Some(result) = cause["result_id"].as_str() {
-            body.push_str(&format!(
-                "\nExact wait evidence: {result} (wait {}).\n",
+            let _ = writeln!(
+                body,
+                "\nExact wait evidence: {result} (wait {}).",
                 cause["wait_id"]
-            ));
+            );
         }
         if let Some(cwd) = cause["cwd"].as_str() {
-            body.push_str(&format!("\nDirectory: `{cwd}`\n"));
+            let _ = writeln!(body, "\nDirectory: `{cwd}`");
         }
-        body.push_str(&format!("\nReplacement: inspect `trk show {id} --json` and `trk log {id} --json`, then use `trk run {id} --json` to start a tracked replacement. Inspect and repair the evidence before explicitly choosing a new wait; the old condition is not automatically run.\n"));
+        let _ = writeln!(
+            body,
+            "\nReplacement: inspect `trk show {id} --json` and `trk log {id} --json`, then use `trk run {id} --json` to start a tracked replacement. Inspect and repair the evidence before explicitly choosing a new wait; the old condition is not automatically run."
+        );
         body
     }
 
@@ -2147,7 +2267,7 @@ impl Ctx<'_> {
             "The waiting gate passed, but its automatic continuation could not complete: {why}; the issue is open again. Follow-up work is still pending.\n",
         );
         if let Some(reason) = pending["reason"].as_str() {
-            body.push_str(&format!("\nPending wait reason: {reason}\n"));
+            let _ = writeln!(body, "\nPending wait reason: {reason}");
         }
         body
     }
@@ -2158,6 +2278,9 @@ impl Ctx<'_> {
 
     /// Waiting issues with a named gate, in queue order: priority, then due time.
     /// `all` ignores the due time for selection, not the handler's replay policy.
+    ///
+    /// # Errors
+    /// Fails if queued issue rows cannot be queried or decoded.
     pub fn check_queue(&self, all: bool) -> Result<Vec<Issue>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i
@@ -2176,6 +2299,9 @@ impl Ctx<'_> {
 
     /// Time until the earliest named gate, without loading the issue queue.
     /// Manual waits have no deadline; a missing gate due time is immediately due.
+    ///
+    /// # Errors
+    /// Fails if the next scheduled check cannot be read.
     pub fn check_delay(&self) -> Result<Option<std::time::Duration>> {
         let next: Option<Option<String>> = self
             .conn
@@ -2206,6 +2332,9 @@ impl Ctx<'_> {
 
     /// Register a watcher independently of the queue coordinator lock.
     /// Preserve its start time across exec, but not across proven PID reuse.
+    ///
+    /// # Errors
+    /// Rejects conflicting live owners or failure to persist the new registration.
     pub fn check_watch_register(&self, pid: i64, host: Option<&str>) -> Result<()> {
         let host = host.unwrap_or("");
         let now = jiff::Timestamp::now();
@@ -2245,6 +2374,9 @@ impl Ctx<'_> {
     }
 
     /// Refresh only this registered watcher, using physical rather than issue time.
+    ///
+    /// # Errors
+    /// Fails if the watcher heartbeat cannot be written.
     pub fn check_watch_heartbeat(&self, pid: i64, host: Option<&str>) -> Result<()> {
         self.conn.execute(
             "UPDATE check_watch SET heartbeat_at = ?3 WHERE pid = ?1 AND host = ?2",
@@ -2254,6 +2386,9 @@ impl Ctx<'_> {
     }
 
     /// Publish cadence using physical time, independently of issue clocks.
+    ///
+    /// # Errors
+    /// Fails if the watcher pause cannot be recorded.
     pub fn check_watch_pause(
         &self,
         pid: i64,
@@ -2268,6 +2403,9 @@ impl Ctx<'_> {
     }
 
     /// A pass starts immediately; its successor is scheduled after it finishes.
+    ///
+    /// # Errors
+    /// Fails if pass timing cannot be loaded or updated.
     pub fn check_watch_pass(&self, pid: i64, host: Option<&str>, finished: bool) -> Result<()> {
         let now = jiff::Timestamp::now();
         if finished {
@@ -2276,7 +2414,9 @@ impl Ctx<'_> {
                 params![pid, host.unwrap_or("")],
                 |r| r.get::<_, i64>(0),
             )?;
-            let next = now + jiff::SignedDuration::from_secs(pause);
+            let next = now
+                .checked_add(jiff::SignedDuration::from_secs(pause))
+                .map_err(|_| Error::new(Code::InvalidField, "watch pause overflows"))?;
             self.conn.execute(
                 "UPDATE check_watch SET last_pass_finished_at = ?3,
                     next_pass_at = ?4 WHERE pid = ?1 AND host = ?2",
@@ -2293,6 +2433,9 @@ impl Ctx<'_> {
     }
 
     /// Update the announced pass when deadline-aware polling advances it.
+    ///
+    /// # Errors
+    /// Fails if the next pass time cannot be persisted.
     pub fn check_watch_next_pass(
         &self,
         pid: i64,
@@ -2307,6 +2450,9 @@ impl Ctx<'_> {
     }
 
     /// Publish the current condition for both one-shot runners and their watcher.
+    ///
+    /// # Errors
+    /// Fails if the current lock activity cannot be recorded.
     pub fn check_lock_current(
         &self,
         pid: i64,
@@ -2331,6 +2477,9 @@ impl Ctx<'_> {
     }
 
     /// Remove only this watcher; the queue lock and other watchers are untouched.
+    ///
+    /// # Errors
+    /// Fails if the matching watcher registration cannot be removed.
     pub fn check_watch_release(&self, pid: i64, host: Option<&str>) -> Result<()> {
         self.conn.execute(
             "DELETE FROM check_watch WHERE pid = ?1 AND host = ?2",
@@ -2358,6 +2507,9 @@ impl Ctx<'_> {
 
     /// The runner pid, host, start time and active subprocess group, if any.
     /// The lock must remain held until both the runner and its subprocess group are gone.
+    ///
+    /// # Errors
+    /// Fails if the lock row cannot be queried or decoded.
     pub fn check_lock(&self) -> Result<Option<CheckLock>> {
         Ok(self
             .conn
@@ -2371,6 +2523,9 @@ impl Ctx<'_> {
 
     /// Take the waiting queue lock, replacing its holder and clearing its subprocess group.
     /// The caller must first establish that the old holder and group are gone.
+    ///
+    /// # Errors
+    /// Fails if the new holder cannot be recorded.
     pub fn check_lock_take(&self, pid: i64, host: Option<&str>) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO check_lock (id, pid, host, started_at) VALUES (1, ?1, ?2, ?3)",
@@ -2381,15 +2536,21 @@ impl Ctx<'_> {
     }
 
     /// Set or clear the subprocess group only if `pid` still owns the lock.
-    pub fn check_lock_group(&self, pid: i64, pgid: Option<i64>) -> Result<()> {
+    ///
+    /// # Errors
+    /// Fails if the process group update cannot be written.
+    pub fn check_lock_group(&self, pid: i64, group: Option<i64>) -> Result<()> {
         self.conn.execute(
             "UPDATE check_lock SET pgid = ?1 WHERE id = 1 AND pid = ?2",
-            params![pgid, pid],
+            params![group, pid],
         )?;
         Ok(())
     }
 
     /// Unlock only for the matching holder, after its subprocess group is gone.
+    ///
+    /// # Errors
+    /// Fails if the matching lock cannot be removed.
     pub fn check_lock_release(&self, pid: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM check_lock WHERE id = 1 AND pid = ?1", [pid])?;
@@ -2398,8 +2559,11 @@ impl Ctx<'_> {
 
     /// Human recovery after inspecting the holder outside the write transaction.
     /// Refuse a changed holder rather than clearing a newly acquired lock.
+    ///
+    /// # Errors
+    /// Rejects nonhuman actors and a holder that changed since inspection.
     pub fn check_lock_unlock(&self, expected: Option<&CheckLock>) -> Result<bool> {
-        if self.actor().is_agent() {
+        if self.actor()?.is_agent() {
             return Err(Error::new(
                 Code::NotPermitted,
                 "only a human may unlock the waiting queue",
@@ -2413,15 +2577,15 @@ impl Ctx<'_> {
                 "waiting queue holder changed; inspect it and retry",
             ));
         }
-        let Some((pid, host, started, pgid)) = holder else {
+        let Some((pid, host, started, group)) = holder else {
             return Ok(false);
         };
         self.event(
             None,
             "note",
             json!({
-                "body": format!("Human unlocked the waiting queue (pid {pid}, host {host:?}, since {started}, pgid {pgid:?})."),
-                "queue_unlock": {"pid": pid, "host": host, "started_at": started, "pgid": pgid},
+                "body": format!("Human unlocked the waiting queue (pid {pid}, host {host:?}, since {started}, pgid {group:?})."),
+                "queue_unlock": {"pid": pid, "host": host, "started_at": started, "pgid": group},
             }),
         )?;
         self.check_lock_release(pid)?;
@@ -2430,6 +2594,9 @@ impl Ctx<'_> {
 
     /// Reserve a still-closed lifecycle while the queue runner removes resources.
     /// Callers must check age and completion eligibility before reserving.
+    ///
+    /// # Errors
+    /// Fails if ownership cannot be checked or the reservation cannot be written.
     pub fn gc_reserve(&self, id: &str, revision: i64, pid: i64) -> Result<bool> {
         let eligible: bool = self.conn.query_row(
             "SELECT EXISTS (
@@ -2466,6 +2633,9 @@ impl Ctx<'_> {
     }
 
     /// Finish only the reservation still owned by this queue runner.
+    ///
+    /// # Errors
+    /// Fails if the reservation cannot be released or collection recorded.
     pub fn gc_finish(&self, id: &str, pid: i64, collected: bool) -> Result<bool> {
         let owned: bool = self.conn.query_row(
             "SELECT EXISTS (
@@ -2497,6 +2667,9 @@ impl Ctx<'_> {
 
     /// Reopen after delivery to a restored session failed, but only while that
     /// exact claim is still active. A session that moved on must not be changed.
+    ///
+    /// # Errors
+    /// Fails if the claim or its restoration evidence cannot be read or updated.
     pub fn check_wake_failed(&self, id: &str, claim_id: i64) -> Result<bool> {
         let Some(cause) = self.restoration_cause(id, claim_id)? else {
             return Ok(false);
@@ -2538,6 +2711,9 @@ impl Ctx<'_> {
     // Notes
     // ------------------------------------------------------------------
 
+    ///
+    /// # Errors
+    /// Rejects invalid text or amendments and propagates event storage errors.
     pub fn note(&self, id: &str, body: &str, amends: Option<i64>) -> Result<i64> {
         let id = self.resolve_id(id)?;
         if body.trim().is_empty() {
@@ -2576,15 +2752,15 @@ impl Ctx<'_> {
     // ------------------------------------------------------------------
 
     /// Both endpoints have already been resolved in this transaction.
-    pub(crate) fn dep_insert(&self, blocker: &str, blocked: &str) -> Result<bool> {
-        if blocker == blocked {
+    pub(crate) fn dep_insert(&self, blocker: &str, dependent: &str) -> Result<bool> {
+        if blocker == dependent {
             return Err(Error::new(Code::Cycle, "an issue cannot block itself"));
         }
         let exists: bool = self
             .conn
             .query_row(
                 "SELECT 1 FROM dep WHERE src = ?1 AND dst = ?2",
-                params![blocker, blocked],
+                params![blocker, dependent],
                 |_| Ok(true),
             )
             .optional()?
@@ -2602,7 +2778,7 @@ impl Ctx<'_> {
                    SELECT d.dst FROM dep d JOIN reach r ON d.src = r.id
                  )
                  SELECT 1 FROM reach WHERE id = ?1 LIMIT 1",
-                params![blocker, blocked],
+                params![blocker, dependent],
                 |_| Ok(true),
             )
             .optional()?
@@ -2610,52 +2786,58 @@ impl Ctx<'_> {
         if cyc {
             return Err(Error::new(
                 Code::Cycle,
-                format!("{blocker} blocks {blocked} would create a cycle"),
+                format!("{blocker} blocks {dependent} would create a cycle"),
             ));
         }
         self.conn.execute(
             "INSERT INTO dep (src, dst, created_by, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![blocker, blocked, self.actor_str(), self.ts()],
+            params![blocker, dependent, self.actor_str()?, self.ts()],
         )?;
-        let p = json!({"blocker": blocker, "blocked": blocked});
+        let p = json!({"blocker": blocker, "blocked": dependent});
         self.event(Some(blocker), "dep_add", p.clone())?;
-        self.event(Some(blocked), "dep_add", p)?;
+        self.event(Some(dependent), "dep_add", p)?;
         self.conn.execute(
             "UPDATE issue SET updated_at = ?3 WHERE id IN (?1, ?2)",
-            params![blocker, blocked, self.ts()],
+            params![blocker, dependent, self.ts()],
         )?;
         Ok(true)
     }
 
     /// `blocker` blocks `blocked`. Returns false when the edge already existed.
-    pub fn dep_add(&self, blocker: &str, blocked: &str) -> Result<bool> {
+    ///
+    /// # Errors
+    /// Rejects missing endpoints, self-dependencies and cycles.
+    pub fn dep_add(&self, blocker: &str, dependent: &str) -> Result<bool> {
         let blocker = self.resolve_id(blocker)?;
-        let blocked = self.resolve_id(blocked)?;
-        let added = self.dep_insert(&blocker, &blocked)?;
+        let dependent = self.resolve_id(dependent)?;
+        let added = self.dep_insert(&blocker, &dependent)?;
         self.touch_lease(&blocker)?;
-        self.touch_lease(&blocked)?;
+        self.touch_lease(&dependent)?;
         Ok(added)
     }
 
-    pub fn dep_rm(&self, blocker: &str, blocked: &str) -> Result<()> {
+    ///
+    /// # Errors
+    /// Rejects unknown issues and nonexistent edges.
+    pub fn dep_rm(&self, blocker: &str, dependent: &str) -> Result<()> {
         let blocker = self.resolve_id(blocker)?;
-        let blocked = self.resolve_id(blocked)?;
+        let dependent = self.resolve_id(dependent)?;
         let n = self.conn.execute(
             "DELETE FROM dep WHERE src = ?1 AND dst = ?2",
-            params![blocker, blocked],
+            params![blocker, dependent],
         )?;
         if n == 0 {
             return Err(Error::new(
                 Code::NotFound,
-                format!("{blocker} does not block {blocked}"),
+                format!("{blocker} does not block {dependent}"),
             ));
         }
-        let p = json!({"blocker": blocker, "blocked": blocked});
+        let p = json!({"blocker": blocker, "blocked": dependent});
         self.event(Some(&blocker), "dep_rm", p.clone())?;
-        self.event(Some(&blocked), "dep_rm", p)?;
+        self.event(Some(&dependent), "dep_rm", p)?;
         self.conn.execute(
             "UPDATE issue SET updated_at = ?3 WHERE id IN (?1, ?2)",
-            params![blocker, blocked, self.ts()],
+            params![blocker, dependent, self.ts()],
         )?;
         Ok(())
     }
@@ -2666,6 +2848,9 @@ impl Ctx<'_> {
 
     /// Attach `url` to the issue, or change its label. Returns false when
     /// nothing changed.
+    ///
+    /// # Errors
+    /// Rejects unknown issues, invalid URLs and invalid labels.
     pub fn link_add(&self, id: &str, url: &str, label: Option<&str>) -> Result<bool> {
         let id = self.resolve_id(id)?;
         let link = Link {
@@ -2680,12 +2865,15 @@ impl Ctx<'_> {
             "INSERT INTO link (issue_id, url, label, created_by, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (issue_id, url) DO UPDATE SET label = excluded.label",
-            params![id, link.url, link.label, self.actor_str(), self.ts()],
+            params![id, link.url, link.label, self.actor_str()?, self.ts()],
         )?;
         self.link_event(&id, old.as_ref(), Some(&link))?;
         Ok(true)
     }
 
+    ///
+    /// # Errors
+    /// Fails when the issue or the specified link does not exist.
     pub fn link_rm(&self, id: &str, url: &str) -> Result<()> {
         let id = self.resolve_id(id)?;
         let url = url.trim();
@@ -2778,6 +2966,9 @@ impl Ctx<'_> {
     /// Apply an exact gate result. Completion additionally requires the durable
     /// independent capability evidence captured by the trusted runner.
     /// Session liveness is established by the runner before supplying a claim.
+    ///
+    /// # Errors
+    /// Rejects invalid receipts, schedule overflow or failed session restoration.
     pub fn restore_gate_result(
         &self,
         id: &str,
@@ -2805,14 +2996,14 @@ impl Ctx<'_> {
         let mut issue = self.issue(id)?;
         if outcome == Some(GateOutcome::Pending) {
             let next = if let Some(deadline) = &gate.schedule.deadline
-                && deadline.parse::<jiff::Timestamp>().is_ok_and(|deadline| {
-                    deadline > self.now
-                        || (accepted.obligations["schedule"]["repeat"] == false
-                            && record
-                                .started_at
-                                .parse::<jiff::Timestamp>()
-                                .is_ok_and(|started| started < deadline))
-                }) {
+                && let Ok(instant) = deadline.parse::<jiff::Timestamp>()
+                && (instant > self.now
+                    || (accepted.obligations["schedule"]["repeat"] == false
+                        && record
+                            .started_at
+                            .parse::<jiff::Timestamp>()
+                            .is_ok_and(|started| started < instant)))
+            {
                 if accepted.obligations["schedule"]["repeat"] == false {
                     deadline.clone()
                 } else {
@@ -2822,9 +3013,7 @@ impl Ctx<'_> {
                             gate.schedule.interval_seconds,
                         ))
                         .map_err(|_| Error::new(Code::InvalidField, "gate schedule overflows"))?;
-                    interval
-                        .min(deadline.parse().expect("validated deadline"))
-                        .to_string()
+                    interval.min(instant).to_string()
                 }
             } else {
                 fmt_ts(
@@ -2947,6 +3136,48 @@ impl Ctx<'_> {
 mod id_tests {
     use super::*;
     use crate::{Store, StoreOpts};
+
+    #[test]
+    fn lease_overflow_rolls_back_and_large_durations_saturate_in_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+        let id = store
+            .write("human:test", false, |c| {
+                let id = c.create(NewIssue {
+                    title: "Bounds".into(),
+                    ..NewIssue::default()
+                })?;
+                c.check_run_record(
+                    &id,
+                    CheckResult::Retry,
+                    &CheckRun::default(),
+                    u64::MAX,
+                    None,
+                )?;
+                Ok(id)
+            })
+            .unwrap();
+        let elapsed: i64 = store
+            .conn()
+            .query_row(
+                "SELECT duration_ms FROM check_run WHERE issue_id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(elapsed, i64::MAX);
+        store.opts.now = Some(jiff::Timestamp::MAX);
+        let error = store
+            .write("agent:test:1", false, |c| {
+                c.claim(&id, ClaimOpts::default())
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidField);
+        assert_eq!(
+            store.read(None, |c| c.issue(&id)).unwrap().state,
+            State::Open
+        );
+    }
 
     #[test]
     fn creation_retries_exact_collisions_and_increases_length() {

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use trk_core::error::bad_args;
+use trk_core::identity::{AuthorityGeneration, IssueId, RunId};
 use trk_core::model::{Claim, State};
 use trk_core::operation::Outcome;
 use trk_core::ops::WaitOpts;
@@ -20,15 +21,15 @@ use crate::operations::Principal;
 pub enum Action {
     Launch(Launch),
     Send {
-        issue: String,
-        run_id: String,
-        generation: i64,
+        issue: IssueId,
+        run_id: RunId,
+        generation: AuthorityGeneration,
         message: String,
     },
     Resume {
-        issue: String,
-        run_id: String,
-        generation: i64,
+        issue: IssueId,
+        run_id: RunId,
+        generation: AuthorityGeneration,
         wait_id: String,
         message: String,
         #[serde(default)]
@@ -64,26 +65,37 @@ fn denied() -> Error {
     )
 }
 
+#[must_use]
 pub fn can_wait(principal: &Principal, issue: &str, state: State, claim: Option<&Claim>) -> bool {
     match principal {
         Principal::Human { actor } => {
             state == State::Waiting || claim.is_some_and(|c| c.actor == *actor)
         }
-        Principal::Managed(m) => m.issue == issue && claim.is_some_and(|c| c.id == m.claim),
+        Principal::Managed(m) => {
+            m.issue.as_str() == issue && claim.is_some_and(|c| c.id == m.claim)
+        }
         Principal::Reader => false,
     }
 }
 
 impl Action {
+    /// # Errors
+    /// Rejects readers and managed principals acting outside a wait on their own issue.
     pub fn actor<'a>(&self, principal: &'a Principal) -> Result<&'a str> {
         match (principal, self) {
             (Principal::Human { actor }, _) => Ok(actor),
-            (Principal::Managed(m), Self::Wait(wait)) if m.issue == wait.issue => Ok(&m.actor),
+            (Principal::Managed(m), Self::Wait(wait)) if m.issue.as_str() == wait.issue => {
+                Ok(&m.actor)
+            }
             _ => Err(denied()),
         }
     }
 
     /// Never re-select by issue after validating a browser's run selection.
+    ///
+    /// # Errors
+    /// Rejects actions other than send or resume, stale run selections, and
+    /// resumes that no longer match the accepted wait. Propagates store errors.
     pub fn target(&self, c: &Ctx) -> Result<Claim> {
         let (issue, run_id, generation) = match self {
             Self::Send {
@@ -103,9 +115,8 @@ impl Action {
         let (claim, _) = current(c, issue, run_id, generation)?;
         if let Self::Resume { wait_id, .. } = self
             && (claim.released_at.is_none()
-                || !c
-                    .accepted_wait(issue)?
-                    .is_some_and(|w| w.wait_id == *wait_id))
+                || c.accepted_wait(issue)?
+                    .is_none_or(|w| w.wait_id != *wait_id))
         {
             return Err(denied());
         }
@@ -114,6 +125,10 @@ impl Action {
 
     /// Commit a wait atomically with its receipt, or durably reserve exactly
     /// one external call. Never hold the write lock across launcher I/O.
+    ///
+    /// # Errors
+    /// Returns an error for stale authority, invalid targets or payloads,
+    /// denied gates, conflicting request IDs, or failed store operations.
     pub fn reserve(
         &self,
         store: &mut Store,
@@ -178,24 +193,29 @@ impl Action {
         )
     }
 
+    #[must_use]
     pub fn binding<'a>(&'a self, principal: &'a Principal) -> impl Serialize + 'a {
         ("v1/session-actions", principal, self)
     }
 }
 
 /// Check an exact active or waiting attempt, without probing or dispatching.
+///
+/// # Errors
+/// Returns an error if the claim or run cannot be read, no longer matches
+/// the requested generation and session, or is managed by an external host.
 pub fn current(
     c: &Ctx,
-    issue: &str,
-    run_id: &str,
-    generation: i64,
+    issue: &IssueId,
+    run_id: &RunId,
+    generation: AuthorityGeneration,
 ) -> Result<(Claim, trk_core::run::RunRecord)> {
     let claim = c.session_claim(issue)?.ok_or_else(denied)?;
-    if claim.run_id.as_deref() != Some(run_id) || claim.authority_generation != Some(generation) {
+    if claim.run_id.as_ref() != Some(run_id) || claim.authority_generation != Some(generation) {
         return Err(denied());
     }
     let record = c.run_record(run_id)?;
-    if record.issue_id != issue
+    if &record.issue_id != issue
         || record.actor != claim.actor
         || record.ended_at.is_some()
         || record.authority_generation != generation

@@ -1,7 +1,13 @@
 //! Consumer-visible branch gate scenarios, with isolated Git/provider fixtures.
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 use std::process::Command;
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "the landing scenarios require a running Python interpreter"
+)]
 fn scenarios(script: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new("python3")

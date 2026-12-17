@@ -24,7 +24,7 @@ pub struct Coded {
     pub issue: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
-    /// Extra keys merged into the JSON error object (claimant, blocked_by, …).
+    /// Extra keys merged into the JSON error object (claimant, `blocked_by`, …).
     #[serde(flatten)]
     pub detail: Map<String, Value>,
 }
@@ -56,6 +56,7 @@ pub enum Code {
 }
 
 impl Code {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Code::Internal => "internal",
@@ -82,6 +83,7 @@ impl Code {
         }
     }
 
+    #[must_use]
     pub fn exit_code(self) -> i32 {
         match self {
             Code::Internal | Code::DbCorrupt | Code::NewerDatabase | Code::UnsupportedDatabase => 1,
@@ -114,6 +116,7 @@ impl Error {
         }))
     }
 
+    #[must_use]
     pub fn with_issue(mut self, id: impl Into<String>) -> Self {
         if let Error::Coded(c) = &mut self {
             c.issue = Some(id.into());
@@ -121,6 +124,7 @@ impl Error {
         self
     }
 
+    #[must_use]
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         if let Error::Coded(c) = &mut self {
             c.hint = Some(hint.into());
@@ -128,6 +132,7 @@ impl Error {
         self
     }
 
+    #[must_use]
     pub fn with_detail(mut self, key: &str, value: impl Into<Value>) -> Self {
         if let Error::Coded(c) = &mut self {
             c.detail.insert(key.to_string(), value.into());
@@ -135,6 +140,7 @@ impl Error {
         self
     }
 
+    #[must_use]
     pub fn code(&self) -> Code {
         match self {
             Error::Coded(c) => c.code,
@@ -151,11 +157,13 @@ impl Error {
         }
     }
 
+    #[must_use]
     pub fn exit_code(&self) -> i32 {
         self.code().exit_code()
     }
 
     /// The JSON `error` object of the envelope.
+    #[must_use]
     pub fn to_json(&self) -> Value {
         match self {
             Error::Coded(c) => {
@@ -172,10 +180,12 @@ impl Error {
         }
     }
 
+    #[must_use]
     pub fn message(&self) -> String {
         self.to_string()
     }
 
+    #[must_use]
     pub fn hint(&self) -> Option<&str> {
         match self {
             Error::Coded(c) => c.hint.as_deref(),
@@ -190,6 +200,7 @@ pub fn bad_args(msg: impl Into<String>) -> Error {
     Error::new(Code::BadArgs, msg)
 }
 
+#[must_use]
 pub fn not_found(what: &str, id: &str) -> Error {
     Error::new(Code::NotFound, format!("{what} '{id}' not found"))
 }

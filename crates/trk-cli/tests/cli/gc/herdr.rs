@@ -63,7 +63,7 @@ fn assert_only_target_pane_closed(fixture: &GcEnv) {
         .filter(|line| line.starts_with("do "))
         .collect();
     assert_eq!(effects, ["do pane.close --pane pane-target"], "{calls}");
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
 }
 
 #[test]
@@ -135,7 +135,9 @@ fn gc_shared_pane_protects_exact_current_and_active_or_waiting_terminals() {
         let fixture = GcEnv::new();
         install_ui(&fixture, &shared_ui(true));
         let (id, directory) = shared_closed(&fixture);
-        let active = if protection != "current" {
+        let active = if protection == "current" {
+            None
+        } else {
             let active = fixture.e.create(&["Same terminal, still in use"]);
             fixture.claim(&active, None, "term-target", &fixture.host);
             if protection == "waiting" {
@@ -144,8 +146,6 @@ fn gc_shared_pane_protects_exact_current_and_active_or_waiting_terminals() {
                     .ok(&["wait", &active, "--reason", "human decision"]);
             }
             Some(active)
-        } else {
-            None
         };
         let mut command = fixture.cmd();
         if protection == "current" {

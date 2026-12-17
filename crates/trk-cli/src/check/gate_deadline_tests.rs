@@ -1,17 +1,15 @@
-use super::*;
+use super::{Attempt, Duration, Env, GatedWait, Instant, Interrupt, Lock, invoke, json};
+use crate::check::group_alive;
 use crate::env::Location;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use trk_core::execution::Kind;
+use trk_core::model::OnPass;
 use trk_core::ops::{ClaimOpts, NewIssue};
+use trk_core::system::hostname;
 use trk_core::waits::{GatePurpose, GateSchedule};
 
-#[test]
-fn authorization_expiry_blocks_handler_and_allows_subsequent_check() {
-    const ACTOR: &str = "agent:omp:deadline-test";
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join(".trk");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::write(
-        dir.join("config.toml"),
-        r#"
+const CONFIG: &str = r#"
 schema = 2
 [issues]
 default_type = "change"
@@ -37,9 +35,15 @@ tool_policy = { unrestricted = [] }
 start = ["/usr/bin/true"]
 exists = ["/usr/bin/true", "{name}"]
 send = ["/usr/bin/true", "{name}", "{text}"]
-"#,
-    )
-    .unwrap();
+"#;
+
+#[test]
+fn authorization_expiry_blocks_handler_and_allows_subsequent_check() {
+    const ACTOR: &str = "agent:omp:deadline-test";
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".trk");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), CONFIG).unwrap();
     let env = Env::at(
         Location {
             root: temp.path().into(),
@@ -84,7 +88,7 @@ send = ["/usr/bin/true", "{name}", "{text}"]
             "argv": ["/bin/sh", "-c", "touch handler-marker; printf 'handler succeeded'"],
             "cwd": temp.path(),
         }),
-        display: Default::default(),
+        display: trk_core::gate::DisplaySchema::default(),
         schedule: GateSchedule {
             interval_seconds: 300,
             timeout_ms: 1000,
@@ -107,7 +111,7 @@ send = ["/usr/bin/true", "{name}", "{text}"]
         issue: &issue,
         accepted: &accepted,
         gate: &gate,
-        attempt: "attempt-deadline",
+        id: "attempt-deadline",
         started_at: &accepted.accepted_at,
         recovery: false,
     };
@@ -122,12 +126,12 @@ send = ["/usr/bin/true", "{name}", "{text}"]
     let mut owner = super::super::lock(&env, ACTOR).unwrap().unwrap();
     let mut lock = Lock::new(&owner, reserve(&mut store));
     let deadline = Instant::now() + Duration::from_secs(1);
-    let pgid = Arc::new(AtomicUsize::new(0));
+    let pgid = Arc::new(AtomicU32::new(0));
     let child_pgid = Arc::clone(&pgid);
     // Hold authorization past the actual deadline, independent of scheduler speed.
     // This hook runs after the durable group transaction, before the barrier token.
     lock.after_authorization = Some(Box::new(move |pid| {
-        child_pgid.store(pid as usize, Ordering::Relaxed);
+        child_pgid.store(pid, Ordering::Relaxed);
         std::thread::sleep(
             deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
         );
@@ -152,10 +156,10 @@ send = ["/usr/bin/true", "{name}", "{text}"]
         "timeout"
     );
     assert!(lock.child.is_none());
-    assert!(!group_alive(pgid.load(Ordering::Relaxed) as i64));
+    assert!(!group_alive(i64::from(pgid.load(Ordering::Relaxed))));
     assert!(
         store
-            .read(None, |c| c.check_lock())
+            .read(None, |c: &trk_core::Ctx<'_>| c.check_lock())
             .unwrap()
             .unwrap()
             .3
@@ -184,5 +188,10 @@ send = ["/usr/bin/true", "{name}", "{text}"]
     next.release().unwrap();
     drop(next);
     owner.release().unwrap();
-    assert!(store.read(None, |c| c.check_lock()).unwrap().is_none());
+    assert!(
+        store
+            .read(None, |c: &trk_core::Ctx<'_>| c.check_lock())
+            .unwrap()
+            .is_none()
+    );
 }

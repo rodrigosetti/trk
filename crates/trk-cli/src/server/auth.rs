@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Extension, Path, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -36,13 +36,13 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.deadline
             .borrow()
             .is_some_and(|end| Instant::now() < end)
     }
 
-    pub fn record_activity(&self) -> Result<(), StatusCode> {
+    pub(super) fn record_activity(&self) -> Result<(), StatusCode> {
         if self.delegation.is_some() {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -58,7 +58,7 @@ impl Session {
         renewed.then_some(()).ok_or(StatusCode::UNAUTHORIZED)
     }
 
-    pub async fn ended(&self) {
+    pub(super) async fn ended(&self) {
         let mut deadline = self.deadline.subscribe();
         loop {
             let end = *deadline.borrow_and_update();
@@ -77,10 +77,10 @@ pub(super) struct Access(pub Option<Arc<Session>>);
 
 impl Credentials {
     fn exchange(&mut self, code: &str, principal: Principal) -> Result<String, StatusCode> {
-        if !self
+        if self
             .codes
             .remove(code)
-            .is_some_and(|deadline| deadline > Instant::now())
+            .is_none_or(|deadline| deadline <= Instant::now())
         {
             return Err(StatusCode::UNAUTHORIZED);
         }
@@ -139,7 +139,7 @@ pub(super) struct Auth {
 }
 
 impl Auth {
-    pub fn new(
+    pub(super) fn new(
         host: String,
         mode: Mode,
         paired: Principal,
@@ -158,13 +158,25 @@ impl Auth {
             instance,
             paired,
             service,
-            credentials: Default::default(),
-            grants: Default::default(),
+            credentials: Arc::default(),
+            grants: super::tracking::Grants::default(),
         }
     }
 
+    fn credentials(lock: &Mutex<Credentials>) -> std::sync::MutexGuard<'_, Credentials> {
+        lock.lock().unwrap_or_else(|poisoned| {
+            // A partially completed exchange or revocation is not trustworthy.
+            // Invalidate existing streams as well as unconsumed pairing codes.
+            let mut credentials = poisoned.into_inner();
+            credentials.codes.clear();
+            credentials.revoke(|_| true);
+            lock.clear_poison();
+            credentials
+        })
+    }
+
     pub(super) fn pairing(&self) -> Pairing {
-        let mut credentials = self.credentials.lock().unwrap();
+        let mut credentials = Self::credentials(&self.credentials);
         let now = Instant::now();
         credentials.codes.retain(|_, deadline| *deadline > now);
         let code = Uuid::new_v4().simple().to_string();
@@ -180,18 +192,15 @@ impl Auth {
     }
 
     pub(super) fn operator(&self, token: &str) -> Result<Arc<Session>, StatusCode> {
-        let session = self.credentials.lock().unwrap().resolve(token)?;
+        let session = Self::credentials(&self.credentials).resolve(token)?;
         match session.principal {
             Principal::Human { .. } => Ok(session),
             _ => Err(StatusCode::FORBIDDEN),
         }
     }
 
-    pub fn delegate(&self, principal: trk_core::operation::Managed, id: Uuid) -> String {
-        self.credentials
-            .lock()
-            .unwrap()
-            .issue(Principal::Managed(principal), Some(id))
+    pub(super) fn delegate(&self, principal: trk_core::operation::Managed, id: Uuid) -> String {
+        Self::credentials(&self.credentials).issue(Principal::Managed(principal), Some(id))
     }
 }
 
@@ -226,11 +235,7 @@ pub(super) async fn exchange(
     State(auth): State<Auth>,
     Json(body): Json<Exchange>,
 ) -> Result<Json<Value>, StatusCode> {
-    let token = auth
-        .credentials
-        .lock()
-        .unwrap()
-        .exchange(&body.code, auth.paired)?;
+    let token = Auth::credentials(&auth.credentials).exchange(&body.code, auth.paired)?;
     Ok(Json(json!({"token": token})))
 }
 
@@ -253,10 +258,7 @@ pub(super) async fn logout(
     State(auth): State<Auth>,
     Extension(session): Extension<Arc<Session>>,
 ) -> StatusCode {
-    auth.credentials
-        .lock()
-        .unwrap()
-        .revoke(|s| Arc::ptr_eq(s, &session));
+    Auth::credentials(&auth.credentials).revoke(|s| Arc::ptr_eq(s, &session));
     StatusCode::NO_CONTENT
 }
 
@@ -271,10 +273,7 @@ pub(super) async fn revoke(
     let id = Uuid::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
     auth.service
         .revoke(move || {
-            auth.credentials
-                .lock()
-                .unwrap()
-                .revoke(|s| s.delegation == Some(id));
+            Auth::credentials(&auth.credentials).revoke(|s| s.delegation == Some(id));
         })
         .await
         .map_err(|e| e.0)?;
@@ -376,7 +375,7 @@ pub(super) async fn guard(
         let token = header
             .strip_prefix("Bearer ")
             .ok_or(StatusCode::UNAUTHORIZED)?;
-        let session = auth.credentials.lock().unwrap().resolve(token)?;
+        let session = Auth::credentials(&auth.credentials).resolve(token)?;
         if !write {
             auth.service.validate(&session).await?;
         }
@@ -421,9 +420,15 @@ pub(super) async fn headers(req: Request, next: Next) -> Response {
         response = (status, Json(json!({"error":{"code":code}}))).into_response();
     }
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     // Only the dedicated decoder worker can compile WebAssembly. Neither
     // context permits JS evaluation, inline scripts or third-party imports.
     let policy = if terminal_worker {
@@ -431,10 +436,13 @@ pub(super) async fn headers(req: Request, next: Next) -> Response {
     } else {
         "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     };
-    headers.insert(header::CONTENT_SECURITY_POLICY, policy.parse().unwrap());
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(policy),
+    );
     headers.insert(
         "cross-origin-resource-policy",
-        "same-origin".parse().unwrap(),
+        HeaderValue::from_static("same-origin"),
     );
     response
 }
@@ -487,7 +495,7 @@ mod tests {
         tokio::time::advance(2 * hour).await;
         assert!(credentials.resolve(&reader).is_ok());
         assert!(credentials.resolve(&human).is_ok());
-        tokio::time::advance(day - 2 * hour - second).await;
+        tokio::time::advance(day.checked_sub(2 * hour + second).unwrap()).await;
         assert!(credentials.resolve(&reader).is_ok());
         let renewed_until = Instant::now() + day;
         assert!(human_session.record_activity().is_ok());
@@ -504,7 +512,12 @@ mod tests {
         assert!(credentials.resolve(&human).is_ok());
         assert!(human_stream.as_mut().now_or_never().is_none());
 
-        tokio::time::advance(renewed_until - Instant::now() - second).await;
+        tokio::time::advance(
+            (renewed_until - Instant::now())
+                .checked_sub(second)
+                .unwrap(),
+        )
+        .await;
         assert!(credentials.resolve(&human).is_ok());
         assert!(human_stream.as_mut().now_or_never().is_none());
         tokio::time::advance(second).await;
@@ -524,11 +537,11 @@ mod tests {
         let managed = credentials.issue(
             Principal::Managed(trk_core::operation::Managed {
                 actor: "agent:omp:fixture".into(),
-                run_id: "run".into(),
-                generation: 1,
+                run_id: "run".to_owned().try_into().unwrap(),
+                generation: trk_core::identity::AuthorityGeneration::INITIAL,
                 claim: 1,
                 role: "implementer".into(),
-                issue: "issue".into(),
+                issue: "issue".to_owned().try_into().unwrap(),
                 repository: None,
             }),
             Some(Uuid::new_v4()),

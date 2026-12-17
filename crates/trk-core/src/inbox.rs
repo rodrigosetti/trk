@@ -7,6 +7,9 @@ use crate::store::Ctx;
 
 impl Ctx<'_> {
     /// Historical host runs never acquire a native terminal delivery route.
+    ///
+    /// # Errors
+    /// Fails if the run or its host and inbox history cannot be queried.
     pub fn host_managed(&self, run_id: &str) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND harness='pi-host')
@@ -19,6 +22,9 @@ impl Ctx<'_> {
     }
 
     /// Inspect retained receipts without admitting or replaying their work.
+    ///
+    /// # Errors
+    /// Fails if the run is unknown or its retained messages cannot be read.
     pub fn inbox_messages(&self, run_id: &str) -> Result<Vec<Value>> {
         self.run_record(run_id)?;
         let mut statement = self.conn.prepare(

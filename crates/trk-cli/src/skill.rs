@@ -127,7 +127,7 @@ fn matches_embedded(dir: &Path) -> bool {
     fingerprint(dir) == Some(*EMBEDDED_TREE)
 }
 
-pub fn configured_state(root: &Path, config: &SkillSection) -> &'static str {
+pub(crate) fn configured_state(root: &Path, config: &SkillSection) -> &'static str {
     if config.path.is_empty() {
         "disabled"
     } else {
@@ -163,15 +163,21 @@ fn state(dir: &Path, package: Option<&Path>) -> &'static str {
     }
 }
 
+fn parent(path: &Path) -> Result<&Path> {
+    path.parent().ok_or_else(|| {
+        trk_core::error::bad_args(format!("skill path requires a parent: {}", path.display()))
+    })
+}
+
 fn replace(dir: &Path, package: Option<&Path>, existing: bool) -> Result<()> {
-    let stage = tempfile::tempdir_in(dir.parent().unwrap())?;
+    let stage = tempfile::tempdir_in(parent(dir)?)?;
     let new = stage.path().join("new");
     if let Some(package) = package {
         symlink(package, &new)?;
     } else {
         for (rel, content) in FILES {
             let path = new.join(rel);
-            fs::create_dir_all(path.parent().unwrap())?;
+            fs::create_dir_all(parent(&path)?)?;
             fs::write(path, content)?;
         }
     }
@@ -190,14 +196,14 @@ fn replace(dir: &Path, package: Option<&Path>, existing: bool) -> Result<()> {
 }
 
 /// What installing the skill did.
-pub struct Installed {
+pub(crate) struct Installed {
     pub lines: Vec<String>,
     pub warnings: Vec<String>,
     pub data: Value,
 }
 
 /// Install or refresh the shared skill without touching Git or a workspace.
-pub fn install(root: &Path, config: &SkillSection) -> Result<Installed> {
+pub(crate) fn install(root: &Path, config: &SkillSection) -> Result<Installed> {
     let mut lines = vec![];
     let mut warnings: Vec<String> = vec![];
     if config.path.is_empty() {
@@ -208,7 +214,7 @@ pub fn install(root: &Path, config: &SkillSection) -> Result<Installed> {
         });
     }
     let dir = root.join(&config.path);
-    std::fs::create_dir_all(dir.parent().unwrap())?;
+    fs::create_dir_all(parent(&dir)?)?;
     let lock_path = dir.with_file_name(".trk-skill-install.lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -242,12 +248,12 @@ pub fn install(root: &Path, config: &SkillSection) -> Result<Installed> {
         "linked" | "custom" => warnings.push(format!("{}: custom skill left alone", dir.display())),
         _ => unreachable!(),
     }
-    let mut links = Vec::with_capacity(config.links.len());
+    let mut link_states = Vec::with_capacity(config.links.len());
     for rel in &config.links {
         let link = root.join(rel);
         match fs::symlink_metadata(&link) {
             Err(err) if err.kind() == ErrorKind::NotFound => {
-                fs::create_dir_all(link.parent().unwrap())?;
+                fs::create_dir_all(parent(&link)?)?;
                 symlink(&dir, &link)?;
                 lines.push(format!("linked {}", link.display()));
             }
@@ -255,12 +261,12 @@ pub fn install(root: &Path, config: &SkillSection) -> Result<Installed> {
             Ok(_) => warnings.push(format!("{} exists; left alone", link.display())),
             Err(err) => return Err(err.into()),
         }
-        links.push(json!({"path": link, "linked": link.is_symlink()}));
+        link_states.push(json!({"path": link, "linked": link.is_symlink()}));
     }
     let data = json!({
         "path": dir,
         "state": after,
-        "links": links,
+        "links": link_states,
     });
     Ok(Installed {
         lines,

@@ -1,5 +1,5 @@
 //! Offline import admission. Only the caller's guarded copier touches the original;
-//! even read-only SQLite connections can create or change WAL companions.
+//! even read-only `SQLite` connections can create or change WAL companions.
 
 use std::fs::File;
 use std::io::Read;
@@ -12,12 +12,12 @@ use crate::error::{Code, Error, Result};
 use crate::store::Store;
 
 const PROJECT_BASE: i64 = 26;
+const PROJECT_LATEST: i64 = 29;
 const PROJECT_STEPS: [&str; 3] = [
     include_str!("migration_v27.sql"),
     include_str!("migration_v28.sql"),
     include_str!("migration_v29.sql"),
 ];
-const PROJECT_LATEST: i64 = PROJECT_BASE + PROJECT_STEPS.len() as i64;
 
 pub struct Snapshot {
     /// Query-only. A failed admission leaves the original project layout inspectable.
@@ -31,7 +31,10 @@ pub struct Snapshot {
 }
 
 /// `copy` must take a consistent snapshot of the database and its companions
-/// without opening SQLite on the input. `review` is the plan's private directory.
+/// without opening `SQLite` on the input. `review` is the plan's private directory.
+///
+/// # Errors
+/// Reports copy, backup, recovery, schema, migration and database failures.
 pub fn inspect(
     path: &Path,
     project: bool,
@@ -113,7 +116,7 @@ fn fingerprint(conn: &Connection, database: &Path) -> Result<String> {
     }
     let mut file = File::open(database)?;
     let mut hash = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
+    let mut buffer = vec![0; 64 * 1024];
     loop {
         let n = file.read(&mut buffer)?;
         if n == 0 {
@@ -128,7 +131,22 @@ fn fingerprint(conn: &Connection, database: &Path) -> Result<String> {
 }
 
 fn project_steps(conn: &Connection, from: i64, to: i64) -> Result<()> {
-    for sql in &PROJECT_STEPS[(from - PROJECT_BASE) as usize..(to - PROJECT_BASE) as usize] {
+    let invalid = || {
+        Error::new(
+            Code::UnsupportedDatabase,
+            format!("unsupported migration range {from}..{to}"),
+        )
+    };
+    let offset = |version: i64| {
+        version
+            .checked_sub(PROJECT_BASE)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(invalid)
+    };
+    let steps = PROJECT_STEPS
+        .get(offset(from)?..offset(to)?)
+        .ok_or_else(invalid)?;
+    for sql in steps {
         conn.execute_batch(sql)?;
     }
     Ok(())
@@ -456,7 +474,10 @@ mod tests {
 
         let path = dir.path().join("installation.db");
         drop(Store::install(&path, StoreOpts::default()).unwrap());
-        assert!(inspect_fixture(&path, false).unwrap().blockers.is_empty());
+        assert_eq!(
+            inspect_fixture(&path, false).unwrap().blockers,
+            Vec::<String>::new()
+        );
         assert!(inspect_fixture(&path, true).is_err());
         Connection::open(&path)
             .unwrap()

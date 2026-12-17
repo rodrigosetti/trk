@@ -8,6 +8,10 @@ use trk_core::config_v2::resources::{AssetIdentity, BuiltinResources, BundleId, 
 static PROVIDER: BuiltinResources = BuiltinResources;
 const STANDARD: &str = "builtin:standard@1";
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 fn write(root: &Path, relative: &Path, text: &str) -> PathBuf {
     let path = root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -199,7 +203,7 @@ fn packaged_entry_exposes_the_standard_public_resources() {
             .unwrap()
             .value
             .iter()
-            .map(|name| name.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<Vec<_>>(),
         ["how_to_reproduce", "testing_criteria"]
     );
