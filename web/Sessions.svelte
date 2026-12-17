@@ -3,6 +3,7 @@
   import { Rejection, runs, terminalAvailability } from './api';
   import Terminal from './Terminal.svelte';
   import Help from './Help.svelte';
+  import Meta from './Meta.svelte';
   import { issueLink, timestamp, type Detail, type Runs, type SessionAction, type SessionNotice } from './model';
 
   let { issue, route, token, expire, steer, notice, issueResultId }: {
@@ -102,9 +103,9 @@
   });
 </script>
 
-{#snippet record(label: string, value: unknown, key?: string)}
+{#snippet record(label: string, value: unknown, key?: string, at?: string)}
   <details bind:open={expanded[key ?? label]}>
-    <summary>{label}</summary>
+    <summary>{label}{#if at} · <time class="quiet" datetime={at}>{timestamp(at)}</time>{/if}</summary>
     {#if expanded[key ?? label]}<pre>{JSON.stringify(value, null, 2)}</pre>{/if}
   </details>
 {/snippet}
@@ -116,9 +117,9 @@
 {#snippet gateEvidence(evidence: Detail['gate_result'])}
   {#if evidence && (!issueResultId || evidence.result_id !== issueResultId)}
     {@const event = evidence.evidence}
-    <h3>{evidence.accepted.gate} · {timestamp(evidence.finished_at)}</h3>
+    <h3><Meta kind="gate" value={evidence.accepted.gate} /> · <time class="quiet" datetime={evidence.finished_at}>{timestamp(evidence.finished_at)}</time></h3>
     {#if event.kind === 'observation'}<p>{event.observation.outcome} · {event.observation.summary}</p>
-    {:else}<p>Runner error · {event.error.code}</p><pre>{event.error.diagnostic.text}</pre>{/if}
+    {:else}<p>Runner error · <span class="machine">{event.error.code}</span></p><pre>{event.error.diagnostic.text}</pre>{/if}
     {@render record('Stored gate evidence', evidence, evidence.result_id)}
   {/if}
 {/snippet}
@@ -147,7 +148,7 @@
       {/if}
     </div>
   {:else if receipt && 'id' in receipt && selected === null}
-    <div role="status" class="outcome">Wait submitted for #{receipt.id}.</div>
+    <div role="status" class="outcome">Wait submitted for <Meta kind="id" value={receipt.id} />.</div>
   {/if}
   {#if error}
     <span role="alert">{error}</span> <button class="inline" aria-label="Retry sessions" onclick={() => retry++}>Retry</button>
@@ -185,21 +186,21 @@
         <Terminal target={terminal} {token} {expire} close={closeTerminal} />
       {/if}
       <a class="run-id" href={issueLink(route, issue.id, run.id)}><code>{run.id}</code></a>
-      <div class="hint">{timestamp(run.created_at)}{run.ended_at ? ` → ${timestamp(run.ended_at)}` : ''} · Generation {run.authority_generation}</div>
-      <div class="hint">{run.actor}</div>
+      <div class="quiet"><time datetime={run.created_at}>{timestamp(run.created_at)}</time>{#if run.ended_at} → <time datetime={run.ended_at}>{timestamp(run.ended_at)}</time>{/if} · Generation {run.authority_generation}</div>
+      <div class="quiet">{run.actor}</div>
       {#if run.harness_activity}<div>Reported activity: {run.harness_activity}</div>{/if}
-      <div>{run.harness ?? 'Unknown harness'} · {run.launcher ?? 'No launcher'} · {run.terminal ?? 'No terminal recorded'}</div>
+      <div>{#if run.harness}<span class="machine">{run.harness}</span>{:else}Unknown harness{/if} · {#if run.launcher}<span class="machine">{run.launcher}</span>{:else}No launcher{/if} · {#if run.terminal}<span class="machine">{run.terminal}</span>{:else}No terminal recorded{/if}</div>
       {#if run.workspace || run.worktree || run.session_dir}
-        <div class="hint">{run.workspace?.cwd ?? run.worktree ?? run.session_dir}{run.branch ? ` · ${run.branch}` : ''}</div>
+        <div class="hint machine">{run.workspace?.cwd ?? run.worktree ?? run.session_dir}{run.branch ? ` · ${run.branch}` : ''}</div>
       {/if}
       {#if wait}
         {#if !sameWait}
-          <p><strong>{wait.gate ?? 'Manual wait'} · {wait.phase ?? 'waiting'}</strong><br><span>{wait.pending_work}</span></p>
+          <p><Meta kind="gate" value={wait.gate} /> · <strong>{wait.phase ?? 'waiting'}</strong><br><span>{wait.pending_work}</span></p>
         {:else if wait.phase && wait.phase !== sameWait.phase}
           <div>Attempt wait: {wait.phase}</div>
         {/if}
         {#if wait.next_run_at && wait.next_run_at !== sameWait?.next_run_at}
-          <div>Next check {timestamp(wait.next_run_at)}</div>
+          <div>Next check <time class="quiet" datetime={wait.next_run_at}>{timestamp(wait.next_run_at)}</time></div>
         {/if}
         {#if wait.on_pass && wait.on_pass !== sameWait?.on_pass}<div>On pass: {wait.on_pass}</div>{/if}
         {@render record('Accepted wait', wait, wait.wait_id)}
@@ -238,17 +239,17 @@
       {#if launchDelivery}{@render record('Launch delivery', launchDelivery)}{/if}
       {#if run.delivery.wake}{@render record('Wake delivery', run.delivery.wake)}{/if}
       {#each run.delivery.inbox as entry (entry.message_id)}
-        {@render record(`${entry.source} · ${entry.state} · ${timestamp(entry.created_at)}`, entry, entry.message_id)}
+        {@render record(`${entry.source} · ${entry.state}`, entry, entry.message_id, entry.created_at)}
       {/each}
       {@render record('Full attempt record', run)}
     {:else}
-      <p role="alert">No attempt with this exact run ID belongs to #{issue.id}.</p>
+      <p role="alert">No attempt with this exact run ID belongs to <Meta kind="id" value={issue.id} />.</p>
     {/if}
   {:else}
     {#each data.runs as attempt (attempt.id)}
       <a class="attempt" href={issueLink(route, issue.id, attempt.id)}>
-        <strong>{attempt.id === current?.run_id ? 'Current' : 'Historical'} · {attempt.harness ?? attempt.actor} · {attempt.outcome ?? attempt.phase}</strong>
-        <span class="hint">{timestamp(attempt.created_at)} · <code>{attempt.id}</code></span>
+        <strong>{attempt.id === current?.run_id ? 'Current' : 'Historical'} · {#if attempt.harness}<span class="machine">{attempt.harness}</span>{:else}<span class="quiet">{attempt.actor}</span>{/if} · {attempt.outcome ?? attempt.phase}</strong>
+        <span class="hint"><time class="quiet" datetime={attempt.created_at}>{timestamp(attempt.created_at)}</time> · <code>{attempt.id}</code></span>
       </a>
     {:else}<div class="hint">No recorded attempts.</div>{/each}
   {/if}

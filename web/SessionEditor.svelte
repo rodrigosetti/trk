@@ -2,6 +2,7 @@
   import { onMount, tick, type Snippet } from 'svelte';
   import { gates, Rejection, runPreview, sessionAction } from './api';
   import type { Gates, NamedGate, RunPreview, SessionAction, SessionNotice } from './model';
+  import Meta from './Meta.svelte';
 
   let { action, token, actor, saved, cancel, expire, pairForm }: {
     action: SessionAction; token: string; actor: string; saved: (notice: SessionNotice) => void;
@@ -167,7 +168,7 @@
 
 <dialog bind:this={dialog} aria-labelledby="session-title" oncancel={event => { event.preventDefault(); dismiss(); }}>
   <div class="editor-title">
-    <div class="eyebrow">{actor} · #{issue.id}</div>
+    <div class="eyebrow"><span class="quiet">{actor}</span> · <Meta kind="id" value={issue.id} /></div>
     <h1 id="session-title">{kind === 'wait' && issue.waiting ? 'Replace wait' : titles[kind]}</h1>
     <div class="hint">{issue.title}</div>
   </div>
@@ -180,7 +181,7 @@
           {#if reviewed && plan.destination}
             <div class="review context" tabindex="-1">
               <div class="eyebrow">Destination · {pending ? 'Submitted' : 'Review before launch'}</div>
-              <strong>{plan.destination.profile}</strong>
+              <strong class="machine">{plan.destination.profile}</strong>
               {#if plan.rex_session}
                 · {plan.rex_session.decision === 'create' ? 'Create' : 'Reuse'} Rex session <code>{plan.rex_session.name}</code>
               {/if}
@@ -200,13 +201,13 @@
           <div class="review">
             <h2>Launch preview</h2>
             <dl class="launch-plan">
-              <dt>Agent</dt><dd>{plan.agent} · {plan.harness}{plan.model ? ` · ${plan.model}` : ''}{plan.reasoning ? ` · ${plan.reasoning}` : ''}</dd>
-              <dt>Workflow</dt><dd>{plan.routing.workflow}</dd>
-              <dt>Repository</dt><dd>{plan.repository?.primary_root ?? 'None'}</dd>
+              <dt>Agent</dt><dd class="machine">{plan.agent} · {plan.harness}{plan.model ? ` · ${plan.model}` : ''}{plan.reasoning ? ` · ${plan.reasoning}` : ''}</dd>
+              <dt>Workflow</dt><dd class="machine">{plan.routing.workflow}</dd>
+              <dt>Repository</dt><dd>{#if plan.repository}<Meta kind="repo" value={plan.repository.primary_root} />{:else}None{/if}</dd>
               <dt>Workspace</dt><dd>{plan.workspace.kind} · <code>{plan.workspace.cwd}</code></dd>
               {#if plan.workspace.worktree}<dt>Worktree</dt><dd><code>{plan.workspace.worktree}</code></dd>{/if}
               {#if plan.workspace.configuration}<dt>Target configuration</dt><dd><code>{plan.workspace.configuration}</code></dd>{/if}
-              <dt>Landing</dt><dd>{plan.routing.landing ?? 'None'}{plan.base ? ` · Base: ${plan.base}` : ''}</dd>
+              <dt>Landing</dt><dd>{#if plan.routing.landing}<span class="machine">{plan.routing.landing}</span>{:else}None{/if}{#if plan.base} · Base: <span class="machine">{plan.base}</span>{/if}</dd>
               <dt>Trusted manifests</dt>
               {#each plan.manifests as source}
                 <dd><code>{'File' in source ? source.File : `${source.Builtin.identifier}@${source.Builtin.version} · ${source.Builtin.manifest}`}</code></dd>
@@ -221,7 +222,7 @@
           {#if reviewed}<label class="check"><input type="checkbox" required bind:checked={trusted} />I trust these settings and this destination.</label>{/if}
         {:else if kind === 'wait' && catalog}
           {#if issue.waiting}
-            <div class="context conflict">Replace the accepted wait “{issue.waiting.pending_work}” with a new wait identity. Earlier evidence remains historical.</div>
+            <div class="context conflict">Replace the accepted wait “{issue.waiting.pending_work}” (<Meta kind="gate" value={issue.waiting.gate ?? undefined} />) with a new wait identity. Earlier evidence remains historical.</div>
           {:else}
             <div class="context">Waiting ends your claim. It does not complete this issue or stop its terminal.</div>
           {/if}
@@ -236,16 +237,16 @@
           </label>
           {#if catalog.disabled_reason}<div class="hint">{catalog.disabled_reason}</div>{/if}
           {#each catalog.gates as item}
-            {#if disabled(item)}<div class="hint">{item.reference} · {disabled(item)}</div>{/if}
+            {#if disabled(item)}<div class="hint"><Meta kind="gate" value={item.reference} /> · {disabled(item)}</div>{/if}
           {/each}
           {#if gate}
             {#key gate.reference}
-              <div class="context">{gate.description}
-                <div class="hint">{gate.purpose} · Permissions: {gate.permissions.join(', ') || 'None'} · Availability checked on submission</div>
+              <div class="context"><Meta kind="gate" value={gate.reference} /> · {gate.description}
+                <div class="hint">{gate.purpose} · Permissions: {#if gate.permissions.length}<span class="machine">{gate.permissions.join(', ')}</span>{:else}None{/if} · Availability checked on submission</div>
               </div>
-              {#each gate.constraints.exactly_one as group}<strong>Provide exactly one of {group.join(', ')}.</strong>{/each}
+              {#each gate.constraints.exactly_one as group}<strong>Provide exactly one of <span class="machine">{group.join(', ')}</span>.</strong>{/each}
               {#each Object.entries(gate.parameters) as [name, param]}
-                <label>{name} · {param.type}{param.required ? ' · required' : ''}
+                <label><span class="machine">{name}</span> · {param.type}{param.required ? ' · required' : ''}
                   <input name={'param:' + name} required={param.required && param.default == null}
                     placeholder={param.default != null ? `Default: ${param.default}` : param.type === 'duration' ? '20m' : param.type === 'instant' ? 'RFC3339 with offset' : ''} />
                   <span class="hint">{param.description}{param.min != null ? ` · Min ${param.min}` : ''}{param.max != null ? ` · Max ${param.max}` : ''}{param.max_bytes ? ` · Max ${param.max_bytes} bytes` : ''}</span>

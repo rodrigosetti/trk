@@ -3,6 +3,7 @@
   import { issueLink, timestamp, type Automation, type Failure, type Snapshot, type Worker } from './model';
   import Help from './Help.svelte';
   import Queue from './Queue.svelte';
+  import Meta from './Meta.svelte';
 
   let { tab, token, actor, route, snapshot, expire, live }: {
     live: boolean;
@@ -85,15 +86,15 @@
 
 {#snippet failure(item: Failure | null, retrying: boolean)}
   {#if item}
-    <p class="warning">Last failure · {timestamp(item.at)} · {item.message}
-      {#if item.exit != null} · exit {item.exit}{/if}{#if item.signal != null} · signal {item.signal}{/if}
-      {#if retrying && item.next_retry_at}<br>Retrying at {timestamp(item.next_retry_at)} after {item.consecutive_failures} failures. Check the supervisor log.{/if}
+    <p class="warning">Last failure · <time class="quiet" datetime={item.at}>{timestamp(item.at)}</time> · {item.message}
+      {#if item.exit != null} · exit <span class="machine">{item.exit}</span>{/if}{#if item.signal != null} · signal <span class="machine">{item.signal}</span>{/if}
+      {#if retrying && item.next_retry_at}<br>Retrying at <time class="quiet" datetime={item.next_retry_at}>{timestamp(item.next_retry_at)}</time> after {item.consecutive_failures} failures. Check the supervisor log.{/if}
     </p>
   {/if}
 {/snippet}
 
 <div class="relation">
-  <span>Installation-wide · {actor}</span>
+  <span>Installation-wide · <span class="quiet">{actor}</span></span>
   <div class="actions">
     <button class="inline" aria-label="Refresh automation" onclick={() => refresh++}>Refresh</button>
     <button class="inline" disabled={reading} onclick={readLog}>{logs === undefined ? 'Supervisor log' : 'Refresh log'}</button>
@@ -112,11 +113,13 @@
     {:else if data}
       {@const q = data.queue}
       <h2>Runner and controls</h2>
-      {#if q.set_at}<small>{q.set_by} · {timestamp(q.set_at)}</small>{/if}
-      <p>Runner: {q.runner ? `${q.runner.host ?? 'unknown'} · PID ${q.runner.pid}` : 'none'}<br>Supervisor: {q.supervisor ? `${q.supervisor.host} · PID ${q.supervisor.pid}` : 'none'}</p>
+      {#if q.set_at}<small class="quiet">{q.set_by} · <time datetime={q.set_at}>{timestamp(q.set_at)}</time></small>{/if}
+      <p>Runner: {#if q.runner}<span class="machine">{q.runner.host ?? 'unknown'}</span> · PID <span class="machine">{q.runner.pid}</span>{:else}none{/if}<br>
+        Supervisor: {#if q.supervisor}<span class="machine">{q.supervisor.host}</span> · PID <span class="machine">{q.supervisor.pid}</span>{:else}none{/if}
+      </p>
       <p>Pause {data.pause} · automatic cleanup {data.no_gc ? 'off' : 'on'}
-        {#if q.runner?.last_pass_finished_at}<br>Last pass {timestamp(q.runner.last_pass_finished_at)}{/if}
-        {#if q.runner?.next_pass_at}<br>Next pass {timestamp(q.runner.next_pass_at)}{/if}
+        {#if q.runner?.last_pass_finished_at}<br>Last pass <time class="quiet" datetime={q.runner.last_pass_finished_at}>{timestamp(q.runner.last_pass_finished_at)}</time>{/if}
+        {#if q.runner?.next_pass_at}<br>Next pass <time class="quiet" datetime={q.runner.next_pass_at}>{timestamp(q.runner.next_pass_at)}</time>{/if}
       </p>
       {@render failure(q.last_failure, q.status === 'restarting')}
       <div class="actions">
@@ -128,11 +131,11 @@
         {@const result = attempt.result}
         {@const evidence = result?.evidence}
         <details class="module">
-          <summary>#{attempt.issue} · {attempt.gate} · {evidence?.kind === 'observation' ? evidence.observation.outcome : evidence?.kind ?? 'unfinished'}</summary>
-          <a href={issueLink(route, attempt.issue)}>Inspect #{attempt.issue}</a> · {timestamp(attempt.started_at)}
-          <small>{attempt.wait_id}<br>{attempt.attempt_id}</small>
-          {#if result}<small>{result.result_id} · finished {timestamp(result.finished_at)}</small>{/if}
-          {#if evidence?.kind === 'runner_error'}<p class="warning">{evidence.error.code} · {evidence.error.diagnostic.text}</p>
+          <summary><Meta kind="id" value={attempt.issue} /> · <Meta kind="gate" value={attempt.gate} /> · {evidence?.kind === 'observation' ? evidence.observation.outcome : evidence?.kind ?? 'unfinished'}</summary>
+          <a href={issueLink(route, attempt.issue)}>Inspect <Meta kind="id" value={attempt.issue} /></a> · <time class="quiet" datetime={attempt.started_at}>{timestamp(attempt.started_at)}</time>
+          <small class="machine">{attempt.wait_id}<br>{attempt.attempt_id}</small>
+          {#if result}<small><span class="machine">{result.result_id}</span> · finished <time class="quiet" datetime={result.finished_at}>{timestamp(result.finished_at)}</time></small>{/if}
+          {#if evidence?.kind === 'runner_error'}<p class="warning"><span class="machine">{evidence.error.code}</span> · {evidence.error.diagnostic.text}</p>
           {:else if evidence}
             <p>{evidence.observation.summary}</p>
             {#if Object.keys(evidence.observation.facts).length}<pre>{JSON.stringify(evidence.observation.facts, null, 2)}</pre>{/if}
@@ -149,20 +152,23 @@
     <article aria-label="Workers">
       {#each data.workers as worker (worker.worker)}
         <div class="module">
-          <div class="relation"><b>{worker.worker.split(':').pop()}</b><span class="pill">{worker.intent} · {worker.status}</span></div>
-          <small>{worker.repository ?? 'Installation'}{worker.set_at ? ` · ${worker.set_by} · ${timestamp(worker.set_at)}` : ''}</small>
+          <div class="relation"><b class="machine" title={worker.worker}>{worker.worker.split(':').pop()}</b><span>{worker.intent} · {worker.status}</span></div>
+          <div class="metadata">
+            {#if worker.repository}<Meta kind="repo" value={worker.repository} />{:else}<small>Installation</small>{/if}
+            {#if worker.set_at}<small class="quiet">{worker.set_by} · <time datetime={worker.set_at}>{timestamp(worker.set_at)}</time></small>{/if}
+          </div>
           {#if worker.query}<p><code>{worker.query}</code></p>{/if}
           <p><b>{worker.owners.length}/{worker.slots ?? '–'} slots</b> · {worker.available} available
             <Help label="About worker slots" text="Waiting sessions retain their slots." />
           </p>
           {#each worker.owners as owner}
-            <div><a href={issueLink(route, owner.issue, owner.run_id)}>#{owner.issue} · {owner.state}</a> · {owner.phase}<small>{owner.actor}</small></div>
+            <div><a href={issueLink(route, owner.issue, owner.run_id)}><Meta kind="id" value={owner.issue} /> · <Meta kind="state" value={owner.state} /></a> · {owner.phase}<small class="quiet">{owner.actor}</small></div>
             {#if owner.phase === 'reserved'}<p class="warning">Preparing launch. The slot is retained until the local owner is confirmed gone.</p>
             {:else if owner.phase === 'launching'}<p class="warning">Launch unconfirmed. Inspect the launcher and session before releasing the slot. Do not retry blindly.</p>{/if}
           {/each}
           <p>Selection preview: <b>{worker.selection.decision}</b>
             <Help label="About selection preview" text="Selection previews do not reserve work." />
-            {#each worker.selection.issues as issue} <a href={issueLink(route, issue)}>#{issue}</a>{/each}
+            {#each worker.selection.issues as issue} <a href={issueLink(route, issue)}><Meta kind="id" value={issue} /></a>{/each}
           </p>
           {#if worker.selection.error}<p class="warning">Fix the query or saved view: {worker.selection.error.message}</p>{/if}
           {#if !worker.slots}<p class="warning">Restore the checkout or worker definition, or pause admissions.</p>{/if}
@@ -171,7 +177,7 @@
           {#if worker.last_dispatch}<small>Last dispatch: {worker.last_dispatch}</small>{/if}
           {@render failure(worker.last_failure, worker.status === 'backoff')}
           {#if worker.rex_routing === 'repository' && worker.rex_profiles.length}<p>Rex routes by checkout folder. Independent issues use <code>trk-independent</code>.</p>
-          {:else if worker.destination}<p>Rex · {worker.destination.profile ?? 'unverified profile'}<br><code>{worker.destination.session_id}</code></p>
+          {:else if worker.destination}<p>Rex · {#if worker.destination.profile}<span class="machine">{worker.destination.profile}</span>{:else}unverified profile{/if}<br><code>{worker.destination.session_id}</code></p>
           {:else if worker.rex_routing === 'fixed' && worker.rex_profiles.length}<p>No fixed Rex destination. Bind a session before using Rex.</p>{/if}
           <div class="actions">
             {#if worker.slots && !worker.selection.error && (!worker.enabled || worker.status === 'down')}<button aria-label={titles.start_worker} onclick={() => open('start_worker', worker)}>Start</button>{/if}
@@ -187,9 +193,12 @@
   {#if review}
     {@const worker = review.worker}
     <form class="editor" onsubmit={confirm}>
-      <div class="editor-title"><div class="eyebrow">{actor}</div><h1 id="automation-title">{titles[review.kind]}</h1></div>
+      <div class="editor-title"><div class="eyebrow quiet">{actor}</div><h1 id="automation-title">{titles[review.kind]}</h1></div>
       <div class="edit-scroll">
-        {#if worker}<b>{worker.worker}</b><p>{worker.repository ?? 'Installation'} · {worker.query ?? 'Missing definition'}</p>{/if}
+        {#if worker}
+          <b class="machine">{worker.worker}</b>
+          <p>{#if worker.repository}<Meta kind="repo" value={worker.repository} />{:else}Installation{/if} · {#if worker.query}<code>{worker.query}</code>{:else}Missing definition{/if}</p>
+        {/if}
         {#if review.kind === 'start_queue'}<p>Enable checks across all repositories now and on every local server start, even from a CLI read or dashboard. Gates may merge work, wake sessions and close issues. Cleanup may remove eligible resources. Worker intent stays unchanged.</p>
         {:else if review.kind === 'stop_queue'}<p>Disable automatic checks across restarts and stop local watchers. Remote runners stop at their next boundary. Workers and sessions are unaffected.</p>
         {:else if review.kind === 'start_worker'}<p>Allow automatic launches using trusted checkout and launcher settings. Future selections may differ from the preview. Queue intent stays unchanged.</p>
