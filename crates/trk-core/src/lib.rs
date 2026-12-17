@@ -26,6 +26,7 @@ mod recovery;
 pub mod repository;
 pub mod rex;
 pub mod run;
+pub mod scheduler;
 pub mod seed;
 pub mod store;
 pub mod system;
@@ -40,4 +41,4 @@ pub use model::State;
 pub use store::{Ctx, Store, StoreOpts};
 
 /// The version of the JSON output format.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;

@@ -74,21 +74,9 @@ fn enqueue(
 }
 
 fn capacity(limits: &CheckSection, active: &Active, request: &GateRequest) -> bool {
-    if active.len() >= limits.concurrency {
-        return false;
-    }
-    // Reserve one slot for authenticated deadlines except at concurrency 1.
-    if !request.timer
-        && active.values().filter(|r| !r.timer).count()
-            >= limits.concurrency.saturating_sub(1).max(1)
-    {
-        return false;
-    }
-    request.pool.as_ref().is_none_or(|pool| {
-        limits.pools.get(pool).is_some_and(|limit| {
-            active.values().filter(|r| r.pool == request.pool).count() < *limit
-        })
-    })
+    trk_core::scheduler::capacity_blocks(limits, active.values(), request)
+        .next()
+        .is_none()
 }
 
 /// A skipped contender protects its whole key set, not just the key it
@@ -142,6 +130,17 @@ pub(super) fn run(
         }
         Ok(())
     })?;
+    // Publish only on intake changes, never on a heartbeat or a reader's
+    // behalf. Running and retired waits are filtered by the snapshot.
+    let publish = |store: &mut Store, pending: &VecDeque<Pending>| {
+        store.write(&owner.actor, false, |c| {
+            owner.admitted(c)?;
+            c.publish_intake(pending.iter().map(|p| p.wait_id.as_str()))
+        })
+    };
+    if !pending.is_empty() {
+        publish(store, &pending)?;
+    }
     let mut results = Vec::new();
     let mut admitted = 0;
     let mut failure = None;
@@ -290,9 +289,13 @@ pub(super) fn run(
                 }
             }
             if continuous && enabled && failure.is_none() && active.len() < limits.concurrency {
+                let before = pending.len();
                 store.read(None, |c| {
                     enqueue(c, &mut pending, &active, c.check_queue(false)?)
                 })?;
+                if pending.len() != before {
+                    publish(store, &pending)?;
+                }
             }
         }
     })

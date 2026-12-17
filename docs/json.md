@@ -31,7 +31,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 13,
+  "schema_version": 14,
   "data": [
     {"id": "00001", "state": "open", "type": "research", "repository": null}
   ]
@@ -40,7 +40,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 
 This example could be produced by
 `trk list 'repo=none' --fields id,state,type,repository --json`. The current output schema version is
-**13**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
+**14**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
 independent of the installed binary's version or SQLite migration version. Within
 an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
@@ -64,9 +64,12 @@ qualified `show` with explicit [import lookup](issues.md#historical-issue-refere
 Version 13 replaces the runner's single current issue, start and timeout fields
 with `running[]`. `queue schedule` also returns an array for `running`, even
 when empty. Queued conditions no longer claim a serial position or start ETA.
+Version 14 adds `scheduler` and gated `waiting.admission`. Schedule groups
+now project scheduling data only, not full accepted handlers and observations.
+Use `show ID` for the waiting reason and evidence.
 The public envelope version is independent of database schema and configuration
 grammar versions.
-The [machine-readable schema](schema/cli-v13.schema.json) validates the envelope.
+The [machine-readable schema](schema/cli-v14.schema.json) validates the envelope.
 Use its named `$defs` separately for command data: for example, `issue` for a
 full issue's identity and association, `dashboard` for a snapshot, `whoami`
 for installation context and `fields` for a filing contract. Projections can
@@ -157,7 +160,8 @@ The type of `data` depends on the command:
 | `tag list` | Array of `{name, description}` objects from the user catalog in stable name order, with literal description text. An empty catalog is `[]`. |
 | `queue` / `queue list` | Object with waiting `issues`, `queue`, legacy `queue_runner`, and nullable `lock`. |
 | `gates --issue ID` | Each eligible gate includes `requirements` (`locks`, `locks_defaulted`, nullable `pool`), `concurrency`, nullable `pool_capacity`, and a `disabled_reason` for missing bindings. |
-| `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
+| `queue schedule` | Object with `at`, `runner`, `scheduler`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
+| `queue locks` | Object with `at`, `runner` and `scheduler`. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | `worker tick NAME` | Object with `worker`, `query`, `decision`, `slots`, `occupied` (before dispatch), `available`, `occupied_after`, `dry_run`, outstanding `attempts`, and ordered `results` (`issue`, `status`, and applicable `data`/`error`). Preview decisions are `preview`, `full`, `no_match`, or `view_limit`; preview results contain IDs, not launch specs. See [named workers](sessions.md#named-workers). |
 | `worker start NAME...` | Object with enabled `workers` settings and `supervisor_pid` (local server coordinator). Human-only, idempotent; queue intent is unchanged. |
@@ -433,10 +437,10 @@ An incompatible or unresponsive owner is an error, not permission to open the
 database directly. [Try it in isolation](install-upgrade.md#try-the-tracking-cli).
 
 Native release archives include `api/openapi.json` (OpenAPI 3.1, document
-1.11.0), `api/client.mjs`, its TypeScript declarations and generated route
+1.12.0), `api/client.mjs`, its TypeScript declarations and generated route
 table. Keep these files together. The server publishes the same contract at
 `/api/v1/openapi.json`. In Node, use `createClient({socketPath})` with the
-private `server/api.sock` and call `serverIdentity()` first (protocol 3).
+private `server/api.sock` and call `serverIdentity()` first (protocol 4).
 The browser's `createClient()` omits private operations. Neither client
 silently retries a mutation.
 
@@ -468,7 +472,7 @@ and delegated rights remain limited to their own endpoints.
 | `resume`, `resume --chat-reply` | `resume`, `chat_reply` | Human / original waiting agent for enabled manual chat only |
 | `sessions`, `run --dry-run`, `run`, `attach`, `send`, `reap` | `runtime.sessions`, `preview`, `launch`, `attach`, `send`, `reap` | Read sessions; attributed preview; write for dispatch (including `--print`); pinned launcher and session checks |
 | `gc --dry-run`, `gc` | `runtime.cleanup_plan`, `cleanup` | Inspect / write; resource ownership and caller terminal protections apply |
-| `queue [list]`, `queue schedule/status/run` | `runtime.queue_list`, `queue_schedule`, `queue_status`, `check` | Read status and plans; write one pass; human for `--watch` |
+| `queue [list]`, `queue schedule/locks/status/run` | `runtime.queue_list`, `queue_schedule`, `queue_locks`, `queue_status`, `check` | Read status and plans; write one pass; human for `--watch` |
 | `queue start/stop/unlock`, `dashboard --revive-queue` | `runtime.start_queue`, `stop_queue`, `unlock_queue`, `revive_queue` | Human; unlock also checks holder liveness |
 | `worker list/status/destination`, `worker tick`, `worker forget` | `runtime.workers`, `worker_status`, `destination`, `selection` (dry run), `tick`, `forget` | Read views; write tick or forget an eligible retired worker |
 | `worker start/stop`, `worker destination --rebind` | `runtime.start_workers`, `stop_workers`, `rebind` | Human; rebind requires a live destination |
@@ -780,6 +784,7 @@ are excluded from the hash:
 - `data.queue_runner.heartbeat_at`
 - `data.queue.runner.heartbeat_at` (the same runner, also exposed under `queue`)
 - `data.queue.supervisor.heartbeat_at`
+- `data.queue.scheduler.operations[].elapsed_ms` (derive live elapsed time from `started_at`)
 - `data.workers[].supervisor.heartbeat_at`
 
 All other snapshot fields participate, including runner and supervisor presence
@@ -797,7 +802,7 @@ Long polling requires the literal `--json` flag: automatic JSON output,
 `TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
 `--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
 Both a change and a timeout return the latest complete snapshot in the ordinary
-`{"ok":true,"schema_version":13,"data":...}` success envelope and exit 0.
+`{"ok":true,"schema_version":14,"data":...}` success envelope and exit 0.
 On timeout the token may be unchanged; no separate timeout result is emitted.
 
 The command uses one read-only database connection, checks SQLite
@@ -1058,6 +1063,38 @@ disabled queue merges.
 
 ## Queue schedule
 
+`trk queue locks --json`, `queue status --json` and `queue schedule --json`
+share `data.scheduler`. The dashboard and human automation view expose
+`queue.scheduler`. `GET /api/v1/scheduler` (generated client `scheduler()`)
+returns the scheduler directly with dashboard read access, not log or
+control privileges. Private protocol 4 clients refuse mismatched listeners.
+
+- `global`, `non_timer` and each named entry of `pools` give `used` and `limit`.
+  Except at concurrency one, a slot is reserved for authenticated timers.
+  A removed pool still in use has limit zero. `counts` reports running gates,
+  queued, scheduled, stalled, blocked (a subset of due waits), and recovery holders.
+- `operations[]` lists each holder in reservation order with `issue_id`,
+  `repository_id`, `wait_id`, `kind`, `gate`, `stage`, `started_at`, `elapsed_ms`,
+  `timeout_ms`, `pool`, `keys` and `recovery`. A recovery fence retains keys
+  without claiming a live slot. Session keys are fingerprinted. A non-gate
+  operation may hold locks without consuming gate capacity.
+- `checks[]` carries `issue_id`, `repository_id`, `wait_id`, `gate`, `phase`,
+  `next_run_at`, `timeout_ms` and the same `admission` as `show ID`'s gated
+  `waiting` object. Repository filters restrict issue rows, not installation
+  capacity or the IDs needed to find a conflicting holder.
+- `admission` gives `keys`, `pool`, `timer`, `stage`, `order` and `blockers`.
+  Each blocker identifies its `kind`, nullable `key` and `holders` (issue IDs).
+  `lock` includes `global` exclusion; `pool_capacity`, `global_capacity` and
+  `deadline_lane` describe distinct slot limits. `fairness` names an earlier
+  skipped contender protecting its keys. `coordinator`, `no_runner`,
+  `missing_pool`, `invalid_request` and `recovery` distinguish other delays.
+  Legitimate contention suppresses overdue warnings only for affected waits.
+  A recovery warning is not permission to replay or unlock an operation.
+- `order` is a one-based due scan order, not a reservation. The coordinator
+  preserves each intake across refills; new contenders follow in priority,
+  next-run instant and ID order. Reconciliation gets first access to its
+  own fence. Unrelated work may start sooner. Future deadlines are not ETAs.
+
 `trk queue schedule --json` returns the standard success envelope with this
 `data` shape:
 
@@ -1065,6 +1102,13 @@ disabled queue merges.
 {
   "at": "2026-11-21T18:02:11Z",
   "runner": null,
+  "scheduler": {
+    "global": {"used": 0, "limit": 2},
+    "non_timer": {"used": 0, "limit": 1},
+    "pools": {"build": {"used": 0, "limit": 1}},
+    "counts": {"running": 0, "queued": 0, "scheduled": 0, "stalled": 0, "blocked": 0, "recovery": 0},
+    "operations": [], "checks": []
+  },
   "running": [],
   "queued": [],
   "scheduled": [],
@@ -1077,18 +1121,13 @@ rules as `dashboard.queue_runner` above, or is null. `running`, `queued`,
 `scheduled` and `stalled` are arrays of executable wait objects.
 Manual waits are excluded.
 
-Each object contains `issue` (issue ID), `title` and the flattened
-[accepted-wait](#accepted-waits) payload, including `repository`, plus live schedule fields:
-`next_run_at`, `due`, `phase`, `queue_position`, `eta_at`, `started_at` and
-`estimated_duration_ms`. Gates retain their accepted identity, typed inputs,
-display schema and optional exact `result`, including last-check evidence.
-They do not acquire shell `condition`, `cwd` or exit-status fields.
-There is no nested `waiting` object. The additional `elapsed_ms` measures physical
-time since the running check started, independently of `TRK_NOW`; it is null for
-non-running checks.
+Each object contains `issue` (issue ID), `repository_id`, `wait_id`, `gate`,
+`phase`, `due`, `next_run_at`, `started_at`, `elapsed_ms`, `timeout_ms` and
+`admission`. Elapsed time uses physical time, independently of `TRK_NOW`;
+it is null for non-running checks.
 
-Scheduled entries sort by `next_run_at`, then issue ID. Other groups use queue
-priority order for display, not as a promise of execution order. Without a live
+Scheduled entries sort by `next_run_at`, then issue ID. Running entries use
+admission order, and due entries use scan order. Without a live
 runner, due gates are stalled and both `running` and `queued` are empty.
 Future gates remain scheduled.
 
@@ -1211,7 +1250,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 13,
+  "schema_version": 14,
   "error": {
     "code": "blocked",
     "message": "9xaj2 is blocked by 04kq7",

@@ -2,11 +2,11 @@
   "openapi": "3.1.0",
   "info": {
     "title": "trk local API",
-    "version": "1.11.0",
+    "version": "1.12.0",
     "description": "Use a bearer at its exact paired loopback or Tailscale HTTPS origin (Origin required for writes). Pairing can authorize code execution on the host. Private sockets use Host: localhost and no Origin. Only the local server socket also supports API calls, including reads with filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
   },
   "security": [{"session": []}],
-  "x-anonymous-socket-reads": ["sessions","runs","gates","dashboard","navigation","savedView","issue","activity","events","openapi"],
+  "x-anonymous-socket-reads": ["sessions","runs","gates","dashboard","scheduler","navigation","savedView","issue","activity","events","openapi"],
   "paths": {
     "/api/v1/tracking/session": {
       "post": {
@@ -47,7 +47,7 @@
         "responses": {"200": {"description": "Current owner", "content": {"application/json": {"schema": {
           "type": "object", "required": ["binary","protocol","installation","storage","console","home","database","user","instance","origin"],
           "properties": {
-            "binary": {"type":"string"}, "protocol": {"type":"integer","const":3}, "installation": {"type":"string"}, "storage": {"type":"integer"}, "console": {"type":"integer"},
+            "binary": {"type":"string"}, "protocol": {"type":"integer","const":4}, "installation": {"type":"string"}, "storage": {"type":"integer"}, "console": {"type":"integer"},
             "home": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}}, "database": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}},
             "user": {"type":["string","null"]}, "instance": {"type":"string","format":"uuid"}, "origin": {"type":"string","format":"uri"}
           }
@@ -61,17 +61,22 @@
         "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "412":{"description":"Missing or different instance"}}
       }
     },
+    "/api/v1/scheduler": {
+      "get": {
+        "operationId": "scheduler", "summary": "Installation-wide resource use and gate admission. Read-only; no logs, actions or handler configuration.",
+        "responses": {"200": {"description": "Current scheduler snapshot", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SchedulerSnapshot"}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
     "/api/v1/automation": {
       "get": {
         "operationId": "automation", "summary": "Paired human only. Read installation-wide intent, liveness and selection without enabling or running anything.",
         "responses": {"200": {"description": "Gate schedule and latest 20 gate attempts, including incomplete attempts. Revisions are opaque and target-specific.", "content": {"application/json": {"schema": {
           "type": "object", "required": ["revision", "queue", "pause", "no_gc", "schedule", "attempts", "workers"], "properties": {
             "revision": {"type": "string"}, "pause": {"type": "string"}, "no_gc": {"type": "boolean"},
-            "queue": {"allOf": [{"$ref": "#/components/schemas/AutomationState"}], "properties": {
-              "runner": {"type": ["object", "null"]}, "supervisor": {"type": ["object", "null"]}
-            }},
-            "schedule": {"type": "array", "items": {"type": "object", "required": ["issue","wait_id","gate","phase"], "properties": {
-              "issue": {"type": "string"}, "wait_id": {"type": "string"}, "gate": {"type": "string"}, "phase": {"enum": ["running","queued","stalled","scheduled"]},
+            "queue": {"$ref": "#/components/schemas/QueueState"},
+            "schedule": {"type": "array", "items": {"type": "object", "required": ["issue","wait_id","gate","phase","admission","title","position","next_run_at","eta_at","started_at","interval_seconds","timeout_ms"], "properties": {
+              "issue": {"type": "string"}, "wait_id": {"type": "string"}, "gate": {"type": "string"}, "phase": {"$ref": "#/components/schemas/CheckPhase"},
+              "admission": {"$ref": "#/components/schemas/Admission"},
               "position": {"type": ["integer","null"]}, "next_run_at": {"type": ["string","null"]}, "eta_at": {"type": ["string","null"]}, "started_at": {"type": ["string","null"]},
               "title": {"type": "string"}, "interval_seconds": {"type": "integer"}, "timeout_ms": {"type": "integer"}
             }}},
@@ -367,7 +372,7 @@
       "RuntimeQuery":{"description":"Requires a private grant with caller context. Returns RuntimeProjection on success.","type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
         "sessions":{"$ref":"#/components/schemas/Empty"},
         "preview":{"$ref":"#/components/schemas/RuntimeLaunch"},
-        "queue_list":{"$ref":"#/components/schemas/Empty"},"queue_schedule":{"$ref":"#/components/schemas/Empty"},"queue_status":{"$ref":"#/components/schemas/Empty"},
+        "queue_list":{"$ref":"#/components/schemas/Empty"},"queue_locks":{"$ref":"#/components/schemas/Empty"},"queue_schedule":{"$ref":"#/components/schemas/Empty"},"queue_status":{"$ref":"#/components/schemas/Empty"},
         "workers":{"type":"object","additionalProperties":false,"properties":{"repo":{"$ref":"#/components/schemas/OptionalText"}}},
         "worker_status":{"$ref":"#/components/schemas/RuntimeWorker"},"destination":{"$ref":"#/components/schemas/RuntimeWorker"},"selection":{"$ref":"#/components/schemas/RuntimeWorker"},
         "cleanup_plan":{"$ref":"#/components/schemas/RuntimeCleanup"},
@@ -500,6 +505,48 @@
           {"required":["outcome","terminal"],"properties":{"outcome":{"type":"string"},"terminal":{"$ref":"#/components/schemas/OptionalText"}}}
         ]}
       }},
+      "QueueState": {"allOf": [{"$ref": "#/components/schemas/AutomationState"}], "required": ["scheduler","runner","supervisor"], "properties": {
+        "scheduler": {"$ref": "#/components/schemas/SchedulerSnapshot"},
+        "runner": {"type": ["object","null"]}, "supervisor": {"type": ["object","null"]}
+      }},
+      "SchedulerSnapshot": {"type": "object", "required": ["global","non_timer","pools","counts","operations","checks"], "properties": {
+        "global": {"$ref": "#/components/schemas/Usage"}, "non_timer": {"$ref": "#/components/schemas/Usage"},
+        "pools": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/Usage"}},
+        "counts": {"type": "object", "required": ["running","queued","scheduled","stalled","blocked","recovery"], "properties": {
+          "running": {"type": "integer"}, "queued": {"type": "integer"}, "scheduled": {"type": "integer"},
+          "stalled": {"type": "integer"}, "blocked": {"type": "integer"}, "recovery": {"type": "integer"}
+        }},
+        "operations": {"type": "array", "items": {"$ref": "#/components/schemas/SchedulerOperation"}},
+        "checks": {"type": "array", "items": {"$ref": "#/components/schemas/ScheduledGate"}}
+      }},
+      "Usage": {"type": "object", "required": ["used","limit"], "properties": {
+        "used": {"type": "integer"}, "limit": {"type": "integer", "description": "Zero for a removed pool"}
+      }},
+      "SchedulerOperation": {"type": "object", "required": ["issue_id","repository_id","wait_id","kind","gate","stage","started_at","elapsed_ms","timeout_ms","pool","keys","recovery"], "properties": {
+        "issue_id": {"type": "string"}, "repository_id": {"$ref": "#/components/schemas/OptionalText"}, "wait_id": {"$ref": "#/components/schemas/OptionalText"},
+        "kind": {"enum": ["gate","resume","send","gc"]}, "gate": {"$ref": "#/components/schemas/OptionalText"}, "stage": {"type": "string"},
+        "started_at": {"$ref": "#/components/schemas/OptionalText"}, "elapsed_ms": {"type": ["integer","null"]}, "timeout_ms": {"type": ["integer","null"]},
+        "pool": {"$ref": "#/components/schemas/OptionalText"}, "keys": {"$ref": "#/components/schemas/Names"}, "recovery": {"type": "boolean"}
+      }},
+      "CheckPhase": {"enum": ["running","queued","stalled","scheduled"]},
+      "ScheduledGate": {"type": "object", "required": ["issue_id","repository_id","wait_id","gate","phase","next_run_at","timeout_ms","admission"], "properties": {
+        "issue_id": {"type": "string"}, "repository_id": {"$ref": "#/components/schemas/OptionalText"}, "wait_id": {"type": "string"}, "gate": {"type": "string"},
+        "phase": {"$ref": "#/components/schemas/CheckPhase"}, "next_run_at": {"$ref": "#/components/schemas/OptionalText"}, "timeout_ms": {"type": "integer"},
+        "admission": {"$ref": "#/components/schemas/Admission"}
+      }},
+      "Admission": {"type": "object", "required": ["pool","keys","timer","order","blockers","stage"], "properties": {
+        "pool": {"$ref": "#/components/schemas/OptionalText"}, "keys": {"$ref": "#/components/schemas/Names"}, "timer": {"type": "boolean"},
+        "order": {"type": ["integer","null"], "minimum": 1, "description": "One-based due scan order, not a serial start estimate"},
+        "blockers": {"type": "array", "items": {"$ref": "#/components/schemas/AdmissionBlocker"}}, "stage": {"$ref": "#/components/schemas/OptionalText"}
+      }},
+      "AdmissionBlocker": {"type": "object", "required": ["kind","key","holders"], "properties": {
+        "kind": {"enum": ["lock","global_capacity","deadline_lane","pool_capacity","missing_pool","fairness","recovery","no_runner","coordinator","invalid_request"]},
+        "key": {"$ref": "#/components/schemas/OptionalText"}, "holders": {"$ref": "#/components/schemas/Names", "description": "Issue IDs, including holders outside the selected repository"}
+      }},
+      "Waiting": {"type": ["object","null"], "required": ["wait_id"], "properties": {
+        "wait_id": {"type": "string"}, "gate": {"type": "string"}, "phase": {"anyOf": [{"$ref": "#/components/schemas/CheckPhase"},{"type": "null"}]},
+        "next_run_at": {"$ref": "#/components/schemas/OptionalText"}, "admission": {"$ref": "#/components/schemas/Admission"}
+      }},
       "AutomationState": {"type": "object", "required": ["enabled","status","set_at","set_by","last_failure"], "properties": {
         "enabled": {"type": "boolean"}, "status": {"type": "string"}, "set_at": {"type": ["string","null"]}, "set_by": {"type": ["string","null"]},
         "last_failure": {"type": ["object","null"], "properties": {"at": {"type": "string"}, "message": {"type": "string"}, "next_retry_at": {"type": ["string","null"]}, "consecutive_failures": {"type": "integer"}}}
@@ -518,7 +565,7 @@
         "claim_authority": {"type": "string"}, "terminal_presence": {"type": ["boolean", "null"]}, "harness_ready": {"type": ["boolean", "null"]},
         "launcher": {"type": ["string", "null"]}, "terminal": {"type": ["string", "null"]},
         "rex": {"type": ["object", "null"], "properties": {"registered": {"type": "boolean"}, "block_id": {"type": ["string", "null"]}}},
-        "waiting": {"type": ["object", "null"]}, "delivery": {"type": "object"}, "result": {"type": "object"}
+        "waiting": {"$ref": "#/components/schemas/Waiting"}, "delivery": {"type": "object"}, "result": {"type": "object"}
       }},
       "RunTarget": {"type": "object", "required": ["issue", "run_id", "generation"], "properties": {
         "issue": {"type": "string"}, "run_id": {"type": "string"}, "generation": {"type": "integer"}
@@ -576,7 +623,7 @@
       }},
       "Issue": {
         "type": "object", "required": ["id", "title", "state", "priority"],
-        "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "state": {"type": "string"}, "priority": {"type": "string"}, "epic": {"type": ["string", "null"]}, "repository": {"type": ["object", "null"]}}
+        "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "state": {"type": "string"}, "priority": {"type": "string"}, "epic": {"type": ["string", "null"]}, "repository": {"type": ["object", "null"]}, "waiting": {"$ref": "#/components/schemas/Waiting"}}
       },
       "Navigation": {
         "type": "object", "required": ["issues", "edges", "epics", "views"],
@@ -611,7 +658,7 @@
           "repositories": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "primary_root": {"type": "string"}}}},
           "epic_totals": {"type": "object", "additionalProperties": {"type": "integer"}},
           "epics_by_repository": {"type": "object", "description": "Epic names by repository ID (or 'none' for independent work), including closed issues", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
-          "activity": {"$ref": "#/components/schemas/Events"}, "queue": {"type": "object"}, "workers": {"type": "array", "items": {"type": "object"}}
+          "activity": {"$ref": "#/components/schemas/Events"}, "queue": {"$ref": "#/components/schemas/QueueState"}, "workers": {"type": "array", "items": {"type": "object"}}
         }
       }
     }

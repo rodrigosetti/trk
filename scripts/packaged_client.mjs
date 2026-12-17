@@ -8,6 +8,9 @@ const { createClient, apiVersion } = await import(pathToFileURL(modulePath));
 const api = createClient({ socketPath: '.trk/server/api.sock' });
 const owner = await api.serverIdentity();
 assert.equal((await api.openapi()).info.version, apiVersion);
+const scheduler = await api.scheduler();
+assert.equal(scheduler.global.used, 0);
+assert.deepEqual(scheduler, (await api.dashboard()).queue.scheduler);
 const headers = { 'If-Match': JSON.stringify(owner.instance) };
 const grant = () => api.trackingSession({ ...headers, body: {
   actor: process.env.TRK_ACTOR, context: { cwd: process.cwd() },

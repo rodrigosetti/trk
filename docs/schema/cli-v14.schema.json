@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "trk CLI JSON v13",
+  "title": "trk CLI JSON v14",
   "description": "The --json envelope. Validate command data separately against the relevant named definitions. JSONL successes and raw output do not use this envelope.",
   "type": "object",
   "required": ["ok", "schema_version"],
   "properties": {
-    "schema_version": { "const": 13 },
+    "schema_version": { "const": 14 },
     "ok": { "type": "boolean" }
   },
   "oneOf": [
@@ -13,6 +13,37 @@
     { "properties": { "ok": { "const": false }, "data": false, "error": { "$ref": "#/$defs/error" } }, "required": ["error"] }
   ],
   "$defs": {
+    "usage": {
+      "type": "object", "required": ["used", "limit"],
+      "properties": {"used": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 0}}
+    },
+    "admission": {
+      "type": "object", "required": ["pool", "keys", "timer", "order", "blockers", "stage"],
+      "properties": {
+        "pool": {"type": ["string","null"]}, "stage": {"type": ["string","null"]},
+        "keys": {"type": "array", "items": {"type": "string"}}, "timer": {"type": "boolean"},
+        "order": {"type": ["integer","null"], "minimum": 1},
+        "blockers": {"type": "array", "items": {"type": "object", "required": ["kind","key","holders"], "properties": {
+          "kind": {"enum": ["lock","global_capacity","deadline_lane","pool_capacity","missing_pool","fairness","recovery","no_runner","coordinator","invalid_request"]},
+          "key": {"type": ["string","null"]}, "holders": {"type": "array", "items": {"$ref": "#/$defs/id"}}
+        }}}
+      }
+    },
+    "scheduler": {
+      "type": "object", "required": ["global","non_timer","pools","counts","operations","checks"],
+      "properties": {
+        "global": {"$ref": "#/$defs/usage"}, "non_timer": {"$ref": "#/$defs/usage"},
+        "pools": {"type": "object", "additionalProperties": {"$ref": "#/$defs/usage"}},
+        "counts": {"type": "object", "required": ["running","queued","scheduled","stalled","blocked","recovery"], "additionalProperties": {"type":"integer","minimum":0}},
+        "operations": {"type":"array", "items": {"type":"object", "required":["issue_id","repository_id","wait_id","kind","gate","stage","started_at","elapsed_ms","timeout_ms","pool","keys","recovery"], "properties": {
+          "issue_id": {"$ref":"#/$defs/id"}, "kind":{"enum":["gate","resume","send","gc"]}, "recovery":{"type":"boolean"},
+          "keys":{"type":"array","items":{"type":"string"}}, "stage":{"type":"string"}
+        }}},
+        "checks": {"type":"array", "items": {"type":"object", "required":["issue_id","repository_id","wait_id","gate","phase","next_run_at","timeout_ms","admission"], "properties": {
+          "issue_id":{"$ref":"#/$defs/id"}, "phase":{"enum":["running","queued","scheduled","stalled"]}, "admission":{"$ref":"#/$defs/admission"}
+        }}}
+      }
+    },
     "id": {
       "type": "string",
       "minLength": 1,

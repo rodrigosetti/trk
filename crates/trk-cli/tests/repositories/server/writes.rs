@@ -11,6 +11,8 @@ use super::*;
 mod automation;
 #[path = "issues.rs"]
 mod issues;
+#[path = "scheduler.rs"]
+mod scheduler;
 #[path = "sessions.rs"]
 pub(super) mod sessions;
 

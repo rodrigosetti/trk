@@ -5,7 +5,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use axum::routing::post;
 use serde_json::{Value, json};
 use trk_core::Ctx;
-use trk_core::dashboard::{CheckPhase, QueueState};
+use trk_core::dashboard::{CheckPhase, CheckSchedule, QueueState};
+use trk_core::scheduler::Admission;
 use trk_core::waits::{GateEvidence, WaitPayload};
 
 use super::*;
@@ -15,6 +16,7 @@ use crate::worker::console as workers;
 
 pub(super) fn router() -> Router<Service> {
     Router::new()
+        .route("/api/v1/scheduler", get(scheduler))
         .route("/api/v1/automation", get(index))
         .route("/api/v1/automation/log", get(log))
         .route("/api/v1/automation/actions", post(action))
@@ -39,6 +41,7 @@ struct Schedule {
     wait_id: String,
     gate: String,
     phase: Option<CheckPhase>,
+    admission: Admission,
     position: Option<usize>,
     next_run_at: Option<String>,
     eta_at: Option<String>,
@@ -47,8 +50,7 @@ struct Schedule {
     timeout_ms: u64,
 }
 
-fn schedule(c: &Ctx) -> Result<Vec<Schedule>> {
-    let mut schedule = c.check_schedule()?;
+fn schedule(c: &Ctx, mut schedule: CheckSchedule) -> Result<Vec<Schedule>> {
     let mut rows = Vec::new();
     for issue in c.check_queue(true)? {
         let wait = schedule
@@ -65,6 +67,7 @@ fn schedule(c: &Ctx) -> Result<Vec<Schedule>> {
             wait_id: accepted.wait_id,
             gate: gate.gate,
             phase: wait.phase,
+            admission: wait.admission.expect("gated wait admission"),
             position: wait.queue_position,
             next_run_at: wait.next_check_at,
             started_at: wait.started_at,
@@ -176,6 +179,20 @@ fn queue_revision(env: &Env, c: &Ctx, queue: &QueueState) -> Result<String> {
 #[serde(deny_unknown_fields)]
 struct NoOptions {}
 
+async fn scheduler(
+    State(service): State<Service>,
+    Query(_): Query<NoOptions>,
+) -> Result<Response, Failure> {
+    service
+        .call(|reader| {
+            reader.snapshot_env()?;
+            reader
+                .store
+                .read(None, |c| Ok(json(encode(&c.check_schedule()?.scheduler)?)))
+        })
+        .await
+}
+
 async fn index(
     State(service): State<Service>,
     Extension(Access(session)): Extension<Access>,
@@ -192,7 +209,8 @@ async fn index(
                     actor: None,
                     ..*c
                 };
-                let mut queue = c.queue()?;
+                let checks = c.check_schedule()?;
+                let mut queue = c.queue_from_schedule(&checks)?;
                 if let Some(failure) = &mut queue.last_failure {
                     failure.message = redact_log(&env, &failure.message);
                 }
@@ -201,7 +219,7 @@ async fn index(
                     revision: queue_revision(&env, c, &queue)?,
                     pause,
                     no_gc: no_gc || !env.user.check.gc,
-                    schedule: schedule(c)?,
+                    schedule: schedule(c, checks)?,
                     attempts: attempts(c)?,
                     workers: workers::inventory(&env, c)?,
                     queue,

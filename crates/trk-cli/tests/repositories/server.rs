@@ -273,6 +273,7 @@ fn pairing_is_single_use_same_origin_and_home_bound() {
     let (_server, other_origin) = serve(&other);
     for path in [
         "dashboard",
+        "scheduler",
         "issues/00001",
         "activity",
         "events",

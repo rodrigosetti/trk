@@ -955,7 +955,7 @@ fn waiting_status(w: &Value) -> String {
     if w["kind"] != "gated" {
         return "needs a human".into();
     }
-    match w["phase"].as_str() {
+    let mut status = match w["phase"].as_str() {
         Some("running") => w["started_at"]
             .as_str()
             .and_then(|t| t.parse::<jiff::Timestamp>().ok())
@@ -965,7 +965,7 @@ fn waiting_status(w: &Value) -> String {
             })
             .unwrap_or_else(|| "running".into()),
         Some("queued") => "queued".into(),
-        Some("stalled") => "due · no runner".into(),
+        Some("stalled") => "stalled".into(),
         _ => match w["next_run_at"]
             .as_str()
             .or_else(|| w["schedule"]["next_check_at"].as_str())
@@ -975,7 +975,13 @@ fn waiting_status(w: &Value) -> String {
             }
             _ => "due · no runner".into(),
         },
+    };
+    if let Some(admission) = w.get("admission").filter(|a| !a.is_null()) {
+        let admission = serde::Deserialize::deserialize(admission)
+            .expect("waiting admission is a scheduler projection");
+        crate::check::admission_state(&mut status, &admission);
     }
+    status
 }
 
 fn short(s: &str, n: usize) -> String {

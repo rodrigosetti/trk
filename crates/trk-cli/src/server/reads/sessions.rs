@@ -35,10 +35,8 @@ async fn operator_access(
 async fn index(State(service): State<Service>) -> Result<Response, Failure> {
     service
         .call(|r| {
-            Ok(json(encode(&run::session_rows(
-                &r.env.reload()?,
-                &r.store,
-            )?)?))
+            let env = r.snapshot_env()?;
+            Ok(json(encode(&run::session_rows(&env, &r.store)?)?))
         })
         .await
 }
@@ -49,7 +47,7 @@ async fn history(
     Extension(Access(session)): Extension<Access>,
 ) -> Result<Response, Failure> {
     service.call(move |r| {
-        let env = r.env.reload()?;
+        let env = r.snapshot_env()?;
         r.store.read(None, |c| {
             let issue = c.issue(&c.resolve_id(&id)?)?;
             let claim = c.session_claim(&id)?;

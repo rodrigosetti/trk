@@ -225,6 +225,8 @@ pub(crate) fn status(env: &Env) -> Result<Out> {
             ));
         }
     }
+    text.push('\n');
+    super::schedule::describe(&mut text, &queue.scheduler);
     Ok(Out::Text(text, data))
 }
 

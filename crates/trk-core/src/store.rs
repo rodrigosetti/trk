@@ -20,6 +20,8 @@ pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
 
 #[derive(Debug, Clone)]
 pub struct StoreOpts {
+    /// Installation limits, never a repository's replacement declaration.
+    pub queue: crate::config::CheckSection,
     /// Fixed clock for tests (`TRK_NOW`).
     pub now: Option<jiff::Timestamp>,
     /// Lease given to agent claims and renewed on each write.
@@ -52,6 +54,7 @@ pub struct StoreOpts {
 impl Default for StoreOpts {
     fn default() -> Self {
         StoreOpts {
+            queue: Default::default(),
             now: None,
             agent_lease: jiff::SignedDuration::from_mins(30),
             check_interval: jiff::SignedDuration::from_mins(5),

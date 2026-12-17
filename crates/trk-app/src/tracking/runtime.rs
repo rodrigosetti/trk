@@ -25,6 +25,7 @@ pub enum Query {
     Preview(Launch),
     QueueList {},
     QueueSchedule {},
+    QueueLocks {},
     QueueStatus {},
     Workers {
         repo: Option<PathBuf>,

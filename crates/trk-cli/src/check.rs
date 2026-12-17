@@ -12,7 +12,7 @@ pub(crate) mod scheduler;
 mod view;
 mod watch;
 
-pub(crate) use schedule::schedule;
+pub(crate) use schedule::{admission_state, locks, schedule};
 pub(crate) use view::CheckView;
 use view::{CheckExecution, CheckOutcome, CheckPreview};
 
@@ -1349,12 +1349,19 @@ pub fn list(env: &Env) -> Result<Out> {
     } else {
         let mut table = comfy_table::Table::new();
         table.load_style(comfy_table::presets::NOTHING);
-        table.set_header(["ISSUE", "WAIT", "REASON", "NEXT RUN", "LAST CHECK"]);
+        table.set_header(["ISSUE", "WAIT", "REASON", "NEXT RUN", "LAST CHECK", "QUEUE"]);
         for issue in &issues {
             let waiting = issue
                 .waiting
                 .as_ref()
                 .expect("waiting issue has waiting details");
+            let mut state = String::new();
+            if let Some(phase) = waiting.phase {
+                state.push_str(phase.as_str());
+            }
+            if let Some(admission) = &waiting.admission {
+                schedule::admission_state(&mut state, admission);
+            }
             table.add_row([
                 issue.id.as_str(),
                 match waiting.accepted.as_ref().map(|wait| &wait.payload) {
@@ -1364,6 +1371,7 @@ pub fn list(env: &Env) -> Result<Out> {
                 waiting.reason.as_deref().unwrap_or(""),
                 waiting.next_check_at.as_deref().unwrap_or(""),
                 waiting.last_check_at.as_deref().unwrap_or(""),
+                &state,
             ]);
         }
         text.push_str(&table.to_string());

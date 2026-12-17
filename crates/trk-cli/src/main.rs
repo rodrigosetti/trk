@@ -738,6 +738,8 @@ enum QueueCmd {
     List,
     /// Show the whole check schedule without acquiring the queue or running anything
     Schedule,
+    /// Inspect held keys, capacity, blocked gates and recovery without changing the queue
+    Locks,
     /// Enable checks on every local server start, including automatic merges (human only)
     Start {
         /// Maximum idle interval and cleanup cadence
@@ -749,7 +751,7 @@ enum QueueCmd {
     },
     /// Disable automatic checks across restarts and stop local watchers (human only)
     Stop,
-    /// Inspect desired enablement, runner identity, timing, log and last failure
+    /// Inspect enablement, runner, capacity, operations, log and last failure
     Status,
     /// Print the runner log, optionally following new output
     Log {

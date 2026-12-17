@@ -48,6 +48,16 @@ fn automation_rejects_agents_stale_reviews_and_path_or_command_inputs() {
     assert_eq!(initial["workers"][0]["enabled"], false);
     assert_eq!(initial["queue"]["enabled"], false);
     assert!(!local(&e, "dashboard").to_string().contains("log_path"));
+    let scheduler = request(&mut curl(&e, SOCKET, "scheduler"), agent, 200);
+    assert_eq!(scheduler, initial["queue"]["scheduler"]);
+    assert_eq!(scheduler, local(&e, "dashboard")["queue"]["scheduler"]);
+    assert_eq!(scheduler["global"]["used"], 0);
+    assert_eq!(scheduler["operations"], json!([]));
+    request(
+        &mut curl(&e, SOCKET, "scheduler?path=/tmp/other"),
+        agent,
+        400,
+    );
     for path in ["automation", "automation/log"] {
         request(&mut curl(&e, SOCKET, path), agent, 403);
         request(
@@ -318,6 +328,17 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
     assert_eq!(state["queue"]["runner"]["running"][0]["issue_id"], "00002");
     assert_eq!(state["schedule"].as_array().unwrap().len(), 1);
     assert_eq!(state["schedule"][0]["phase"], "running");
+    let scheduler = local(&e, "scheduler");
+    assert!(!scheduler.to_string().contains("not-for-browser"));
+    assert_eq!(scheduler["operations"][0]["issue_id"], "00002");
+    assert_eq!(scheduler["checks"], state["queue"]["scheduler"]["checks"]);
+    let admission = &scheduler["checks"][0]["admission"];
+    assert!(admission.is_object());
+    assert_eq!(admission, &state["schedule"][0]["admission"]);
+    assert_eq!(
+        admission,
+        &local(&e, "issues/00002")["waiting"]["admission"]
+    );
     assert_eq!(
         state["attempts"][0]["result"]["evidence"]["observation"]["receipt"]["bindings"]["wait_id"],
         state["schedule"][0]["wait_id"]

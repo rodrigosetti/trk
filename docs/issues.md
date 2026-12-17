@@ -122,7 +122,7 @@ reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a c
 managed session reacquire its old authority.
 
 For structured results, pass `--json` (or `--format pretty|json|jsonl` to choose
-a format). The [JSON API](json.md) uses `schema_version: 13`; command errors
+a format). The [JSON API](json.md) uses `schema_version: 14`; command errors
 include a stable `code`, an optional `hint`, and exit codes 1–5. Parser errors,
 help, SVG graphs, raw queue logs and watch progress are not JSON envelopes.
 

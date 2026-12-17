@@ -950,6 +950,57 @@ fn timer_at(f: &Fixture, now: &str, args: &[&str]) -> Value {
 }
 
 #[test]
+fn overdue_timer_keeps_its_lane_and_warning_during_unrelated_work() {
+    let f = timer_fixture();
+    timer_at(
+        &f,
+        "2026-12-01T00:00:00Z",
+        &[
+            "wait",
+            &f.id,
+            "--gate",
+            "timer",
+            "--param",
+            "after=\"1s\"",
+            "--reason",
+            "Resume",
+        ],
+    );
+    let mut store = f.store();
+    store.opts.now = Some("2026-12-01T00:05:00Z".parse().unwrap());
+    store.opts.queue.concurrency = 2;
+    let pid = i64::from(std::process::id());
+    store.write(ACTOR, false, |c| {
+        let id = "bv11d";
+        c.create(trk_core::ops::NewIssue {id: Some(id.into()), title: "Build".into(), ..Default::default()})?;
+        c.claim(id, Default::default())?;
+        c.wait_gated(id, "Build", trk_core::waits::GatedWait {
+            gate: "compile".into(), definition_fingerprint: "fixture".into(),
+            inputs: json!({}), context: json!({}), handler: json!({}), display: Default::default(),
+            schedule: trk_core::waits::GateSchedule {interval_seconds: 300, timeout_ms: 600000,
+                next_check_at: c.ts(), deadline: None},
+            purpose: trk_core::waits::GatePurpose::Completion, on_pass: trk_core::model::OnPass::Close,
+            obligations: json!({"requirements":{"locks":[],"locks_defaulted":false,"pool":"build"}}),
+        })?;
+        c.check_lock_take(pid, trk_core::system::hostname())?;
+        c.reserve_execution(id, trk_core::execution::Kind::Gate, c.accepted_wait(id)?.as_ref())?;
+        Ok(())
+    }).unwrap();
+    let dash = store
+        .read(None, |c| c.dashboard(0, &|_, _, _| None))
+        .unwrap();
+    let timer = dash.issues.iter().find(|row| row.id == f.id).unwrap();
+    let admission = timer.waiting.as_ref().unwrap().admission.as_ref().unwrap();
+    assert!(admission.timer && admission.blockers.is_empty());
+    assert!(
+        timer
+            .attention
+            .iter()
+            .any(|reason| reason.contains("overdue"))
+    );
+}
+
+#[test]
 fn unassociated_timer_acceptance_and_wake_do_not_consult_git() {
     let f = timer_fixture();
     f.write("git", "#!/bin/sh\ntouch \"$TRK_HOME/git-called\"\nexit 1\n");

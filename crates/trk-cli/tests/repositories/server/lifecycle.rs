@@ -213,6 +213,7 @@ fn mismatches_never_receive_a_stop_or_disclose_peer_content() {
     lock.try_lock().unwrap();
     for (field, value) in [
         ("binary", json!("secret-version")),
+        ("protocol", json!(3)),
         ("protocol", json!(99)),
         ("installation", json!("99")),
         ("storage", json!(999)),

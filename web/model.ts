@@ -1,3 +1,5 @@
+import type { Admission, SchedulerSnapshot } from './client.mjs';
+
 export const groups = [
   ['attention', 'Needs you'], ['running', 'In flight'], ['waiting', 'Waiting'],
   ['ready', 'Ready'], ['blocked', 'Blocked'],
@@ -28,6 +30,7 @@ interface Issue extends Edge {
   epic: string | null;
   waiting: {
     wait_id: string; pending_work: string; gate?: string; phase?: string; next_run_at?: string;
+    admission?: Admission;
     on_pass?: string; result?: Result;
   } | null;
 }
@@ -61,12 +64,13 @@ interface RunningCheck {
 export interface Automation {
   revision: string; pause: string; no_gc: boolean;
   queue: Intent & {
+    scheduler: SchedulerSnapshot;
     runner: { pid: number; host: string | null; next_pass_at: string | null; last_pass_finished_at: string | null;
       running: RunningCheck[] } | null;
     supervisor: { pid: number; host: string } | null;
   };
   workers: Worker[];
-  schedule: { issue: string; title: string; wait_id: string; gate: string; phase: string;
+  schedule: { issue: string; title: string; wait_id: string; gate: string; phase: string; admission: Admission;
     next_run_at: string | null; started_at: string | null; interval_seconds: number; timeout_ms: number }[];
   attempts: { issue: string; gate: string; wait_id: string; attempt_id: string; started_at: string;
     result: { result_id: string; finished_at: string; evidence: Result['evidence'];
@@ -79,6 +83,7 @@ export interface Snapshot {
   epic_totals: Record<string, number>;
   epics_by_repository: Record<string, string[]>;
   queue: {
+    scheduler: SchedulerSnapshot;
     status: string; enabled: boolean; last_failure: unknown;
     runner: { busy: boolean; running: RunningCheck[]; next_pass_at: string | null } | null;
   };

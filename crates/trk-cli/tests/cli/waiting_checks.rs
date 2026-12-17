@@ -832,9 +832,32 @@ fn schedule_text(e: &Env) -> String {
 
 fn assert_schedule_waiting(e: &Env, check: &Value) {
     let show = e.ok(&["show", check["issue"].as_str().unwrap()]);
-    assert_eq!(check["title"], show["title"]);
-    for (field, value) in show["waiting"].as_object().unwrap() {
-        assert_eq!(&check[field], value, "shared waiting field {field}");
+    let waiting = &show["waiting"];
+    assert_eq!(check["repository_id"], show["repository"]["id"]);
+    for field in [
+        "gate",
+        "wait_id",
+        "phase",
+        "due",
+        "next_run_at",
+        "started_at",
+        "admission",
+    ] {
+        assert_eq!(
+            &check[field], &waiting[field],
+            "shared waiting field {field}"
+        );
+    }
+    assert_eq!(check["timeout_ms"], waiting["schedule"]["timeout_ms"]);
+    for field in [
+        "handler",
+        "context",
+        "inputs",
+        "pending_work",
+        "repository",
+        "result",
+    ] {
+        assert!(check.get(field).is_none(), "leaked {field}");
     }
 }
 
@@ -875,15 +898,14 @@ fn schedule_without_runner_is_read_only_and_excludes_human_waits() {
     assert_eq!(schedule["stalled"][0]["issue"], due);
     assert_eq!(schedule["stalled"][0]["phase"], "stalled");
     assert_eq!(schedule["stalled"][0]["due"], true);
-    assert!(schedule["stalled"][0]["eta_at"].is_null());
+    assert_eq!(
+        schedule["stalled"][0]["admission"]["blockers"][0]["kind"],
+        "no_runner"
+    );
     assert!(schedule["stalled"][0]["elapsed_ms"].is_null());
     assert_eq!(schedule["scheduled"].as_array().unwrap().len(), 1);
     assert_eq!(schedule["scheduled"][0]["issue"], future);
     assert_eq!(schedule["scheduled"][0]["phase"], "scheduled");
-    assert_eq!(
-        schedule["scheduled"][0]["result"]["evidence"]["observation"]["outcome"],
-        "pending"
-    );
     assert_eq!(schedule["scheduled"][0]["due"], false);
     assert_eq!(
         schedule["scheduled"][0]["next_run_at"],
@@ -891,6 +913,11 @@ fn schedule_without_runner_is_read_only_and_excludes_human_waits() {
     );
     for field in ["stalled", "scheduled"] {
         assert_schedule_waiting(&e, &schedule[field][0]);
+    }
+    let locks = e.ok(&["queue", "locks"]);
+    assert_eq!(locks["scheduler"], schedule["scheduler"]);
+    for output in [&locks, &schedule] {
+        assert!(!output.to_string().contains("schedule-must-not-run"));
     }
     let pretty = schedule_text(&e);
     for text in [
@@ -945,8 +972,7 @@ fn schedule_idle_watcher_displays_priority_order_without_promising_start_times()
         let check = &schedule["queued"][index];
         assert_eq!(check["issue"], *id);
         assert_eq!(check["phase"], "queued");
-        assert!(check["queue_position"].is_null());
-        assert!(check["eta_at"].is_null());
+        assert_eq!(check["admission"]["order"], index + 1);
         assert!(check["elapsed_ms"].is_null());
         assert_schedule_waiting(&e, check);
     }
@@ -1010,10 +1036,18 @@ fn schedule_busy_one_shot_reports_elapsed_and_leaves_queued_checks_alone() {
     let measured = started.as_millisecond() + check["elapsed_ms"].as_i64().unwrap();
     assert!((before..=after).contains(&measured));
     assert_eq!(schedule["queued"][0]["issue"], queued);
-    assert!(schedule["queued"][0]["queue_position"].is_null());
-    assert!(schedule["queued"][0]["eta_at"].is_null());
+    let blockers = schedule["queued"][0]["admission"]["blockers"]
+        .as_array()
+        .unwrap();
+    assert!(blockers.iter().any(|b| {
+        b["kind"] == "lock"
+            && b["holders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == &running)
+    }));
     assert_eq!(schedule["scheduled"][0]["issue"], future);
-    assert!(schedule["scheduled"][0]["eta_at"].is_null());
     assert_schedule_waiting(&e, check);
     assert_schedule_waiting(&e, &schedule["queued"][0]);
     assert_schedule_waiting(&e, &schedule["scheduled"][0]);

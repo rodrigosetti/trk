@@ -6,7 +6,7 @@ use trk_core::Store;
 use trk_core::error::{Result, bad_args};
 
 use crate::env::Env;
-use crate::render::{Format, Out, Renderer};
+use crate::render::{Out, Renderer};
 use crate::worker::{self, Operation};
 use crate::{check, dashboard, gc, run};
 
@@ -96,20 +96,8 @@ pub(super) fn query(env: &Env, q: Query) -> Result<Projection> {
             launch(env, &store, spec, true)
         }
         Query::QueueList {} => check::list(env),
-        Query::QueueSchedule {} => {
-            let color = env
-                .caller
-                .as_ref()
-                .and_then(|c| c.context.as_ref())
-                .is_some_and(|x| x.color);
-            check::schedule(
-                env,
-                &Renderer {
-                    format: Format::Pretty,
-                    color,
-                },
-            )
-        }
+        Query::QueueSchedule {} => check::schedule(env),
+        Query::QueueLocks {} => check::locks(env),
         Query::QueueStatus {} => check::lifecycle::status(env),
         Query::Workers { repo } => worker::command(env, repo.as_deref(), Operation::List),
         Query::WorkerStatus { repo, name } => {

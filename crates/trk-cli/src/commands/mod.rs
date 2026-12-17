@@ -223,6 +223,9 @@ pub(super) fn dispatch(
             cmd: Some(QueueCmd::Schedule),
         } => query(Query::QueueSchedule {}),
         Cmd::Queue {
+            cmd: Some(QueueCmd::Locks),
+        } => query(Query::QueueLocks {}),
+        Cmd::Queue {
             cmd: Some(QueueCmd::Start { pause, no_gc }),
         } => action(Action::StartQueue { pause, no_gc }),
         Cmd::Queue {

@@ -104,9 +104,9 @@ ended or was replaced.
 
 `trk show ID` identifies the wait kind, selected gate, queue state and due time,
 last check, outcome, summary, declared fact labels and approved links when
-available. `trk show ID --json`, `trk queue --json`, `trk queue schedule --json`
-and `trk dashboard --json` expose stored acceptance and evidence; reads never run
-a handler or refresh a provider. Manual waits have no due time or result.
+available. `trk show ID --json`, `trk queue --json` and `trk dashboard --json`
+expose stored acceptance and evidence. The schedule and locks views omit
+handler inputs and output. Manual waits have no due time or result.
 A gate's due time is eligibility, not a guaranteed start or a successful check.
 After waiting ends, show/list/dashboard retain the latest accepted gate's result
 as optional `gate_result`, including after reopening or failed delivery. A newer
@@ -556,6 +556,7 @@ trk wait 04kq7 --reason "SQLite or Dolt?" --json
 
 trk queue                     # list accepted waits
 trk queue schedule --json     # read stored execution and schedule information
+trk queue locks               # inspect resource holders and blocked gates
 trk queue run                 # execute due gates within installation limits
 trk queue run 04kq7           # select this gate; isolated retry schedules still apply
 trk queue run --dry-run       # preview due gates and eligible cleanup
@@ -835,30 +836,51 @@ boundaries. For a compatible upgrade, restart the server once safe; do not
 toggle the queue or workers to restore them.
 Queue logs and control files live in the installation, not a checkout.
 
-### Inspecting the schedule
+### Inspecting the schedule and locks
 
-`trk queue schedule` reads the same runner and executable-wait phases
-as the dashboards. It executes no gates or cleanup and does not acquire the
-queue lock, so it can be used while another process runs the queue.
-Manual waits are excluded.
+`trk queue status`, `trk queue schedule` and `trk queue locks` read the same
+installation-wide scheduler state. They neither reserve keys nor execute
+gates or cleanup, and do not change queue intent. Use `status` for runner
+health and persisted intent, `schedule` for groups of gates and `locks` to
+diagnose contention. Manual waits never enter the schedule.
 
-Pretty output shows the runner's PID and host, busy/idle status, next pass and
-pause, followed by Running (with individual elapsed times), Queued (due),
-Scheduled (future `next_run_at`), and Stalled (due conditions with no
-runner). Scheduled conditions sort by `next_run_at`, then issue ID.
-Without a live runner, the runner
-is absent and due conditions are stalled; future conditions remain scheduled,
-but have no ETA.
+```sh
+trk queue status --json
+trk queue locks --json
+trk queue schedule --json
+trk show 04kq7 --json
+```
+
+In all three queue responses, inspect `data.scheduler`:
+
+- `global`, `non_timer` and each named `pools` entry give used and limit.
+  `counts` separates running, queued, scheduled, stalled, blocked and recovery.
+- `operations` identifies holders by issue and repository, including resume,
+  send and cleanup operations. Look for the stage, elapsed and timeout
+  milliseconds, pool and held keys. `recovery: true` means ownership is
+  uncertain, not that the slot can safely be reused.
+- `checks` lists gates with their next eligibility time (`next_run_at`).
+  `admission` shows requested keys, pool, timer eligibility, current stage,
+  due scan order and blockers. `order` starts at 1 and is **not** a serial
+  position or start prediction. A later compatible gate can start first.
+
+For example, if `waiting.admission` in `show` reports a `lock` blocker,
+look up its `holders` issue IDs in `operations`, even across repositories.
+The `global` lock requires exclusive access; `global_capacity` means the
+slot limit is full instead. For `pool_capacity`, inspect the named pool;
+`deadline_lane` keeps capacity for timers. A `fairness` blocker points to
+earlier competing work, not necessarily an active holder. Without a live
+runner, due gates stall; future gates remain scheduled. Do not clear locks
+to bypass contention or unverified recovery.
 
 `trk queue schedule --json` returns the normal envelope with
-`data: {at, runner, running, queued, scheduled, stalled}`. `at` is the RFC 3339
-snapshot timestamp; `runner` is the dashboard runner object or null. All
-four groups, including `running`, are arrays. Each condition
-contains `issue`, `title`, the flattened kind-specific waiting fields (not a nested
-`waiting` object), and `elapsed_ms`. Gates retain identity and evidence.
-Elapsed milliseconds are an integer only for the running check and null otherwise.
-See the [JSON reference](json.md#queue-schedule)
-for the complete field contract.
+`data: {at, runner, scheduler, running, queued, scheduled, stalled}`. `at` is
+the RFC 3339 snapshot timestamp; `runner` is the dashboard runner or null.
+The four groups are arrays with issue, repository and wait IDs, gate, phase,
+due flag, next run, start, elapsed and timeout milliseconds, and admission.
+Scheduled gates sort by next run instant, then issue ID. Use `show` for
+the full wait and evidence. `queue locks --json` returns only `at`, `runner`
+and `scheduler`. See the [JSON reference](json.md#queue-schedule).
 
 This is a schedule, not an execution preview: plain `trk queue run --dry-run`
 previews only conditions due for that pass, plus eligible cleanup; schedule also

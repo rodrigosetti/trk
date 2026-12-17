@@ -20,18 +20,30 @@ definition sets `locks`. Inspect `gates --issue ID` for the contract and
 `queue run ID --dry-run --json` for pinned keys and current capacities.
 Named resources and pools span repositories. Never supply locks as inputs. The
 server refills as work finishes and new gates become due. Waiting for capacity
-does not start a timeout or spend retries or wakes. Inspect `running[]` in
-`queue schedule --json`; queued work has no guaranteed position or start time.
+does not start a timeout or spend retries or wakes. Never infer a start time
+from scan order or a deadline.
 
 ```bash
 trk queue list --json             # manual and gated waits
 trk queue schedule --json         # read-only, including future and stalled checks
+trk queue locks --json            # resource holders and reasons for delay
+trk queue status --json           # same scheduler view plus intent and health
 trk queue run --json              # run due named gates within the same limits
 trk queue run <ID> --json         # select one named gate; isolated retry schedules still apply
 trk queue run --all --json        # include not-yet-due gates, except isolated script retries
 trk queue run --dry-run --json    # preview gates and eligible cleanup without changing anything
 trk queue run --no-gc --json      # run gates without automatic cleanup
 ```
+
+Inspect `data.scheduler` on `schedule`, `locks` and `status`. Compare
+`global`, `non_timer` and `pools` used/limit. `operations` shows held keys, issue IDs, stage and
+timing; `checks[].admission` (also `waiting.admission` on `trk show ID --json`)
+shows requested keys, pool, due scan order and blockers. Match `holders` to
+issue IDs across repositories. A `lock` on `global` requires exclusive
+access; `global_capacity` and `pool_capacity` indicate full slots. `fairness`
+protects earlier competing work; `deadline_lane` reserves room for timers.
+For `recovery`, report uncertain ownership to the human; never remove locks.
+Use `show` for evidence, not `schedule` or `locks`.
 
 Dry runs report `would_run` with the gate and any preview problem, not a gate
 observation. In a real pass inspect `data.results[].result` for each lifecycle

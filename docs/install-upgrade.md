@@ -58,8 +58,8 @@ For actual replacement follow the [human cutover runbook](#human-cutover-runbook
 ### Try the web dashboard
 
 Use a build with `dashboard --no-open` and console generation 10
-(local API v1, OpenAPI 1.11.0, private protocol 3), using the current per-user SQLite **30** home and JSON schema
-12. Check `--version` against the candidate revision and `dashboard --help`
+(local API v1, OpenAPI 1.12.0, private protocol 4), using the current per-user SQLite **31** home and JSON schema
+14. Check `--version` against the candidate revision and `dashboard --help`
 for `--no-open`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,
 extension or internet connection is needed to browse. Launching requires a

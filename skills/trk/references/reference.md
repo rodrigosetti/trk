@@ -90,7 +90,7 @@ rendering; missing `dot` gives an install hint without clobbering an image.
 
 ## The issue object
 
-`trk show <ID> --json` returns the issue in `data` (`schema_version: 13`).
+`trk show <ID> --json` returns the issue in `data` (`schema_version: 14`).
 Multiple IDs return an array. Read `id` as a string, not a number or path.
 With `--mentions`, `mentions.description`, `mentions.answers` and
 `mentions.notes` identify references in the returned text. `start` and `end`
@@ -152,6 +152,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk resume <ID> --message MESSAGE [--start-if-gone] [--allow-pass-wake]` | Human-only: resume the original live waiting session, opt in to replacement on confirmed local absence or grant the original a further pass wake |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
 | `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
+| `trk queue locks [--json]` | Inspect global and pool slots, held keys, blocking issue IDs and recovery fences |
 | `trk queue start [--pause DURATION] [--no-gc]` | Human-only: enable automatic checks on the local server or adopt a watcher; pause defaults to `30s` |
 | `trk queue stop` | Human-only: disable shared intent and stop verified local watchers; report remote runners |
 | `trk queue status [--json]` | Read-only intent, observed status, runner and diagnostics; available to all actors |
@@ -409,12 +410,14 @@ entries retain queue priority order. No runner means no running/queued condition
 or ETAs, but future conditions remain scheduled.
 
 `trk queue schedule --json` uses the normal envelope with
-`data: {at, runner, running, queued, scheduled, stalled}`: `at` is an RFC 3339
+`data: {at, runner, scheduler, running, queued, scheduled, stalled}`: `at` is an RFC 3339
 snapshot timestamp, `runner` is the dashboard runner object or null, and all
 four groups, including `running`, are arrays.
-Gate objects contain `issue`, `title`, flattened accepted waiting fields,
-gate identity and stored result, plus live schedule fields and `elapsed_ms`
-(integer only when running, otherwise null). Manual waits are excluded.
+Gate rows carry `issue`, `repository_id`, `wait_id`, gate name, timing and
+`admission` rather than the full accepted handler or result. Manual waits are
+excluded. `queue locks` and `queue status` share `data.scheduler`; inspect
+`checks[].admission.blockers` for the reason, key and `holders` (issue IDs).
+`admission.order` is scan order, not an ETA or promise to start first.
 Plain `trk queue run --dry-run` instead previews only due conditions
 and eligible cleanup, not the full future schedule.
 

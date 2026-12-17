@@ -180,6 +180,7 @@ pub struct QueueState {
     pub supervisor: Option<crate::queue::QueueSupervisor>,
     pub last_failure: Option<crate::queue::QueueFailure>,
     pub status: QueueStatus,
+    pub scheduler: crate::scheduler::SchedulerSnapshot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -291,6 +292,7 @@ impl Dashboard {
             supervisor,
             last_failure,
             status,
+            scheduler,
         } = queue;
         let supervisor = supervisor
             .as_ref()
@@ -301,6 +303,7 @@ impl Dashboard {
             supervisor,
             last_failure,
             status,
+            scheduler.content(),
         );
         struct WorkersContent<'a>(&'a [crate::worker::WorkerStatus]);
         impl Serialize for WorkersContent<'_> {
@@ -407,6 +410,7 @@ impl From<&Issue> for Waiting {
             due: false,
             phase: None,
             queue_position: None,
+            admission: None,
             eta_at: None,
             started_at: None,
             estimated_duration_ms: None,
@@ -417,6 +421,7 @@ impl From<&Issue> for Waiting {
 /// Read-only runner and per-issue timing shared by schedule consumers.
 pub struct CheckSchedule {
     pub runner: Option<CheckRunner>,
+    pub scheduler: crate::scheduler::SchedulerSnapshot,
     pub waiting: HashMap<String, Waiting>,
 }
 
@@ -432,6 +437,14 @@ fn overdue_check(
 ) -> Option<String> {
     if !waiting.due {
         return None;
+    }
+    if let Some(admission) = &waiting.admission {
+        if let Some(problem) = admission.problem() {
+            return Some(format!("queue: {problem}"));
+        }
+        if admission.contended() {
+            return None;
+        }
     }
     let (grace_seconds, reason) = match (waiting.phase, runner) {
         (Some(CheckPhase::Stalled), None) => (60, "no live runner"),
@@ -454,10 +467,19 @@ fn overdue_check(
 impl Ctx<'_> {
     /// Project intent plus the same live runner used by waiting schedules.
     pub fn queue(&self) -> Result<QueueState> {
-        self.queue_with_runner(self.queue_runner()?)
+        let schedule = self.check_schedule()?;
+        self.queue_state(schedule.runner, schedule.scheduler)
     }
 
-    fn queue_with_runner(&self, runner: Option<CheckRunner>) -> Result<QueueState> {
+    pub fn queue_from_schedule(&self, schedule: &CheckSchedule) -> Result<QueueState> {
+        self.queue_state(schedule.runner.clone(), schedule.scheduler.clone())
+    }
+
+    fn queue_state(
+        &self,
+        runner: Option<CheckRunner>,
+        scheduler: crate::scheduler::SchedulerSnapshot,
+    ) -> Result<QueueState> {
         let setting = self.queue_setting()?;
         let supervisor = self.queue_supervisor()?;
         let last_failure = self.queue_failure()?;
@@ -490,6 +512,7 @@ impl Ctx<'_> {
             supervisor,
             last_failure,
             status,
+            scheduler,
         })
     }
 
@@ -497,6 +520,7 @@ impl Ctx<'_> {
         &self,
         lock: &crate::ops::CheckLock,
         local: bool,
+        executions: &[crate::execution::Execution],
     ) -> Result<Vec<RunningCheck>> {
         let (pid, host, started, _) = lock;
         let identity = if local {
@@ -506,8 +530,8 @@ impl Ctx<'_> {
         };
         let lock_start = timestamp(Some(started));
         let mut running = Vec::new();
-        for execution in self.executions()? {
-            let owner = execution.owner;
+        for execution in executions {
+            let owner = &execution.owner;
             if owner.kind != crate::execution::Kind::Gate
                 || matches!(execution.phase.as_str(), "reconcile" | "finished")
                 || owner.pid != *pid
@@ -518,9 +542,9 @@ impl Ctx<'_> {
                 continue;
             }
             running.push(RunningCheck {
-                issue_id: execution.issue_id,
-                wait_id: owner.wait_id,
-                started_at: Some(owner.started_at),
+                issue_id: execution.issue_id.clone(),
+                wait_id: owner.wait_id.clone(),
+                started_at: Some(owner.started_at.clone()),
             });
         }
         // Older runners published a single condition in the lock. Never mix
@@ -550,6 +574,13 @@ impl Ctx<'_> {
     /// Read runner identity once, keeping a stale queue lock distinct from a
     /// live process. Remote one-shot locks have no heartbeat to establish life.
     pub fn queue_runner(&self) -> Result<Option<CheckRunner>> {
+        self.runner_for(&self.executions()?)
+    }
+
+    fn runner_for(
+        &self,
+        executions: &[crate::execution::Execution],
+    ) -> Result<Option<CheckRunner>> {
         let lock = self.check_lock()?;
         let local_lock_live = lock.as_ref().and_then(|(pid, host, started, _)| {
             let host = host.as_deref()?;
@@ -578,7 +609,7 @@ impl Ctx<'_> {
         let watcher_owns_lock = watch.as_ref().is_some_and(owns_lock);
         let running = match &lock {
             Some(lock) if watcher_owns_lock || local_lock_live == Some(true) => {
-                self.running_checks(lock, local_lock_live == Some(true))?
+                self.running_checks(lock, local_lock_live == Some(true), executions)?
             }
             _ => Vec::new(),
         };
@@ -617,7 +648,8 @@ impl Ctx<'_> {
     /// history is read once. Reading never acquires queue ownership.
     pub fn check_schedule(&self) -> Result<CheckSchedule> {
         let now = self.now;
-        let runner = self.queue_runner()?;
+        let executions = self.executions()?;
+        let runner = self.runner_for(&executions)?;
         let mut durations: HashMap<String, Vec<u64>> = HashMap::new();
         let mut st = self.conn.prepare(
             "SELECT r.issue_id, r.duration_ms FROM check_run r
@@ -632,8 +664,10 @@ impl Ctx<'_> {
                 .push(duration.max(0) as u64);
         }
         let mut waiting = HashMap::new();
+        let mut order = Vec::new();
         let mut st = self.conn.prepare(&format!(
-            "SELECT {ISSUE_COLS} FROM issue i WHERE i.state = 'waiting'"
+            "SELECT {ISSUE_COLS} FROM issue i WHERE i.state = 'waiting'
+             ORDER BY i.priority, i.next_check_at COLLATE trk_timestamp, i.id"
         ))?;
         for issue in st.query_map([], row_to_issue)? {
             let issue = issue?;
@@ -655,6 +689,7 @@ impl Ctx<'_> {
             if let Some(accepted) = &wait.accepted
                 && matches!(accepted.payload, crate::waits::WaitPayload::Gated { .. })
             {
+                order.push(issue.id.clone());
                 let estimate = durations.get_mut(&issue.id).map_or(30_000, |samples| {
                     samples.sort_unstable();
                     let middle = samples.len() / 2;
@@ -692,7 +727,13 @@ impl Ctx<'_> {
             }
             waiting.insert(issue.id, wait);
         }
-        Ok(CheckSchedule { runner, waiting })
+        let scheduler =
+            self.scheduler_snapshot(&executions, runner.as_ref(), &mut waiting, order)?;
+        Ok(CheckSchedule {
+            runner,
+            waiting,
+            scheduler,
+        })
     }
 
     /// The snapshot. The caller probes terminal liveness from the pinned
@@ -1085,7 +1126,7 @@ impl Ctx<'_> {
             epic_totals,
             epics_by_repository,
             tags: self.opts.tags.clone(),
-            queue: self.queue_with_runner(schedule.runner.clone())?,
+            queue: self.queue_state(schedule.runner.clone(), schedule.scheduler)?,
             workers: Vec::new(),
             check_runner: schedule.runner,
             check_runs,

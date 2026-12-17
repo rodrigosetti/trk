@@ -598,6 +598,8 @@ fn waiting_issue(store: &mut Store, id: &str, priority: &str, due: Option<&str>,
             c.claim(id, Default::default())?;
             if gated {
                 let mut gate = common::gate("review-ready", OnPass::Close);
+                gate.obligations["requirements"] =
+                    json!({"locks":[],"locks_defaulted":false,"pool":null});
                 gate.schedule.next_check_at = due.unwrap_or(SCHEDULE_NOW).into();
                 c.wait_gated(id, "waiting", gate)
             } else {
@@ -828,16 +830,22 @@ fn concurrent_gates_do_not_hide_other_overdue_waits() {
         assert_eq!(issue["waiting"]["started_at"], check["started_at"]);
         assert_eq!(issue["attention"], json!([]));
     }
-    assert_eq!(dashboard["counts"]["attention"], 3);
-    for id in ["qveved", "fence", "resvme"] {
-        let issue = row(&dashboard, id);
-        assert_eq!(issue["waiting"]["phase"], "queued");
-        assert_eq!(issue["group"], "attention");
-        assert_eq!(
-            issue["attention"],
-            json!(["condition overdue: due for 3600s; still queued"])
-        );
-    }
+    assert_eq!(dashboard["counts"]["attention"], 2);
+    assert_eq!(
+        row(&dashboard, "qveved")["attention"],
+        json!(["condition overdue: due for 3600s; still queued"])
+    );
+    assert!(
+        row(&dashboard, "fence")["attention"][0]
+            .as_str()
+            .unwrap()
+            .contains("recovery")
+    );
+    assert_eq!(row(&dashboard, "resvme")["attention"], json!([]));
+    assert_eq!(
+        row(&dashboard, "resvme")["waiting"]["admission"]["blockers"][0]["kind"],
+        "lock"
+    );
     // An earlier delivery cannot mask another lifecycle of the same issue.
     store
         .write(HUMAN, false, |c| {
@@ -852,7 +860,10 @@ fn concurrent_gates_do_not_hide_other_overdue_waits() {
     let changed = snapshot(&store);
     assert_ne!(dashboard["etag"], changed["etag"]);
     assert_eq!(row(&changed, "sec0nd")["waiting"]["phase"], "queued");
-    assert_eq!(changed["counts"]["attention"], 4);
+    assert_eq!(
+        row(&changed, "sec0nd")["waiting"]["admission"]["blockers"][0]["holders"],
+        json!(["sec0nd"])
+    );
 }
 
 #[test]

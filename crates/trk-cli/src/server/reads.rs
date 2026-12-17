@@ -150,6 +150,7 @@ impl Reader {
     // identity or mutating a request's credentials.
     fn snapshot_env(&mut self) -> Result<Env> {
         let env = self.env.reload()?;
+        self.store.opts.queue = env.user.check.clone();
         self.store.opts.worker_capacity =
             env.schema2.catalog.settings.capacity.slots.map(|n| n.get());
         Ok(env)
@@ -191,17 +192,20 @@ impl Reader {
                 automation::hide_log_paths(&mut dash);
                 return Ok((encode(&dash)?, Some(dash.etag)));
             }
-            Read::Issue(id) => self.store.read(None, |c| {
-                #[derive(Serialize)]
-                struct BrowserIssue {
-                    #[serde(flatten)]
-                    issue: trk_app::issues::VersionedIssue,
-                    references: Vec<trk_core::mentions::IssueReference>,
-                }
-                let issue = inspect(c, &id)?;
-                let references = issue.references(c)?;
-                encode(&BrowserIssue { issue, references })
-            })?,
+            Read::Issue(id) => {
+                self.snapshot_env()?;
+                self.store.read(None, |c| {
+                    #[derive(Serialize)]
+                    struct BrowserIssue {
+                        #[serde(flatten)]
+                        issue: trk_app::issues::VersionedIssue,
+                        references: Vec<trk_core::mentions::IssueReference>,
+                    }
+                    let issue = inspect(c, &id)?;
+                    let references = issue.references(c)?;
+                    encode(&BrowserIssue { issue, references })
+                })?
+            }
             Read::Navigation => self.store.read(None, |c| {
                 #[derive(Serialize)]
                 struct Index<'a> {

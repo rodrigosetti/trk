@@ -108,21 +108,30 @@ fn gate_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) -> Result<(Option
 /// agree. Siblings don't exclude each other; a repository excludes both kinds
 /// of child. Only a repository key has a hierarchy (never a terminal name).
 pub fn conflicts(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
-    fn has_parent(children: &BTreeSet<String>, parents: &BTreeSet<String>) -> bool {
-        children.iter().any(|key| {
-            key.starts_with("repository:")
-                && key
-                    .split_once('/')
-                    .is_some_and(|(repo, _)| parents.contains(repo))
+    conflict_key(a, b).is_some()
+}
+
+pub(crate) fn conflict_key<'a>(
+    a: &'a BTreeSet<String>,
+    b: &'a BTreeSet<String>,
+) -> Option<&'a str> {
+    fn parent<'a>(children: &'a BTreeSet<String>, parents: &BTreeSet<String>) -> Option<&'a str> {
+        children.iter().find_map(|key| {
+            let (repo, _) = key.split_once('/')?;
+            (repo.starts_with("repository:") && parents.contains(repo)).then_some(repo)
         })
     }
-    !a.is_empty()
-        && !b.is_empty()
-        && (a.contains("global")
-            || b.contains("global")
-            || !a.is_disjoint(b)
-            || has_parent(a, b)
-            || has_parent(b, a))
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    if a.contains("global") || b.contains("global") {
+        return Some("global");
+    }
+    a.intersection(b)
+        .next()
+        .map(String::as_str)
+        .or_else(|| parent(a, b))
+        .or_else(|| parent(b, a))
 }
 
 fn wait_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) {
@@ -318,14 +327,7 @@ impl Ctx<'_> {
         // Check the complete set before changing anything, even on handoff.
         let mut handoff = None;
         for held in self.executions()? {
-            if held.phase == "reconcile"
-                && owner.landing
-                && held.issue_id == id
-                && held.owner.policy == owner.policy
-                // An older binary may not have fenced the same pinned
-                // landing globally. Recovery may strengthen, never drop, keys.
-                && held.owner.resources.is_subset(&owner.resources)
-            {
+            if held.can_handoff(id, owner.landing, owner.policy.as_deref(), &owner.resources) {
                 handoff = Some(held);
             } else if conflicts(&held.owner.resources, &owner.resources) {
                 return Err(Error::new(Code::Busy, "queue resources are reserved")
@@ -403,6 +405,32 @@ impl Ctx<'_> {
 }
 
 impl Execution {
+    fn can_handoff(
+        &self,
+        id: &str,
+        landing: bool,
+        policy: Option<&str>,
+        keys: &BTreeSet<String>,
+    ) -> bool {
+        // Recovery may strengthen a prior binary's fences, never drop keys.
+        self.phase == "reconcile"
+            && landing
+            && self.issue_id == id
+            && self.owner.policy.as_deref() == policy
+            && self.owner.resources.is_subset(keys)
+    }
+
+    pub(crate) fn reconciles(
+        &self,
+        id: &str,
+        wait: &AcceptedWait,
+        keys: &BTreeSet<String>,
+    ) -> Result<bool> {
+        Ok(self.phase == "reconcile"
+            && self.issue_id == id
+            && self.can_handoff(id, landing(wait), Some(&policy(wait)?), keys))
+    }
+
     pub fn uncertain(&self) -> bool {
         matches!(self.phase.as_str(), "delivering" | "replacing" | "cleanup")
     }
