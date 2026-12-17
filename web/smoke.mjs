@@ -38,6 +38,17 @@ const code = text => {
 };
 const navigationOnly = process.argv.includes('--navigation');
 const rexOnly = process.argv.includes('--rex-launch');
+
+async function chooseRepository(page, ...values) {
+  await page.locator('#work-repo').click();
+  const panel = page.getByRole('group', { name: 'Repository options' });
+  for (const value of values) {
+    if (value) await panel.locator(`input[value="${value}"]`).click();
+    else await panel.getByRole('button', { name: /^All repositories/ }).click();
+  }
+  await panel.getByRole('button', { name: 'Done' }).click();
+}
+
 let server, browser, proxy;
 let loseNextOperation = false;
 const browserArgs = [];
