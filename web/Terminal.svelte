@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync, onMount, tick } from 'svelte';
+  import { flushSync, onMount } from 'svelte';
   import { draw } from './terminal-grid';
   import { keyboard, specialKey, type Input } from './terminal-input';
   import type { Screen } from './terminal-worker';
@@ -137,9 +137,12 @@
     };
   }
 
-  async function expand() {
-    fullscreen = !fullscreen;
-    await tick();
+  function expand() {
+    // Keep the live panel in place but paint it above the scrolling detail
+    // pane. A fixed descendant with a higher z-index can still be clipped.
+    if (fullscreen) panel.hidePopover();
+    flushSync(() => { fullscreen = !fullscreen; });
+    if (fullscreen) panel.showPopover();
     activate();
     if (!fullscreen) panel.scrollIntoView({ block: 'nearest' });
   }
@@ -200,7 +203,8 @@
   });
 </script>
 
-<div class="terminal" class:fullscreen bind:this={panel} role="region" aria-label="Rex terminal">
+<div class="terminal" class:fullscreen popover={fullscreen ? 'manual' : undefined}
+  bind:this={panel} role="region" aria-label="Rex terminal">
   <div class="terminal-tools">
     <strong>#{target.issue}</strong>
     <span role="status">{error ? 'Offline' : exit !== undefined ? `Process exited (${exit}).` : history ? 'History' : status}</span>
