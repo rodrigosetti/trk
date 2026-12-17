@@ -12,6 +12,7 @@
   import Issue from './Issue.svelte';
   import SessionEditor from './SessionEditor.svelte';
   import Automation from './Automation.svelte';
+  import Queue from './Queue.svelte';
   import DependencyGraph from './DependencyGraph.svelte';
   import Navigator, { type Command, type Mode } from './Navigator.svelte';
   import { readFilters, writeFilters, type SavedFilters } from './saved-filters';
@@ -470,6 +471,9 @@
     if (returnFocus) {
       document.getElementById(returnFocus)?.focus();
       returnFocus = '';
+    } else if (tab === 'queue' && previous) {
+      const gate = Array.from(document.querySelectorAll<HTMLElement>('.gate-row')).find(row => row.dataset.id === previous);
+      (gate?.querySelector('a') ?? document.getElementById('tab-queue'))?.focus();
     } else if (selected) document.getElementById('back')?.focus();
     else if (previous && !expanded) (links().find(link => link.dataset.id === previous) ?? filter)?.focus();
   }
@@ -579,14 +583,12 @@
       <h1>{tab === 'queue' ? 'Queue' : 'Workers'}</h1>
       <div class="automation">
         {#if actor}
-          <Automation {tab} {token} {actor} {snapshot} route={boardRoute} {expire} />
+          <Automation {tab} {token} {actor} {snapshot} route={boardRoute} {expire} live={status === 'Live'} />
         {:else if tab === 'queue'}
-          <p>Queue {snapshot.queue.enabled ? 'enabled' : 'disabled'} · {snapshot.queue.status}
-            {#each snapshot.queue.runner?.running ?? [] as check (check.issue_id)}
-              · checking <a href={issueLink(boardRoute, check.issue_id)}>#{check.issue_id}</a>
-            {/each}
-            {#if snapshot.queue.runner?.next_pass_at}· next pass {timestamp(snapshot.queue.runner.next_pass_at)}{/if}
-          </p>
+          <article aria-label="Waiting queue">
+            <Queue {snapshot} route={boardRoute} live={status === 'Live'} />
+            {#if snapshot.queue.runner?.next_pass_at}<p>Next pass {timestamp(snapshot.queue.runner.next_pass_at)}</p>{/if}
+          </article>
           {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
         {:else}
           {#each snapshot.workers as worker}
@@ -724,7 +726,7 @@
             <a id="back" href={graphLink(route, null)}>← Back to work</a>
             {#if nodes?.has(selected) && !graphMatch(selected)}<p class="hint">This issue is outside your current filters.</p>{/if}
             {#key selected}
-              <Issue id={selected} {route} {token} {snapshot} {expire} {refresh} {actor} {start}
+              <Issue id={selected} {route} {token} {snapshot} {expire} {refresh} {actor} {start} live={status === 'Live'}
                 {sessionNotice} steer={actor ? action => sessionEditor = action : undefined} />
             {/key}
           {/if}

@@ -80,7 +80,7 @@ retraces links without changing the dependency graph.
 | Check readiness | `G` in details opens the dependency graph, including blockers outside the filter. `Esc` returns to the issue, then the list. |
 | File and start | `C` starts a new independent issue even in a filtered list. Select and review a trusted checkout explicitly. On ready work use **Preview launch**, check the destination, then confirm. |
 | Steer | Select the exact attempt under **Sessions**. **Terminal** opens the current registered local Rex block. For other launchers use `trk attach ID --run RUN_ID` on the launcher host if supported, or inspect the original terminal directly. **Send message** uses the recorded launcher. Only **Resume session** authorizes the original live waiting session to continue. For a confirmed missing session see [human recovery](waiting-and-queue.md#human-authorized-resume). |
-| Watch automation | Open the **Queue** tab for running and scheduled gates and evidence, or the **Workers** tab (`W`) for selection previews and occupied slots. Both tabs show the supervisor log on request. Pausing a worker does not stop its sessions or the queue. Starting the queue can land changes. |
+| Watch automation | Open **[Queue](waiting-and-queue.md#inspecting-the-schedule-and-locks)** for concurrent gates, pool usage and linked blockers, or **Workers** (`W`) for selection previews and occupied slots. Both tabs offer the supervisor log to paired humans. Pausing a worker does not stop its sessions or the queue. Starting the queue can land changes. |
 
 Use `?` for shortcuts. Tab and Shift+Tab reach controls and links. The browser
 does not inherit a terminal selection or automatically enable automation.

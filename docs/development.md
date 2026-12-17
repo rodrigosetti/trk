@@ -52,6 +52,10 @@ without starting a worker or queue. Inspect
 `target/console-graph-{wide,small}.png`; the trial substitutes the browser's
 desktop notification boundary so it can check denied and granted permission
 and notification clicks without showing real desktop alerts.
+Run `TRK_TEST_BROWSER=1 cargo test -p trk-cli --test branch_gates dashboard_parallel_queue`
+from the checkout root with Chrome and Python 3. It runs one finite pass in
+independent Git fixtures with a local provider response. Inspect
+`target/queue-{wide,narrow}.png` for the read-only scheduler and holder links.
 Run `npm run smoke -- /absolute/path/to/trk --rex-launch` to preview, create
 and reuse a project-named Rex session from Chrome against an isolated
 launcher fixture. This mode requires Python 3 and does not use a live Rex

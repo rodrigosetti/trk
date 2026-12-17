@@ -4,8 +4,10 @@
   import { issueLink, timestamp, type Detail, type Link, type SessionAction, type SessionNotice, type Snapshot } from './model';
   import type { Action, IssueAction } from './operations';
   import Sessions from './Sessions.svelte';
+  import GateProgress from './GateProgress.svelte';
 
-  let { id, route, token, snapshot, expire, refresh, actor, start, steer, sessionNotice }: {
+  let { id, route, token, snapshot, expire, refresh, actor, start, steer, sessionNotice, live }: {
+    live: boolean;
     id: string; route: URLSearchParams; token: string; snapshot: Snapshot; expire: () => void;
     refresh: number; actor: string; start: (action: Action) => void;
     steer?: (action: SessionAction) => void; sessionNotice?: SessionNotice;
@@ -15,6 +17,9 @@
   let retry = $state(0);
   const result = $derived(issue?.waiting?.result ?? issue?.gate_result);
   const row = $derived(snapshot.issues.find(item => item.id === id));
+  const check = $derived(snapshot.queue.scheduler.checks.find(item => item.wait_id === issue?.waiting?.wait_id));
+  const operation = $derived(snapshot.queue.scheduler.operations.find(item =>
+    item.issue_id === id && item.kind === 'gate' && (item.wait_id === check?.wait_id || (!item.wait_id && check?.phase === 'running'))));
 
   $effect(() => {
     // A new dashboard object includes reconnects with the same content token.
@@ -68,6 +73,14 @@
     <a href={graphLink(route, issue.id, 'incoming')}>Dependency graph</a>
     {#if issue.references.length}<button class="inline" onclick={() => document.getElementById('mentions')?.focus()}>Mentions</button>{/if}
   </div>
+  {#if issue.waiting}
+    <h3>{issue.waiting.gate ?? 'Manual wait'}</h3>
+    {#if check}
+      {#if !live}<div class="reason">Last queue snapshot · reconnecting</div>{/if}
+      <GateProgress {check} {operation} {route} {live} />
+    {/if}
+    <p>{issue.waiting.pending_work}</p>
+  {/if}
   {#if steer}
     <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} />
   {/if}
@@ -93,11 +106,6 @@
   {#if issue.tags.length}<p>{issue.tags.join(' · ')}</p>{/if}
   {#if row?.attention.length}<p class="reason">{row.attention.join(' · ')}</p>{/if}
   {#if issue.claim}<p>Claimed by {issue.claim.actor}<br>{issue.claim.worktree ?? ''}</p>{/if}
-  {#if issue.waiting}
-    <h3>{issue.waiting.gate ?? 'Manual wait'} · {issue.waiting.phase ?? 'waiting'}</h3>
-    <p>{issue.waiting.pending_work}</p>
-    {#if issue.waiting.next_run_at}<div>Next check {timestamp(issue.waiting.next_run_at)}</div>{/if}
-  {/if}
   {#if result}
     {@const evidence = result.evidence}
     <h3>Gate evidence · {result.accepted.gate}</h3>

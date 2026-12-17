@@ -50,6 +50,7 @@ fn automation_rejects_agents_stale_reviews_and_path_or_command_inputs() {
     assert!(!local(&e, "dashboard").to_string().contains("log_path"));
     let scheduler = request(&mut curl(&e, SOCKET, "scheduler"), agent, 200);
     assert_eq!(scheduler, initial["queue"]["scheduler"]);
+    browser(&e, &origin, "idle");
     assert_eq!(scheduler, local(&e, "dashboard")["queue"]["scheduler"]);
     assert_eq!(scheduler["global"]["used"], 0);
     assert_eq!(scheduler["operations"], json!([]));
@@ -148,7 +149,7 @@ fn automation_requires_a_separate_explicit_rex_binding() {
 
 // Optional real-browser assertions exercise the same HTTP fixture without a
 // production clock override, live launcher, or foreground watcher.
-fn browser(e: &Fixture, origin: &str, state: &str) {
+pub(super) fn browser(e: &Fixture, origin: &str, state: &str) {
     if std::env::var_os("TRK_TEST_BROWSER").is_none() {
         return;
     }
@@ -165,7 +166,7 @@ fn browser(e: &Fixture, origin: &str, state: &str) {
 }
 
 #[test]
-fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
+fn automation_reports_execution_backoff_and_waiting_ownership() {
     let e = setup();
     configure(
         &e,
