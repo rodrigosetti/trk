@@ -1,5 +1,5 @@
 // Run via cargo test -p trk-cli --test repositories isolated_terminal_browser -- --ignored --nocapture
-// Uses Playwright's headless shell (in-memory clipboard), not the desktop browser.
+// Uses isolated Playwright browsers, not the desktop browser.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const input = createInterface({ input: process.stdin });
 const fixture = JSON.parse((await once(input, 'line'))[0]);
@@ -48,9 +48,9 @@ await once(proxy, 'listening');
 const browser = await chromium.launch({ args: [
   `--proxy-server=http=direct://;https=127.0.0.1:${proxy.address().port}`, '--proxy-bypass-list=<-loopback>',
 ] });
-async function client(target, code, mobile = false) {
-  const page = await browser.newPage({ viewport: mobile ? {width:390,height:844} : {width:1380,height:900},
-    isMobile: mobile, hasTouch: mobile, permissions: ['clipboard-read', 'clipboard-write'] });
+async function client(engine, target, code, mobile = false) {
+  const page = await engine.newPage({ viewport: mobile ? {width:390,height:844} : {width:1380,height:900},
+    isMobile: mobile, hasTouch: mobile, permissions: engine === browser ? ['clipboard-read', 'clipboard-write'] : [] });
   page.setDefaultTimeout(5000);
   page.on('pageerror', error => { errors.push(error); console.error(error); });
   page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text()); });
@@ -93,20 +93,90 @@ async function client(target, code, mobile = false) {
   return { page, requests, streams, grid, visible, screen, open, token:(await session.json()).token };
 }
 
+async function fullscreenTrial(client, engine) {
+  const { page, grid, streams } = client;
+  const output = grid.getByText('BEFORE', {exact: true});
+  const restore = button(page, 'Restore');
+  await output.waitFor();
+  const pane = page.locator('aside');
+  const detail = await pane.boundingBox();
+  const embedded = await button(page, 'Fullscreen').boundingBox();
+  assert(detail.x > 400 && embedded.x > detail.x, 'terminal starts in the wide detail pane');
+  const stream = streams.at(-1);
+  const size = () => stream.notices.findLast(n => n.mine).size.slice(0, 2);
+  const initial = size();
+  let wide;
+  await button(page, 'Fullscreen').click();
+  for (const phase of ['fullscreen', 'resized']) {
+    if (phase === 'resized') {
+      // Force the ancestor paint clip reported in Safari. Newer Playwright
+      // WebKit builds do not necessarily exhibit it without this stress case.
+      if (engine === 'webkit') await pane.evaluate(el => { el.style.clipPath = 'inset(0 round 10px)'; });
+      await page.setViewportSize({width: 1160, height: 740});
+    }
+    await until(() => phase === 'fullscreen' ? size()[0] > 100 : size()[0] < wide[0] && size()[1] < wide[1], phase);
+    if (phase === 'fullscreen') wide = size();
+    // The server's resize acknowledgement can precede the worker's redraw.
+    await page.locator('.terminal-tools').getByText(size().join(' × '), {exact: true}).waitFor();
+    await output.waitFor();
+    const text = await output.evaluate(el => el.getBoundingClientRect().toJSON());
+    const screenshot = await shot(page, `${engine}-${phase}`);
+    // Screenshot pixels catch clipping even when layout reports full bounds.
+    const painted = await page.evaluate(async ({png, text}) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(png), c => c.charCodeAt(0))]));
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const corner = x => [...ctx.getImageData(x, 1, 1, 1).data.slice(0, 3)];
+      const glyph = ctx.getImageData(Math.floor(text.x), Math.floor(text.y), Math.ceil(text.width), Math.ceil(text.height)).data;
+      return { left: corner(1), right: corner(image.width - 2),
+        output: glyph.some((v, i) => i % 4 === 0 && v > 200 && glyph[i + 1] < 150 && glyph[i + 2] < 100) };
+    }, {png: screenshot.toString('base64'), text});
+    assert.deepEqual(painted, {left: [22, 37, 37], right: [22, 37, 37], output: true}, `${engine} ${phase} terminal paint`);
+    assert(text.x >= 0 && text.x + text.width < detail.x, 'output is left of the original pane');
+    await restore.click({trial: true});
+    await button(page, 'Close terminal').click({trial: true});
+  }
+  await restore.click();
+  await page.setViewportSize({width: 1380, height: 900});
+  await until(() => size().every((n, i) => n === initial[i]), 'embedded resize');
+  await page.locator('.terminal-tools').getByText(initial.join(' × '), {exact: true}).waitFor();
+  await output.waitFor();
+  assert(await output.evaluate(el => el.getBoundingClientRect().x) >= detail.x);
+  assert.equal(streams.at(-1), stream, 'restore keeps the same connection');
+  await grid.hover();
+  await page.mouse.wheel(0, -1000);
+  await client.visible('older');
+  await button(page, 'Latest').click();
+  await output.waitFor();
+  await shot(page, `${engine}-restored`);
+}
+
 try {
+  const safariEngine = await webkit.launch();
+  try {
+    console.error('WebKit', safariEngine.version());
+    const safari = await client(safariEngine, url, fixture.webkitCode);
+    await safari.open();
+    await fullscreenTrial(safari, 'webkit');
+  } finally {
+    await safariEngine.close();
+  }
   console.error('Chromium', browser.version());
-  const reader = await client(`${fixture.reader}/#issue=00001`, fixture.readerCode);
+  const reader = await client(browser, `${fixture.reader}/#issue=00001`, fixture.readerCode);
   await reader.page.getByRole('heading', {name:'Assigned', exact:true}).waitFor();
   assert.equal(await reader.page.locator('.sessions').count(), 0);
   assert(!reader.requests.some(path => /terminal|\/runs$/.test(path)));
   await reader.page.close();
-  const legacy = await client(`${fixture.legacy}/#issue=00001&run=${fixture.legacyId}`, fixture.legacyCode);
+  const legacy = await client(browser, `${fixture.legacy}/#issue=00001&run=${fixture.legacyId}`, fixture.legacyCode);
   await legacy.page.getByText('trk runs 00001 --json', {exact:true}).waitFor();
   assert.equal(await button(legacy.page, 'Focus terminal').count(), 0);
   assert.equal(await button(legacy.page, 'Terminal').count(), 0);
   assert(!legacy.requests.some(path => path.includes('terminal')));
   await legacy.page.close();
-  const a = await client(url, fixture.code);
+  const a = await client(browser, url, fixture.code);
   const { page, visible, grid } = a;
   await button(page, 'Terminal').waitFor();
   assert(!a.requests.some(path => /wasm|worker\.js/.test(path)));
@@ -120,6 +190,7 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Terminal input');
   assert.equal(await grid.getByText('BEFORE', {exact:true}).evaluate(el => getComputedStyle(el).color), 'rgb(255, 112, 64)');
   await shot(page, 'attached');
+  await fullscreenTrial(a, 'chromium');
   await grid.hover();
   await page.mouse.wheel(0,-1000);
   await visible('older');
@@ -183,7 +254,7 @@ try {
   await visible(pid);
   await button(page, 'Restore').click();
   await until(() => first.notices.at(-1).size?.[0] < 100, 'restore');
-  const b = await client(url, fixture.second, true);
+  const b = await client(browser, url, fixture.second, true);
   const phone = await b.open();
   const size = phone.notices.findLast(m => m.mine).size;
   await until(() => first.notices.at(-1).mine === false, 'browser yielding');

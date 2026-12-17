@@ -135,6 +135,26 @@ pub(super) fn run(
     inspect(&loc, selected, candidate)
 }
 
+// Ordinary reads may start automation. Inspect only the preview's private
+// database copy, including outstanding launches even after a claim expires.
+fn activity(database: &Path) -> Result<serde_json::Value> {
+    let store = trk_core::Store::open_read_only(database, trk_core::StoreOpts::default())?;
+    store.read(None, |c| {
+        let mut attempts = 0;
+        for name in c.worker_names()? {
+            attempts += c.worker_attempts(&name)?.len();
+        }
+        let queue = c.queue()?;
+        Ok(json!({
+            "claimed": c.counts()?.get("claimed").copied().unwrap_or_default(),
+            "sessions": c.runs()?.len(),
+            "worker_attempts": attempts,
+            "queue_locked": c.check_lock()?.is_some(),
+            "queue_active": queue.runner.is_some() || queue.supervisor.is_some(),
+        }))
+    })
+}
+
 fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -> Result<Out> {
     let provenance = install_source::status(&loc.home.dir);
     crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.home.dir))?;
@@ -218,9 +238,13 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         "Pending SQLite migrations (with automatic backup for an existing nonempty database)",
         "Shared user agent skill",
     ];
+    let activity = (status == "current")
+        .then(|| activity(&database))
+        .transpose()?;
     let data = json!({
         "read_only": true, "home": loc.home.dir, "dir": loc.home.dir,
         "install_source": provenance, "selected_source": selected,
+        "activity": activity,
         "database": {"current_version": current, "target_version": target, "minimum_supported_version": minimum, "pending_migrations": pending, "status": status,
             "admission_error": admission.as_ref().err().map(|error| error.to_json()),
             "backup_required": backup_required, "backup_directory": loc.home.dir.join("backups"),

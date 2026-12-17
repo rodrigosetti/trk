@@ -65,14 +65,16 @@ does not establish compatibility. From the checkout root:
 mkdir -p target
 export TMPDIR="$PWD/target" PLAYWRIGHT_BROWSERS_PATH="$PWD/target/pw"
 web/node_modules/.bin/playwright-core install chromium --only-shell
+web/node_modules/.bin/playwright-core install webkit
 cargo test -p trk-cli --test repositories server::writes::sessions::terminal -- --include-ignored --nocapture
 ```
 
 Use a short checkout path for Unix sockets. Inspect
-`target/terminal-{attached,input,alternate,mobile}.png`. The byte ledger,
-two browser contexts, emulated keyboard viewport, in-memory clipboard and
-transport break exercise the embedded dashboard, **not** a native app,
-physical device or authenticated agent.
+`target/terminal-{webkit,chromium}-{fullscreen,resized,restored}.png` for
+fullscreen paint and restoration, and
+`target/terminal-{attached,input,alternate,mobile}.png` for Chromium input
+and layout. These trials use Playwright, not desktop Safari, a physical
+device or an authenticated agent.
 
 Before release, repeat with the extracted candidate in a disposable OS
 account or VM, separate Rex.app/server and fresh tracker. Never attach to

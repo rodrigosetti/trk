@@ -155,13 +155,14 @@ aside { position: sticky; top: 72px; max-height: calc(100dvh - 90px); overflow: 
 .terminal.fullscreen {
   position: fixed;
   inset: var(--offset, 0) 0 auto;
+  width: auto;
   height: var(--available);
   margin: 0;
+  border: 0;
   border-radius: 0;
-  z-index: 4;
+  overflow: visible;
   padding-bottom: max(.4rem, env(safe-area-inset-bottom));
 }
-aside:has(.terminal.fullscreen) { z-index: 3; }
 body:has(.terminal.fullscreen) { overflow: hidden; }
 .terminal-tools, .terminal-keys { display: flex; align-items: center; gap: .35rem; padding-bottom: .35rem; }
 .terminal-tools strong { color: #94f2cf; }
