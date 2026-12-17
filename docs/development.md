@@ -277,7 +277,8 @@ builds and installs from their checkout with a locked dependency graph.
 These are conservative supported floors, not claims that older systems cannot run
 the binary. Other Linux distributions need glibc 2.35 or newer; musl is not supported.
 macOS builds set `MACOSX_DEPLOYMENT_TARGET=15.0`. Each archive has one versioned
-directory containing `trk`, `LICENSE`, `skill/`, `SKILLFILES` and `RELEASE.json`
+directory containing `trk`, `LICENSE`, `skill/`, `SKILLFILES`, `api/` (OpenAPI
+and generated client), the offline `install-upgrade.md` and `RELEASE.json`
 (version, full and abbreviated commit, target, OS/libc floors). Both builds use
 `cargo build --release --locked --package trk-cli --bin trk --target <target>`.
 
@@ -310,11 +311,18 @@ It then invokes `scripts/packaged_bundle.py` with that same extracted binary:
   explicit role/compute overrides; `--agent` retains type evidence and PR
   delivery.
 
-These consumer scenarios run offline with discovery-only command stubs: no real
-harness or GitHub request executes. Plans are dry-run; branch merging and PR
-conditions are covered by the scoped Rust checks, not live services. Rust and
-Node.js are not invoked by the extracted CLI; Git is required. Only a successful
-trial uploads its archive. A separate assembly job requires both target manifests
+These bundle previews use discovery-only tools, without GitHub or a live harness.
+The separate `web/packaged-smoke.mjs` trial pairs real Chrome and uses browser
+controls to admit a supervised fixture session. Its OMP driver loads the generated
+plugin, negotiates an external stdio MCP tool and records a note via the packaged
+CLI. No trk MCP endpoint is shipped. The session commits to a disposable worktree
+and waits through server restart. The browser checks the note and starts the
+queue. Require verified `main` at the delivered commit, one next admission,
+and disabled intent after a second restart. Node drives tests but is absent
+from the tracker PATH. This does not qualify a real model provider or launcher.
+
+Both native jobs must also pass the historical trials below before archive
+upload. A separate assembly job requires both target manifests
 to match the planned full commit and version, then computes SHA-256 over the
 compressed archive bytes. Only tag-push events can enter the write-permission
 publish job. A failed target prevents publication.
@@ -338,13 +346,17 @@ until the run completes. Require both native **Packaged trial** jobs and
 Download `release-assets` from the completed run. On Linux use
 `sha256sum --check SHA256SUMS`; on macOS use `shasum -a 256 --check SHA256SUMS`.
 The artifact includes both archives, checksums, and the proposed release notes.
-Local checks (Python 3.12+, then Rust for the native build) use the same helpers:
+Local checks require full Git history, Python 3.12+, Rust, Node 24+ and Chrome:
 
 ```sh
+npm --prefix web ci --ignore-scripts
+npm --prefix web run check
 python3 -m unittest discover -s scripts -p 'test_release.py' -v
 python3 scripts/release.py plan
 python3 scripts/release.py build --target aarch64-apple-darwin  # on arm64 macOS
 # Linux x86-64: use --target x86_64-unknown-linux-gnu instead.
+python3 scripts/build_predecessors.py
+python3 scripts/qualify_cutover.py dist/*.tar.gz  # one native archive in dist/
 ```
 
 `plan --tag v9.9.9` must fail before any build. `assemble` requires both archives;
@@ -353,8 +365,15 @@ Generated files live in ignored `dist/`. Build outputs remain in this worktree.
 
 ### Upgrade, recovery, and uninstall trial
 
-This disposable trial checks the boundary between a project tracker and a new
-user installation. It does not perform or qualify offline import.
+`build_predecessors.py` uses a private clone and locked native builds of
+`v0.1.0`, the last pre-server per-user build and first dashboard default.
+`qualify_cutover.py` checks the exact predecessors and extracted candidate.
+Both SQLite 30 trials preserve a drained run and uncommitted work, interrupt
+backup creation, migrate to 31, reject an old writer, recover a stale socket,
+check disabled intent and restore the original home and guidance. The dashboard
+trial also checks refusal while the old foreground owner still runs.
+
+To run the project portion alone:
 
 ```sh
 python3 scripts/exercise_upgrade.py \
@@ -367,7 +386,8 @@ created with the previous binary, then checks that the current binary refuses
 the obsolete selector and cannot adopt the project as an installation. A fresh
 user home starts empty, creates a prefix-free issue, and retains it on repeat
 setup without changing the old project. The trial checks rollback and uninstall
-with the matching old binary.
+with the matching old binary, then real offline import, lookup, clean rollback
+and refusal to lose a post-activation write followed by `keep`.
 
 Use a previous prefix-capable project binary with schema-2 configuration. The
 two binaries never share a database. Use retained native binaries from the

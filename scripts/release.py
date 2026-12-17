@@ -10,6 +10,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -29,6 +30,7 @@ TARGETS = {
 }
 DIST = Path("dist")
 SKILL = Path("skills/trk")
+RUNBOOK = Path("docs/install-upgrade.md")
 API = (
     Path("crates/trk-cli/src/server/openapi.json"),
     Path("web/client.mjs"),
@@ -86,7 +88,8 @@ def plan(tag):
         "per-user binary and skill install, or verify your archive against `SHA256SUMS` before "
         "extracting it manually. For a new tracker, run `trk install` once from any directory. "
         "Keep older project trackers and binaries intact for separate offline migration. "
-        "Finish active sessions and follow the [upgrade procedure](https://rodrigosetti.github.io/trk/install-upgrade.html) "
+        "Finish active sessions and follow `install-upgrade.md` inside the archive "
+        "([online copy](https://rodrigosetti.github.io/trk/install-upgrade.html#server-cutover)) "
         "before upgrading. Source contributors can continue to use `./install.sh`.\n"
     )
     if os.environ.get("GITHUB_OUTPUT"):
@@ -157,6 +160,8 @@ def smoke(archive, data):
         require(not skill.is_symlink() and (package_root / "SKILLFILES").read_text() == skill_inventory(),
                 "archive has an invalid skill inventory")
         verify_skill_tree(skill)
+        require((package_root / RUNBOOK.name).read_bytes() == RUNBOOK.read_bytes(),
+                "packaged offline recovery instructions differ from source")
         for source in API:
             packaged = package_root / "api" / source.name
             require(not packaged.is_symlink() and packaged.read_bytes() == source.read_bytes(),
@@ -267,6 +272,8 @@ def smoke(archive, data):
         require(not (repo / ".trk").exists() and not (web / ".trk").exists(),
                 "checkout acquired tracker files")
         exercise_bundle(binary, root, env, Path.cwd().resolve())
+        subprocess.run(["node", "web/packaged-smoke.mjs", binary, root / "browser", sys.executable],
+                       check=True, timeout=120)
         print(f"PASS {archive.name}: {actual}; embedded/package skills, no-tool tracking, two checkouts")
 
 
@@ -288,6 +295,7 @@ def build(target):
         stage.mkdir()
         shutil.copy2(Path("target") / target / "release/trk", stage / "trk")
         shutil.copy2("LICENSE", stage / "LICENSE")
+        shutil.copy2(RUNBOOK, stage / RUNBOOK.name)
         (stage / "api").mkdir()
         for source in API:
             shutil.copy2(source, stage / "api")

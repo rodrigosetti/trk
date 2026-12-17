@@ -12,13 +12,16 @@ on:
       - 'scripts/install-release.sh'
       - 'scripts/test_install_release.py'
       - 'scripts/packaged_bundle.py'
+      - 'scripts/packaged_client.mjs'
+      - 'scripts/packaged_session.py'
+      - 'scripts/build_predecessors.py'
+      - 'scripts/exercise_upgrade.py'
+      - 'scripts/qualify_cutover.py'
+      - 'docs/install-upgrade.md'
       - 'bundles/standard/**'
       - 'skills/trk/**'
       - 'crates/trk-cli/src/server/openapi.json'
-      - 'web/generate-client.mjs'
-      - 'web/client.mjs'
-      - 'web/client.d.mts'
-      - 'web/routes.mjs'
+      - 'web/**'
   workflow_dispatch:
     inputs:
       tag:
@@ -48,8 +51,13 @@ jobs:
           python-version: '3.12'
       - name: Test release guards
         run: python3 -m unittest discover -s scripts -p 'test_release.py' -v
-      - name: Check generated client against served contract
-        run: node web/generate-client.mjs --check
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Check generated client and embedded console against source
+        run: |
+          npm --prefix web ci --ignore-scripts
+          npm --prefix web run check
       - name: Validate tag and prepare release notes
         id: plan
         env:
@@ -88,6 +96,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Install browser driver for the extracted archive
+        run: npm --prefix web ci --ignore-scripts
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-${{ matrix.target }}
@@ -109,6 +122,10 @@ jobs:
           cargo test --locked -p trk-cli --bin trk -- commands::import:: herdr::tests:: env::tests::
       - name: Locked native build, archive, and scratch-repo trial
         run: python3 scripts/release.py build --target '${{ matrix.target }}'
+      - name: Rehearse project, pre-server and first dashboard cutovers
+        run: |
+          python3 scripts/build_predecessors.py
+          python3 scripts/qualify_cutover.py dist/*.tar.gz
       # A failed packaged bundle scenario cannot upload an archive.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

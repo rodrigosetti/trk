@@ -30,16 +30,18 @@ def files(directory):
 
 
 def exercise(previous, current):
-    with tempfile.TemporaryDirectory(prefix="trk-upgrade-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="trk-upgrade-", dir=Path.cwd()) as temporary:
         root = Path(temporary).resolve()
         home = root / "home"
         home.mkdir()
         project = root / "project"
         project.mkdir()
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("TRK_", "GIT_", "XDG_", "HERDR_"))}
-        env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
-                   XDG_DATA_HOME=str(home / ".local/share"), NO_COLOR="1",
+        tools = root / "tools"
+        tools.mkdir()
+        for tool in ("git", "tar", "gzip"):
+            (tools / tool).symlink_to(shutil.which(tool))
+        env = dict(PATH=str(tools), TMPDIR=str(root), HOME=str(home),
+                   XDG_CONFIG_HOME=str(home / ".config"),
                    GIT_CEILING_DIRECTORIES=str(root),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
 
@@ -170,6 +172,46 @@ def exercise(previous, current):
         replace(retained)
         preserved(legacy_config)
         print("PASS archive uninstall keeps tracker files and shared skill; reinstall opens the same issue")
+
+        del env["TRK_DIR"]
+        env["TRK_HOME"] = str(home / ".trk")
+        replace(current)
+        conflict, _ = cli("import", "plan", str(project), "--output", str(root / "inspection"))
+        require(conflict["status"] == "inspection_only"
+                and "queue" in conflict["sources"][0]["configuration"]["installation_conflicts"],
+                "custom queue interval must stop an unreviewed import")
+        # Keep the destination's policy. The 17-minute original is in the
+        # offline archive; review again with the source reconciled to defaults.
+        config.write_text(original)
+        for write in (False, True):
+            review = root / ("post-write" if write else "clean")
+            plan = str(review / "plan.json")
+            report, _ = cli("import", "plan", str(project), "--legacy-binary", str(retained),
+                            "--output", str(review))
+            require(report["status"] == "review", report["blockers"])
+            token = report["sources"][0]["token"]
+            for step in ("apply", "verify", "activate"):
+                cli("import", step, plan)
+            mapped = cli("import", "lookup", issue_id, "--source", token)[0]["id"]
+            issue = cli("show", mapped)[0]
+            require(issue["content"] == expected["content"]
+                    and issue["repository"]["primary_root"] == str(project)
+                    and cli("show", new_id)[0]["title"] == created["title"], issue)
+            if not write:
+                require(cli("import", "rollback", plan)[0]["status"] == "rolled_back",
+                        "clean activation did not roll back")
+                require(config.read_text() == original and schema(state / "trk.db") == old_schema,
+                        "rollback did not restore the original project")
+                continue
+            cli("note", mapped, "Keep this post-cutover work")
+            result = run(str(installed), "--json", "--as", "human:release@example.invalid",
+                         "import", "rollback", plan)
+            require(result.returncode != 0 and json.loads(result.stdout)["error"]["code"] == "invalid_state"
+                    and (review / "post-write.sqlite").is_file(), "unsafe rollback after writes")
+            cli("import", "keep", plan)
+            require(cli("show", mapped, "--with", "notes")[0]["notes"][-1]["body"]
+                    == "Keep this post-cutover work", "lost post-cutover write")
+        print("PASS project import, lookup, clean rollback, post-write refusal, snapshot and keep")
 
 
 def main():

@@ -604,9 +604,8 @@ forbidden or stale authority, 404 unknown target, 409 state conflict.
 The CLI retries a disconnected tracking request once with the original
 operation ID. **A new CLI invocation has a new ID.** Never repeat an
 uncertain write through a new invocation; inspect `show` and `log` first.
-Startup does not migrate
-storage; the first successful operation adds a receipt table to the existing
-version 30 database. Preserve it with the database.
+The first successful operation adds a receipt table to the installation
+database. Preserve it with the database.
 
 ### Session controls
 
@@ -809,10 +808,9 @@ Both a change and a timeout return the latest complete snapshot in the ordinary
 `{"ok":true,"schema_version":14,"data":...}` success envelope and exit 0.
 On timeout the token may be unchanged; no separate timeout result is emitted.
 
-The command uses one read-only database connection, checks SQLite
-`PRAGMA data_version` every 250 ms, and recomputes the snapshot at least every
-2 seconds to observe time-based liveness changes. It starts no server and takes
-no write transaction or lockfile. SIGTERM and SIGPIPE terminate the wait promptly.
+The service polls SQLite `PRAGMA data_version` and recomputes the snapshot
+for time-based liveness changes. The read takes no write transaction. Like
+other [online reads](#cli-tracking-client), it can start enabled automation.
 
 For example, a shell client can fetch an initial snapshot and then long-poll,
 ignoring unchanged timeout responses:

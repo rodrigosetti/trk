@@ -5,8 +5,8 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-555555)](LICENSE)
 
 Track independent research and changes across Git checkouts in **one local
-SQLite database**. `trk` is a Rust CLI for people and coding agents. No server,
-repository registration or agent harness is needed to file work.
+SQLite database**. One Rust binary serves the CLI and browser console. No
+separate server installation, Node runtime, repository registration or agent harness is needed to file work.
 
 An issue can belong to one checkout or none. Both kinds share a dependency
 graph, a dashboard and one waiting queue for concurrent gates. `trk run` can claim ready
@@ -34,9 +34,8 @@ may change without notice.
 **Coming from project trackers?** Keep their binaries and data intact. `trk install`
 does not import them. Follow the [human cutover runbook](docs/install-upgrade.md#human-cutover-runbook)
 **before** replacing a coordinating executable or enabling new admissions.
-For compatible per-user upgrades, finish sessions, stop workers and the queue,
-and back up the complete tracker home before replacing the executable.
-Review [legacy settings and upgrade steps](docs/install-upgrade.md#upgrading-existing-projects).
+For per-user upgrades, follow the [server cutover](docs/install-upgrade.md#server-cutover)
+before opening the home with a new client. An ordinary read can resume automation.
 See [recovery and uninstall](docs/install-upgrade.md#recovery--rollback),
 the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing-trk).
 

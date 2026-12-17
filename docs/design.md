@@ -23,8 +23,9 @@ workflows select worktree and delivery policy without changing the issue state m
   errors forever.
 - Share domain rules across CLI and the queue runner through `trk-core`.
 
-There is no network synchronization, networked multi-user service or web issue
-editor. Completion requirements belong to the selected workflow and its instructions.
+There is no network synchronization or networked multi-user service. The paired web
+console can edit issues and authorize execution as the configured local operator.
+Completion requirements belong to the selected workflow and its instructions.
 Agent identities and instructions are not security sandboxes.
 
 The installation manifest and any selected repository manifest must declare
@@ -256,10 +257,13 @@ authorization and delivery records, distinguishable in `trk show` and the dashbo
 
 ## Architecture and storage
 
-`trk-core` owns domain rules and the `Store` write path. `trk-cli` implements human
-interfaces, installation and checkout resolution, launch orchestration and the queue runner;
-`trk-agent` defines agents, renders launch instructions and prepares harness launches. See
-[Development](development.md) for the crate layout and contributor commands.
+`trk-core` owns domain rules and the `Store` write path. `trk-app` defines typed
+operations. `trk-cli` contains the client, local server, embedded console and
+offline maintenance commands; `trk-agent` prepares harness launches. Online
+requests use the [local API](json.md#local-api), including cold one-request
+service. Incompatible owners are errors, not a reason to bypass the socket.
+One local scheduler resumes enabled work at server startup. Browser connections
+do not own it. Sessions and gate execution remain in separate processes.
 
 `trk install` initializes `~/.trk` (or the installation selected by `TRK_HOME`)
 once, from any directory, without requiring Git or a launcher. It is separate
@@ -313,8 +317,9 @@ and launcher destinations retain their scope even when names coincide.
   isolated attempts recover the same attempt's receipt without resubmitting code;
   completed evidence is reused for delivery, not executed again.
 
-The per-user storage boundary is SQLite version **30** with application ID
-`TRKU`. Ordinary opens, read-only observers, install and upgrade admission check
+The per-user storage boundary is SQLite version **31** with application ID
+`TRKU`, upgraded from **30** after [offline review](install-upgrade.md#server-cutover).
+Ordinary opens, read-only observers, install and upgrade admission check
 the installation identity and layout. Project versions through 29 are not
 earlier installation versions. Keep their matching binary and complete backups;
 they require explicit offline import, never an in-place upgrade. A human
@@ -325,7 +330,7 @@ Configuration grammar 2 and JSON output versions are independent.
 ### Data model
 
 [`schema.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/schema.sql)
-initializes fresh databases directly at the current storage identity.
+and the version 31 queue migration initialize fresh databases at the current storage identity.
 The frozen [project fixture](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/tests/fixtures/schema_v26.sql)
 and forward steps through 29 exercise legacy layouts separately. No repository
 is inferred by storage. A successful creation or explicit reassignment records

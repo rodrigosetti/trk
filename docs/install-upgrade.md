@@ -5,7 +5,7 @@ Choose the path that matches your data **before replacing any executable**:
 - **New user:** [install the binary](#installation), then [initialize once](#initialize-one-tracker).
 - **Project trackers:** keep the working binaries and data intact. A human
   [imports offline](#human-cutover-runbook) or [starts fresh without importing](#starting-fresh-without-importing).
-- **Existing per-user home:** [back up and preview the upgrade](#upgrading-the-per-user-installation).
+- **Existing per-user home:** follow the [server cutover](#server-cutover) before opening it with a new client.
 - **Recovery:** use the [import journal](#interrupted-activation-and-rollback)
   for a cutover or the [full backup](#recovery--rollback) for an ordinary upgrade.
 
@@ -69,8 +69,8 @@ configured [launcher and harness](launchers.md).
    archive separately and set `candidate` to the **absolute path** of its
    `trk`. For a clean trial, use a subshell, set `HOME` to a new private
    directory and `TRK_HOME="$HOME/.trk"`, export both and run
-   `"$candidate" install` once. For an existing compatible installation
-   use its normal environment **without** install, upgrade or import.
+   `"$candidate" install` once. Do not try a new executable on an older
+   installation; even a read can resume enabled automation.
 2. In a terminal run `"$candidate" dashboard` (optionally `--repo PATH`).
    It starts the [local server](json.md#local-api) in the background if
    needed, then exits. Inspect with `"$candidate" server status`. Stop
@@ -153,10 +153,9 @@ configured [launcher and harness](launchers.md).
    [supported versions](launchers.md#browser-terminal) and complete the
    [terminal release check](development.md#terminal-release-check) in isolation
    before cutover.
-10. **Rollback:** close the tab and run `"$candidate" server stop` before
-   switching binaries. Return to the previous compatible CLI. No data conversion,
-   queue revival, worker activation or settings change is needed. This
-   does not undo committed writes or stop already launched sessions.
+10. **End the trial:** close the tab and run `"$candidate" server stop`.
+    This does not undo writes, disable automation or end launched sessions.
+    For a migrated home use [recovery](#recovery--rollback), not a binary swap.
 
 **Readiness evidence:** the [packaged browser trial](development.md#web-console)
 passed on macOS arm64 with Chrome 158 at 1200×840 and 340×680. It covered
@@ -1107,6 +1106,104 @@ into separate empty locations using the archived binaries, standalone SQLite bac
 `files.json` (restore modes and reviewed links, never stale process locks or
 WAL files alongside standalone backups). Validate before choosing one writer.
 
+### Server cutover
+
+**Human only, outside a managed session.** Keep the old package, the verified
+new archive (including this `install-upgrade.md`) and recovery storage available
+offline. Rehearse first with disposable `HOME` and absolute `TRK_HOME`, independent
+Git fixtures and isolated launcher endpoints. Copying a live home alone leaves
+absolute checkout, session and automation paths pointing at real resources.
+
+| Starting point | Safe route |
+| --- | --- |
+| Project release `v0.1.0` (SQLite 28), other project databases through 29 | Keep original binary and selectors. Use the [offline import runbook](#human-cutover-runbook), not `install` in that directory. |
+| Pre-server per-user `928e9e0` or first dashboard `7ff7194` (SQLite 30, JSON 12) | Manual drain and offline `install` below. The attended source installer requires an existing compatible lifecycle and current storage. |
+| Current per-user SQLite 31 | Review configuration and exact binary compatibility too. Use the manual path or [attended source upgrade](#source--cargo-installation), not both. |
+
+1. **Drain with the original tools.** Follow [Stop and back up](#stop-and-back-up).
+   Save queue options and each worker's enabled state, scope, slots and destination.
+   Pause admissions **before** the last landing; leave the queue available to
+   finish it. Resolve retained active/waiting sessions and uncertain gates with
+   their original versions. Do not wake a session just to test compatibility.
+   Stop the queue only after drain. Close clients, external integrations and
+   foreground owners. The first dashboard runs until Ctrl-C; the pre-server
+   build has no server command. For later builds use the matching `trk server stop`
+   and check `trk server status --json` reports stopped. Stop any separate
+   Tailscale owner too. No enabled intent, live owners or outstanding effects
+   should remain on this manual path. Take and test the complete backup now.
+2. **Review offline.** Set `new` to the absolute staged executable outside
+   the original bin directory; `tracker` and `archive` come from the backup step.
+   Do not switch `PATH` yet.
+
+   ```sh
+   export TRK_HOME="$tracker"
+   "$new" --version
+   "$new" upgrade --json > "$archive/review.json"
+   ```
+
+   Compare the build commit with `RELEASE.json`. Require the correct home,
+   `read_only: true`, supported apply, available resources and either `current`
+   or exactly **30 → 31** pending. A missing activity report on pending storage
+   is not proof of drain. Review [configuration changes](#preview-and-optional-configuration-changes)
+   separately. Resolve diagnostics first. Never patch storage versions or copy
+   the database into a fresh install to get past a refusal.
+3. **Activate once.** For an unchanged standard local configuration:
+
+   ```sh
+   "$new" install --json
+   "$new" upgrade --json
+   "$new" server status --json
+   ```
+
+   Use the original `--bundle github`, `--minimal` or `--from FILE.toml` when
+   applicable. Require `db_created: false`, database `current` at 31, stopped
+   listener, `automation.queue.enabled: false` and `workers_enabled: 0`.
+   Check the automatic pre-migration copy under `backups/` for a 30 upgrade.
+   On failure stop here: keep the error, binaries and both copies. With a
+   compatible build inspect `upgrade --json`, `server status --json` and
+   `server logs --json` without starting automation. Do not assume a failing
+   install left storage unchanged. Resolve the cause before retrying.
+4. **Check compatibility before enabling anything.** Switch CLI, editor,
+   launcher and external MCP command paths together. Keep their original
+   settings and restart clients; no built-in `trk mcp` or Node runtime is
+   required. Check `command -v trk`, `trk --version` and shared skill status.
+   Set `repo` to a trusted checkout and `id` to an existing representative issue.
+
+   ```sh
+   trk server start --json
+   trk whoami --json
+   trk fields --repo "$repo" --json
+   trk agent check --repo "$repo" --json
+   trk show "$id" --with runs,claims,notes --json
+   trk queue status --json
+   trk worker list --json
+   trk dashboard --no-open
+   ```
+
+   Compare home, identity, graph, history, checkout bindings and retained
+   attempts with the backup. Review [launch previews](#finish-the-upgrade).
+   Require JSON 14, matching private protocol 4 and console 10. Pair a fresh
+   tab with the separate code and compare that issue and both automation tabs.
+   A stale refused socket can be reclaimed by `server start`; an incompatible,
+   live, inaccessible or ambiguous endpoint requires the original owner.
+   Never unlink sockets, clear locks, signal guessed PIDs or run old clients
+   against the upgraded home. Close old tabs; credentials do not survive restart.
+5. **Re-enable selectively.** Only if previously enabled and ready for merges,
+   run `trk queue start` with the recorded options, then `trk queue status --json`.
+   For each previously enabled worker, check `trk worker tick NAME --dry-run --json`
+   and `trk worker destination NAME --json`, then `trk worker start NAME` and
+   `trk worker status NAME --json`. Include `--repo PATH` for repository workers.
+   Verify occupancy and the next landing before reopening general admissions.
+   Leave disabled services off. `server stop` preserves intent; even `show`
+   can restart enabled work. Do not reinstate legacy watchers alongside the server.
+
+**Abort or rollback:** before activation retain the original installation.
+After activation drain again with the compatible version. If writes or
+publication may have occurred, preserve the entire newer state and reconcile
+forward; a database restore cannot undo a Git publication. Only with no
+unreconciled changes use [full offline restore](#recovery--rollback).
+For imports use [guarded rollback](#interrupted-activation-and-rollback) instead.
+
 ### Upgrading the per-user installation
 
 These steps apply only to a **compatible per-user home**. They do not
@@ -1114,8 +1211,8 @@ combine trackers or translate project IDs. Use the [human runbook](#human-cutove
 for project databases. The [storage baseline](#supported-sqlite-baseline)
 and schema-2 configuration must both be supported.
 
-For the attended [source upgrade](#source--cargo-installation), use the
-installer **instead of** the manual shutdown and replacement sequence. It
+For a current-schema installation with compatible server commands, use the
+[attended source installer](#source--cargo-installation) **instead of** the manual shutdown and replacement sequence. It
 keeps persisted automation settings intact. Finish work and preserve external
 resources first; the manual steps below are for other channels and recovery.
 
@@ -1136,6 +1233,9 @@ resources first; the manual steps below are for other channels and recovery.
    any manual one-shot runs too; disabled intent alone is not proof that all
    writers have stopped. Close dashboard observers and other clients. Older
    versions without `queue stop` require stopping foreground watchers manually.
+   Stop the local server last with its original binary (`trk server stop`,
+   then `trk server status --json`, or Ctrl-C for the first dashboard).
+   Do not run ordinary reads in the offline window.
 4. Back up the **entire home** and matching executable or release package.
    Use a new private directory outside the tracker. For example, after shutdown,
    with the old `trk` on `PATH` and `tracker` set to the verified absolute home:
@@ -1340,8 +1440,8 @@ and enable the intended workers. Neither action implies the other.
 
 Configuration grammar **2**, SQLite schema versions, the JSON envelope version
 and bundle API versions are independent. The per-user storage format starts
-at SQLite **30**. This build accepts only version 30 with the installation
-identity and layout. Newer databases return `newer_database`.
+at SQLite **30**. This build uses **31**. Use `upgrade` to preview and
+`install` offline to migrate a compatible 30 home. Newer databases return `newer_database`.
 
 **Do not replace an existing project binary with this build.** Project databases
 through 29 require an explicit offline import into a separate installation.
@@ -1353,7 +1453,7 @@ tracker directory and backups. Never edit SQLite header values to bypass admissi
 
 **Historical reference begins here.** This section and the schema-25
 procedure below describe compatible **project binaries only**, not the
-per-user CLI or a shortcut to SQLite 30. Use the [human cutover runbook](#human-cutover-runbook)
+per-user CLI or a shortcut to SQLite 31. Use the [human cutover runbook](#human-cutover-runbook)
 to import eligible project databases. The old selectors, local paths and
 operator examples below apply only to those historical versions.
 

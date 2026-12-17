@@ -43,6 +43,21 @@ Sealed `schema25_*` offline migration history in project versions 28–29 is
 archival only. Validation copies are not import sources. On `unsupported_database`
 stop and report it; never remove history or seals to fit the importer.
 
+## Per-user server cutover
+
+Refer the human to **Server cutover** in the release archive's `install-upgrade.md`
+or the [online procedure](https://rodrigosetti.github.io/trk/install-upgrade.html#server-cutover).
+The pre-server and first browser builds use SQLite 30. This release uses 31.
+The same version label does not mean a compatible build. Never try old clients
+against migrated data, replace a live listener, or clear a socket or lock.
+During maintenance use only offline diagnostics (`trk server status --json`,
+`trk server logs --json` where supported). Even ordinary reads can start the
+server and resume enabled workers and merges. Server stop is not a drain.
+The operator must stop admissions, drain sessions and gates with their original
+tools, stop owners and preserve the complete stopped home and matching package.
+Recover forward after new writes; restoring an older snapshot loses them.
+Keep unrelated configured MCP integrations; there is no built-in `trk mcp`.
+
 For a compatible **per-user** upgrade, preview with `trk upgrade --json`
 before opening the home with ordinary commands. Review database readiness and
 configuration separately. Preserve the entire installation and old binary;

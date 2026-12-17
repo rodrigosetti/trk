@@ -81,7 +81,8 @@ def check_live(binary, home):
     workers = cli(binary, 'worker', 'list')['workers']
     require(not who['issues'].get('claimed', 0) and who['queue_running'] is None
             and cli(binary, 'sessions') == []
-            and cli(binary, 'queue', 'schedule')['running'] is None
+            # Schema 12 reported a single optional gate; 13+ lists every gate.
+            and cli(binary, 'queue', 'schedule')['running'] in (None, [])
             and all(w['occupied'] == 0 and w['attempts'] == [] and w['status'] != 'conflict'
                     for w in workers)
             and queue['status'] in ('running', 'down', 'restarting', 'stopped')

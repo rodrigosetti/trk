@@ -74,3 +74,9 @@ jobs:
           npm run smoke -- ../target/debug/trk
           npm run smoke -- ../target/debug/trk --navigation
           npm run smoke -- ../target/debug/trk --rex-launch
+      - name: Exercise server restart and worker landing in Chrome
+        if: matrix.rust == 'stable'
+        run: |
+          trial=$(mktemp -d "$PWD/target/release-trial.XXXXXXXX")
+          trap 'rm -rf "$trial"' EXIT
+          node web/packaged-smoke.mjs "$PWD/target/debug/trk" "$trial/home" "$(python3 -c 'import sys; print(sys.executable)')"

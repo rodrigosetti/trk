@@ -56,11 +56,13 @@ const FILES: &[(&str, &str)] = &[
     ),
 ];
 
-// Complete embedded trees shipped by v0.1.0 and by the pre-package source build
-// (bec5c0a). Add a fingerprint only when the exact shipped tree is known.
+// Exact embedded trees: v0.1.0, bec5c0a, pre-server/console 1 (928e9e0
+// and 7ff7194), and 812c808. Never infer ownership from a partial match.
 const LEGACY_TREES: &[&str] = &[
     "9de475eb14accdb28cb95448c4bdf592e1b1ab3bd698400a480e520374e0b2fb",
     "eb5127a6e22d54c388c33f816605e3ab5a17d1baaf608b0359a21b4828d8267a",
+    "1cdc8662dbef4cab0d4b5b6485c3808b16df2802a9556e9d6a904bb1e3ea8fcb",
+    "7eb08da8f463f0f563c7cc7118769a9023709aea58447430ea76f700c8408d32",
 ];
 
 fn hash_file(tree: &mut Sha256, path: &str, bytes: &[u8]) {

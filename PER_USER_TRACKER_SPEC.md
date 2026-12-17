@@ -307,12 +307,13 @@ Replace the old assumption that project root, tracker directory, configuration a
 | Area | Responsibility |
 |---|---|
 | `trk-core` | Stable IDs, nullable association, core policy checks, catalog compatibility, transactions, graph, queries, history, import mappings and invariants |
+| `trk-app` | Typed application operations shared by the local API and clients |
 | `trk-cli` | Home/path resolution, Git discovery, selectors, installation, migration orchestration, process ownership and presentation |
 | `trk-agent` | Context-aware plan rendering, harness inputs, workspace and authority instructions |
 | Standard bundle | Type policies, default selection, routes, prompts, deliverables and landing bindings |
 | Integrations | Consume canonical IDs and structured repository data; never rediscover issue ownership from cwd |
 
-Do not introduce a generic “project” parent just to represent no repository. Do not add per-type dispatch to Rust. Do not replace one SQLite database with a collection of attached project databases. Do not add network synchronization or a mandatory daemon.
+Do not introduce a generic “project” parent just to represent no repository. Do not add per-type dispatch to Rust. Do not replace one SQLite database with a collection of attached project databases. No network synchronization or separately installed daemon. The single binary serves online operations per home, including cold one-request service. Only one local scheduler coordinates enabled workers and gates; offline maintenance remains available without a listener.
 
 ## 8. Migration from project installations
 

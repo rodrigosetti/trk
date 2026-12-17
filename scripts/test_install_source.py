@@ -91,7 +91,7 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.workers = {LOCAL: True, REPO: True, DISABLED: False}
         self.sessions = []
         self.attempts = []
-        self.running = None
+        self.running = []
         self.commands = []
         self.failure = None
         self.database = 'current'
@@ -288,7 +288,8 @@ cp "$HOME/candidate" "$6/bin/trk"
 
     def test_active_and_uncertain_work_prevents_cutover(self):
         self.existing()
-        for attribute, value in [('sessions', ['waiting']), ('attempts', ['launching']), ('running', {'issue': 'a'})]:
+        for attribute, value in [('sessions', ['waiting']), ('attempts', ['launching']),
+                                 ('running', {'issue': 'a'}), ('running', [{'issue_id': 'a'}])]:
             with patch.object(self, attribute, value), self.assertRaisesRegex(RuntimeError, 'uncertain'):
                 self.install()
         self.assertFalse(any(' stop' in c for c in self.commands))
