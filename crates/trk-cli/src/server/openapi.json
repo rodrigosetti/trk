@@ -276,7 +276,7 @@
           "200": {"description": "Committed result. A delegation bearer is delivered only once.", "content": {"application/json": {"schema": {"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false, "properties": {
             "id": {"type": "string"}, "seq": {"type": "integer"}, "lease_until": {"type": ["string", "null"]}, "name": {"type": "string"}, "token": {"type": "string"}
           }}}}},
-          "409": {"description": "stale_issue, stale_catalog, cycle, request_id_conflict, state conflict, or outcome_unknown (do not replay; revoke the delegation by request ID)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "409": {"description": "stale_issue, stale_catalog, stale_epic, cycle, request_id_conflict, state conflict, or outcome_unknown (do not replay; revoke the delegation by request ID)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "default": {"$ref": "#/components/responses/Error"}
         }
       }
@@ -474,7 +474,7 @@
         "resume":{"type":"object","additionalProperties":false,"required":["id","message","allow_pass_wake","start_if_gone"],"properties":{"id":{"type":"string"},"message":{"type":"string"},"allow_pass_wake":{"type":"boolean"},"start_if_gone":{"type":"boolean"},"expect_wait_id":{"$ref":"#/components/schemas/OptionalText"}}}
       }},
       "TrackingFailure":{"type":"object","description":"Coded domain error. Extra detail keys are flattened alongside code and message.","required":["code","message"],"additionalProperties":true,"properties":{
-        "code":{"enum":["internal","db_corrupt","bad_args","bad_query","ambiguous_reference","not_found","not_installed","invalid_field","invalid_state","stale_issue","stale_catalog","blocked","cycle","config_invalid","newer_database","unsupported_database","claimed_by_other","not_claimant","busy","not_permitted"]},
+        "code":{"enum":["internal","db_corrupt","bad_args","bad_query","ambiguous_reference","not_found","not_installed","invalid_field","invalid_state","stale_issue","stale_catalog","stale_epic","blocked","cycle","config_invalid","newer_database","unsupported_database","claimed_by_other","not_claimant","busy","not_permitted"]},
         "message":{"type":"string"},"issue":{"type":"string"},"hint":{"type":"string"}
       }},
       "EditorCatalog":{"type":"object","required":["fields","tags"],"properties":{"fields":{"type":"object","additionalProperties":{"$ref":"#/components/schemas/Names"}},"tags":{"type":"object","additionalProperties":{"type":"string"}}}},
@@ -616,6 +616,8 @@
         "note": {"type": "object", "required": ["issue", "body"], "additionalProperties": false, "properties": {"issue": {"type": "string"}, "body": {"type": "string"}, "amends": {"type": ["integer", "null"]}}},
         "renew": {"description": "Only the claimant; managed roles are limited to the assigned issue", "type": "object", "required": ["issue"], "additionalProperties": false, "properties": {"issue": {"type": "string"}}},
         "create_epic": {"description": "Human only", "type": "object", "required": ["name", "description"], "additionalProperties": false, "properties": {"name": {"type": "string"}, "description": {"type": "string"}}},
+        "edit_epic": {"description": "Human only. Atomically replaces name and description; an empty description clears it.", "type": "object", "required": ["name", "revision", "new_name", "description"], "additionalProperties": false, "properties": {"name": {"type": "string"}, "revision": {"type": "string", "description": "Opaque revision from navigation"}, "new_name": {"type": "string"}, "description": {"type": "string"}}},
+        "archive_epic": {"description": "Human only. Preserves existing membership and prevents new assignment.", "type": "object", "required": ["name", "revision"], "additionalProperties": false, "properties": {"name": {"type": "string"}, "revision": {"type": "string", "description": "Opaque revision from navigation"}}},
         "delegate": {"description": "Human only: grant a one-hour session for a started run with an active claim", "type": "object", "required": ["run_id", "generation"], "additionalProperties": false, "properties": {"run_id": {"type": "string"}, "generation": {"type": "integer"}}}
       }}]},
       "Events": {"type": "array", "items": {
@@ -638,8 +640,8 @@
               "repository_id": {"type": ["string", "null"]}, "blocker_mode": {"enum": ["all", "any"]}}
           }},
           "edges": {"type": "array", "description": "Each edge is [prerequisite ID, dependent ID]", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
-          "epics": {"type": "array", "items": {"type": "object", "required": ["name", "description", "archived_at", "issue_count"], "properties": {
-            "name": {"type": "string"}, "description": {"type": "string"}, "archived_at": {"type": ["string", "null"]}, "issue_count": {"type": "integer"}
+          "epics": {"type": "array", "items": {"type": "object", "required": ["name", "description", "archived_at", "issue_count", "revision"], "properties": {
+            "name": {"type": "string"}, "description": {"type": "string"}, "archived_at": {"type": ["string", "null"]}, "issue_count": {"type": "integer"}, "revision": {"type": "string"}
           }}},
           "views": {"type": "array", "items": {"type": "string"}}
         }

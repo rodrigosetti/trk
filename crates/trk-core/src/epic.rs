@@ -2,6 +2,7 @@
 
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::error::{Code, Error, Result};
 use crate::model::Epic;
@@ -135,49 +136,106 @@ impl Ctx<'_> {
 
     /// Replace the description without changing identity, archival or membership.
     pub fn edit_epic(&self, name: &str, description: &str) -> Result<Epic> {
-        let epic = self.require_epic(name)?;
-        if epic.description == description {
-            return Ok(epic);
-        }
-        self.conn.execute(
-            "UPDATE epic SET description = ?2 WHERE name = ?1",
-            params![name, description],
-        )?;
-        self.event(
-            None,
-            "set",
-            json!({
-                "epic": name,
-                "changes": {"description": {"from": epic.description, "to": description}}
-            }),
-        )?;
-        self.require_epic(name)
+        self.update_epic(self.require_epic(name)?, name, Some(description))
     }
 
     /// Rename the epic; its foreign key cascades membership without per-issue edits.
     pub fn rename_epic(&self, old: &str, new: &str) -> Result<Epic> {
         check_name(new)?;
-        let epic = self.require_epic(old)?;
-        if old == new {
+        self.update_epic(self.require_epic(old)?, new, None)
+    }
+
+    /// Optimistic write token for the catalog entry, not its changing member count.
+    pub fn epic_revision(&self, epic: &Epic) -> Result<String> {
+        // The last catalog event also catches edits that changed a value and
+        // then changed it back, and names that were vacated and reused.
+        let seq: i64 = self.conn.query_row(
+            "SELECT coalesce((SELECT seq FROM event WHERE issue_id IS NULL AND (
+                  (op IN ('epic_create', 'epic_archive') AND json_extract(payload, '$.name') = ?1)
+               OR (op = 'epic_rename' AND json_extract(payload, '$.to') = ?1)
+               OR (op = 'set' AND json_extract(payload, '$.epic') = ?1))
+             ORDER BY seq DESC LIMIT 1), 0)",
+            [&epic.name],
+            |row| row.get(0),
+        )?;
+        let digest = Sha256::digest(serde_json::to_vec(&(
+            seq,
+            &epic.name,
+            &epic.description,
+            &epic.created_by,
+            &epic.created_at,
+            &epic.archived_at,
+        ))?);
+        Ok(data_encoding::HEXLOWER.encode(&digest))
+    }
+
+    fn checked_epic(&self, name: &str, revision: &str) -> Result<Epic> {
+        if let Some(epic) = self.epic_named(name)?
+            && self.epic_revision(&epic)? == revision
+        {
             return Ok(epic);
         }
-        if self.epic_named(new)?.is_some() {
+        Err(Error::new(Code::StaleEpic, "review the current epic"))
+    }
+
+    /// Save both fields together under the write transaction's revision check.
+    pub fn edit_epic_checked(
+        &self,
+        name: &str,
+        revision: &str,
+        new_name: &str,
+        description: &str,
+    ) -> Result<Epic> {
+        let epic = self.checked_epic(name, revision)?;
+        check_name(new_name)?;
+        self.update_epic(epic, new_name, Some(description))
+    }
+
+    fn update_epic(&self, epic: Epic, name: &str, description: Option<&str>) -> Result<Epic> {
+        let description = description.unwrap_or(&epic.description);
+        let renamed = epic.name != name;
+        let described = epic.description != description;
+        if !renamed && !described {
+            return Ok(epic);
+        }
+        if renamed && self.epic_named(name)?.is_some() {
             return Err(Error::new(
                 Code::InvalidField,
-                format!("epic '{new}' already exists"),
+                format!("epic '{name}' already exists"),
             ));
         }
         self.conn.execute(
-            "UPDATE epic SET name = ?2 WHERE name = ?1",
-            params![old, new],
+            "UPDATE epic SET name = ?2, description = ?3 WHERE name = ?1",
+            params![epic.name, name, description],
         )?;
-        self.event(None, "epic_rename", json!({"from": old, "to": new}))?;
-        self.require_epic(new)
+        if renamed {
+            self.event(None, "epic_rename", json!({"from": epic.name, "to": name}))?;
+        }
+        if described {
+            self.event(
+                None,
+                "set",
+                json!({
+                    "epic": name,
+                    "changes": {"description": {"from": epic.description, "to": description}}
+                }),
+            )?;
+        }
+        self.require_epic(name)
     }
 
     /// Archive without removing existing members. Repeated archival is a no-op.
     pub fn archive_epic(&self, name: &str) -> Result<Epic> {
-        let epic = self.require_epic(name)?;
+        self.archive(self.require_epic(name)?)
+    }
+
+    /// Archive only the catalog entry the client reviewed.
+    pub fn archive_epic_checked(&self, name: &str, revision: &str) -> Result<Epic> {
+        self.archive(self.checked_epic(name, revision)?)
+    }
+
+    fn archive(&self, epic: Epic) -> Result<Epic> {
+        let name = &epic.name;
         if epic.archived_at.is_some() {
             return Ok(epic);
         }

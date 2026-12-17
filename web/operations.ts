@@ -1,13 +1,15 @@
-import type { Catalog, Detail } from './model';
+import type { Catalog, Detail, Navigation } from './model';
 
 export const titles = {
-  create: 'New issue', create_epic: 'New epic', edit: 'Edit issue', note: 'Add note',
+  create: 'New issue', edit: 'Edit issue', note: 'Add note',
+  create_epic: 'New epic', edit_epic: 'Edit epic', archive_epic: 'Archive epic',
   link: 'Add link', unlink: 'Remove link', add_blocker: 'Add blocker', remove_blocker: 'Remove blocker',
   claim: 'Claim', release: 'Release', close: 'Close issue', reopen: 'Reopen',
 };
-export type IssueAction = Exclude<keyof typeof titles, 'create' | 'create_epic'>;
-export type Action = { kind: 'create' | 'create_epic'; issue?: never; target?: never }
-  | { kind: IssueAction; issue: Detail; target?: string };
+export type IssueAction = Exclude<keyof typeof titles, 'create' | 'create_epic' | 'edit_epic' | 'archive_epic'>;
+export type Action = { kind: 'create' | 'create_epic'; issue?: never; target?: never; epic?: never }
+  | { kind: 'edit_epic' | 'archive_epic'; epic: Navigation['epics'][number]; issue?: never; target?: never }
+  | { kind: IssueAction; issue: Detail; target?: string; epic?: never };
 
 export interface Draft {
   title: string;

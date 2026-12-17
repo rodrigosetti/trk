@@ -268,6 +268,7 @@ impl Service {
                 Code::InvalidState
                 | Code::StaleIssue
                 | Code::StaleCatalog
+                | Code::StaleEpic
                 | Code::ClaimedByOther
                 | Code::Blocked
                 | Code::Cycle => StatusCode::CONFLICT,

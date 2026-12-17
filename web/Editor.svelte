@@ -5,24 +5,29 @@
   import { begin, differences, incompatible, issueOperation, reconcile, summary, titles, type Action } from './operations';
   import IssueFields from './IssueFields.svelte';
 
-  let { action, token, actor, repositories, saved, cancel, expire, pairForm }: {
+  let { action, token, actor, repositories, saved, cancel, expire, reloadEpics, pairForm }: {
     action: Action; token: string; actor: string; repositories: Snapshot['repositories'];
     saved: (receipt: Receipt) => void; cancel: () => void; expire: () => void; pairForm: Snippet;
+    reloadEpics: () => void;
   } = $props();
 
   // This snapshot belongs to the draft, not to the live detail pane. Only an
   // explicit reconciliation can advance its revision, never an SSE refresh.
   const original = untrack(() => action.issue);
+  const epic = untrack(() => action.epic);
   let issue = $state.raw(original);
   let draft = $state(begin(original));
   const kind = $derived(action.kind);
   const editing = $derived(kind === 'create' || kind === 'edit');
-  const direct = $derived(kind === 'create_epic' || kind === 'note');
+  const epicFields = $derived(kind === 'create_epic' || kind === 'edit_epic');
+  const direct = $derived(epicFields || kind === 'archive_epic' || kind === 'note');
   let choices = $state.raw<Catalog>();
   const type = $derived(choices?.types.find(item => item.name === draft.type));
   const unavailable = $derived(editing && (!choices || !type || incompatible(type, choices)));
-  let name = $state('');
-  let description = $state('');
+  let name = $state(epic?.name ?? '');
+  let description = $state(epic?.description ?? '');
+  const renaming = $derived(kind === 'edit_epic' && name !== epic?.name);
+  const unchanged = $derived(kind === 'edit_epic' && !renaming && description === epic?.description);
   let note = $state('');
   let url = $state('');
   let label = $state('');
@@ -36,6 +41,7 @@
   let error = $state('');
   let latest = $state.raw<Detail>();
   let staleCatalog = $state(false);
+  let staleEpic = $state(false);
   let review = $state.raw<{ body: string; result: Preview; items: [string, string][] }>();
   let pending = $state.raw<{ body: string; key: string }>();
   let discarding = $state(false);
@@ -76,6 +82,11 @@
 
   function operation() {
     if (kind === 'create_epic') return { create_epic: { name, description } };
+    if (epic) {
+      const target = { name: epic.name, revision: epic.revision };
+      if (kind === 'archive_epic') return { archive_epic: target };
+      return { edit_epic: { ...target, new_name: name, description } };
+    }
     if (kind === 'create' || kind === 'edit') return issueOperation(draft, issue, choices!);
     const target = { issue: issue!.id, revision: issue!.revision };
     const reason = message || undefined;
@@ -111,6 +122,10 @@
       review = undefined;
       error = refusal ? explain(refusal) : 'Could not reach the dashboard server. Try again.';
       if (refusal?.message === 'stale_catalog') staleCatalog = true;
+      if (refusal?.message === 'stale_epic') {
+        staleEpic = true;
+        reloadEpics();
+      }
       if (refusal?.message === 'stale_issue' && issue) {
         try {
           latest = await detail(issue.id, token, AbortSignal.timeout(15000));
@@ -134,12 +149,15 @@
     const reasons: Record<string, string> = {
       stale_issue: 'This issue changed. Compare the latest values with your draft below.',
       stale_catalog: 'The catalog changed. Reload it and review the fields before previewing again.',
+      stale_epic: 'This epic changed. Cancel and reopen the current epic to review it before trying again.',
       not_claimant: 'Only the current claimant can do this. No claim was overridden.',
       not_permitted: 'Your session is not allowed to make this change.',
       cycle: 'This dependency would create a cycle. Choose another blocker.',
       blocked: 'Unfinished blockers prevent this action.',
       invalid_state: 'The issue is not in a state that permits this action.',
-      invalid_field: 'Check the selected type, required fields, tags and epic.',
+      invalid_field: epicFields
+        ? 'Use a unique epic name starting with a lowercase letter, followed by lowercase letters, digits or hyphens.'
+        : 'Check the selected type, required fields, tags and epic.',
       'HTTP 413': 'Request too large. Keep the entire change under 64 KiB.',
     };
     return `${reasons[code] ?? 'The server rejected this request.'} (${code})`;
@@ -147,7 +165,7 @@
 
   function send(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || unavailable || latest || staleCatalog || discarding) return;
+    if (busy || unavailable || latest || staleCatalog || staleEpic || unchanged || discarding) return;
     if (review || direct || pending) {
       pending ??= { body: review?.body ?? JSON.stringify(operation()), key: crypto.randomUUID() };
       const intent = pending;
@@ -178,6 +196,7 @@
   <div class="editor-title">
     <div class="eyebrow">{actor}{issue ? ` · #${issue.id}` : ''}</div>
     <h1 id="action-title">{titles[kind]}</h1>
+    {#if epic}<div class="hint">{epic.name}</div>{/if}
     {#if issue}<div class="hint">{issue.title}</div>{/if}
   </div>
   {#if !token}
@@ -215,13 +234,16 @@
           </dl>
         </div>
       {/if}
-      <fieldset hidden={!!review} disabled={!!busy || !!pending || !!latest || staleCatalog}>
+      <fieldset hidden={!!review} disabled={!!busy || !!pending || !!latest || staleCatalog || staleEpic}>
         {#if editing}
           <IssueFields {issue} bind:draft {repositories} {choices} {load} {invalidate} />
-        {:else if kind === 'create_epic'}
-          <p>Epics are shared across all checkouts and independent work.</p>
-          <label>Name<input required bind:value={name} /></label>
+        {:else if epicFields}
+          {#if kind === 'create_epic'}<p>Epics are shared across all checkouts and independent work.</p>{/if}
+          <label>Name<input required spellcheck="false" bind:value={name} /></label>
           <label>Description<textarea rows="4" bind:value={description}></textarea></label>
+          {#if renaming}<p class="reason">Saved filters and bookmarks using “{epic?.name}” will not be rewritten.</p>{/if}
+        {:else if kind === 'archive_epic'}
+          <p>Existing issues stay in this epic, but new issues cannot be assigned to it. Use Show archived on the Epics tab to find it and browse its members.</p>
         {:else if kind === 'note'}
           <label>Note<textarea rows="6" required bind:value={note}></textarea></label>
         {:else if kind === 'link'}
@@ -252,7 +274,7 @@
     </div>
     <div class="actions editor-bar">
       {#if discarding}
-        <div class="reason">Discarding loses this request’s retry key. Check the issue history before doing anything else.</div>
+        <div class="reason">Discarding loses this request’s retry key. Check the {epicFields || epic ? 'Epics tab' : 'issue history'} before doing anything else.</div>
         <button type="button" class="secondary" onclick={cancel}>Discard retry</button>
         <button type="button" onclick={() => discarding = false}>Keep request</button>
       {:else}
@@ -262,8 +284,8 @@
             <span role="status">{busy}</span>
           {:else}
             {#if review && !pending}<button type="button" class="secondary" onclick={() => review = undefined}>Back</button>{/if}
-            <button type="submit" disabled={unavailable || !!latest || staleCatalog}>
-              {pending ? 'Retry same request' : review || direct ? 'Confirm' : 'Preview'}
+            <button type="submit" disabled={unavailable || !!latest || staleCatalog || staleEpic || unchanged}>
+              {pending ? 'Retry same request' : kind === 'edit_epic' ? 'Save changes' : kind === 'archive_epic' ? 'Archive' : review || direct ? 'Confirm' : 'Preview'}
             </button>
           {/if}
         {/if}

@@ -296,6 +296,7 @@ dialog .pair { margin: auto; border: none; }
 .epic-list li + li { border-top: 1px solid var(--line); }
 .epic-list a { font-weight: 650; scroll-margin-top: 75px; }
 .epic-list p { flex-basis: 100%; margin: 0; }
+.epic-actions button { font-size: .85rem; padding: .3rem .55rem; }
 .epic-counts { margin-left: auto; color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
 .epic-archived { color: var(--amber); font-size: .85rem; font-weight: 600; }
 kbd { border: 1px solid var(--line); border-radius: 4px; padding: .1em .35em; font-size: .82em; white-space: nowrap; }

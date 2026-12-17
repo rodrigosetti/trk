@@ -411,6 +411,14 @@ fn changed_identity_requires_restart_and_never_upgrades_a_reader() {
                 "operations",
                 json!({"create_epic":{"name":"denied","description":"denied"}}),
             ),
+            (
+                "operations",
+                json!({"edit_epic":{"name":"denied","revision":"unused","new_name":"other","description":""}}),
+            ),
+            (
+                "operations",
+                json!({"archive_epic":{"name":"denied","revision":"unused"}}),
+            ),
         ] {
             request(
                 remote(&e, &target, path).args([

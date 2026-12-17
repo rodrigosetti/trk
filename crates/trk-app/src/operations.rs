@@ -56,6 +56,16 @@ pub enum Operation {
         name: String,
         description: String,
     },
+    EditEpic {
+        name: String,
+        revision: String,
+        new_name: String,
+        description: String,
+    },
+    ArchiveEpic {
+        name: String,
+        revision: String,
+    },
     Delegate {
         run_id: String,
         generation: i64,
@@ -128,6 +138,19 @@ impl Operation {
                 }))),
                 Self::CreateEpic { name, description } => {
                     let epic = c.create_epic(name, description)?;
+                    Ok(Outcome::Recorded(json!({"name": epic.name})))
+                }
+                Self::EditEpic {
+                    name,
+                    revision,
+                    new_name,
+                    description,
+                } => {
+                    let epic = c.edit_epic_checked(name, revision, new_name, description)?;
+                    Ok(Outcome::Recorded(json!({"name": epic.name})))
+                }
+                Self::ArchiveEpic { name, revision } => {
+                    let epic = c.archive_epic_checked(name, revision)?;
                     Ok(Outcome::Recorded(json!({"name": epic.name})))
                 }
                 // Deliver credentials *after* the reservation commits. A

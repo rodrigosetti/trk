@@ -397,4 +397,117 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
   await link('empty-navigation').click();
   await page.getByText('No matching issues.').waitFor();
   await assertMembers();
+
+  await epics.click();
+  const edit = name => entry(name).getByRole('button', { name: `Edit epic ${name}`, exact: true }).click();
+  const archive = name => entry(name).getByRole('button', { name: `Archive epic ${name}`, exact: true }).click();
+  const name = dialog.getByLabel('Name', { exact: true });
+  const description = dialog.getByLabel('Description', { exact: true });
+  const warning = dialog.getByText(/Saved filters and bookmarks/);
+  const save = dialog.getByRole('button', { name: 'Save changes', exact: true });
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  const roster = (epic, all = false) => cli('epic', 'list', ...(all ? ['--all'] : [])).find(row => row.name === epic);
+  const submit = async () => {
+    await save.click();
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  await edit(epic);
+  assert.equal(await name.inputValue(), epic);
+  assert.equal(await description.inputValue(), 'Work across both shores');
+  assert(await save.isDisabled());
+  assert.equal(await warning.count(), 0);
+  await name.fill('discarded-crossings');
+  await description.fill('Discarded draft');
+  await warning.waitFor();
+  await cancel.click();
+  assert.equal(roster(epic).description, 'Work across both shores');
+  assert.equal(roster('discarded-crossings'), undefined);
+
+  const renamed = 'shared-crossings';
+  await edit(epic);
+  await name.fill(renamed);
+  await warning.waitFor();
+  await page.screenshot({ path: target + '/console-edit-epic.png' });
+  await submit();
+  await link(epic).waitFor({ state: 'hidden' });
+  await entry(renamed).getByText('Work across both shores', { exact: true }).waitFor();
+  await expectCounts(renamed, '6 total · 3 active');
+  assert.equal(await link(renamed).getAttribute('href'), '#epic=%3Ashared-crossings');
+  await link(renamed).click();
+  await assertMembers(open, claimed, waiting, done, abandoned, arrival);
+  await epics.click();
+
+  for (const value of ['Updated description', '']) {
+    await edit(renamed);
+    await description.fill(value);
+    assert.equal(await warning.count(), 0);
+    await submit();
+    if (value) await entry(renamed).getByText(value, { exact: true }).waitFor();
+    else await entry(renamed).getByText('Updated description', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(roster(renamed).description, value);
+  }
+
+  await edit(renamed);
+  await description.fill('Change both');
+  for (const rejected of ['empty-navigation', 'Invalid Name']) {
+    await name.fill(rejected);
+    await save.click();
+    await dialog.getByText(/unique epic name/).waitFor();
+    assert.equal(roster(renamed).description, '');
+  }
+  cli('epic', 'edit', renamed, '-d', 'Concurrent CLI change');
+  await name.fill('stale-crossings');
+  await save.click();
+  await dialog.getByText(/This epic changed/).waitFor();
+  assert(await save.isDisabled());
+  assert.equal(roster('stale-crossings'), undefined);
+  await cancel.click();
+  await entry(renamed).getByText('Concurrent CLI change', { exact: true }).waitFor();
+
+  const finalName = 'harbor-crossings';
+  await edit(renamed);
+  await name.fill(finalName);
+  await description.fill('Change both');
+  const endpoint = '**/api/v1/operations';
+  let failedAttempt;
+  await page.route(endpoint, route => {
+    failedAttempt = [route.request().postData(), route.request().headers()['idempotency-key']];
+    return route.abort();
+  }, { times: 1 });
+  await save.click();
+  await dialog.getByText(/Outcome unknown/).waitFor();
+  assert.equal(roster(renamed).description, 'Concurrent CLI change');
+  const retry = page.waitForRequest(endpoint);
+  await dialog.getByRole('button', { name: 'Retry same request' }).click();
+  const request = await retry;
+  assert.deepEqual([request.postData(), request.headers()['idempotency-key']], failedAttempt);
+  await dialog.waitFor({ state: 'hidden' });
+  await entry(finalName).getByText('Change both', { exact: true }).waitFor();
+  await link(renamed).waitFor({ state: 'hidden' });
+  await expectCounts(finalName, '6 total · 3 active');
+
+  await archive(finalName);
+  await dialog.getByText(/Existing issues stay in this epic/).waitFor();
+  await cancel.click();
+  assert.equal(roster(finalName).archived_at, null);
+  await archive(finalName);
+  await dialog.getByRole('button', { name: 'Archive', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await link(finalName).waitFor({ state: 'hidden' });
+  assert.equal(roster(finalName), undefined);
+  assert(roster(finalName, true).archived_at);
+  await showArchived.check();
+  await entry(finalName).getByText('Archived', { exact: true }).waitFor();
+  assert.equal(await entry(finalName).getByRole('button', { name: /^Archive epic / }).count(), 0);
+  await expectCounts(finalName, '6 total · 3 active');
+  await link(finalName).click();
+  await assertMembers(open, claimed, waiting, done, abandoned, arrival);
+  await page.getByRole('button', { name: 'New issue', exact: true }).click();
+  await dialog.getByLabel('Epic', { exact: true }).waitFor();
+  assert.equal(await dialog.getByLabel('Epic', { exact: true }).getByRole('option', { name: finalName }).count(), 0);
+  await cancel.click();
+  // A bookmark using the original name is not redirected to the new epic.
+  await page.goto(url + href);
+  await page.getByText('No matching issues.').waitFor();
+  await assertMembers();
 }

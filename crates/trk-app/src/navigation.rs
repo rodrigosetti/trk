@@ -8,7 +8,14 @@ pub struct Navigation {
     issues: Vec<Node>,
     /// Each pair is [prerequisite, dependent].
     edges: Vec<(String, String)>,
-    epics: Vec<Epic>,
+    epics: Vec<VersionedEpic>,
+}
+
+#[derive(Serialize)]
+struct VersionedEpic {
+    #[serde(flatten)]
+    epic: Epic,
+    revision: String,
 }
 
 #[derive(Serialize)]
@@ -55,6 +62,13 @@ pub fn index(c: &Ctx<'_>) -> Result<Navigation> {
         edges: edges
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<_, _>>()?,
-        epics: c.epics(true)?,
+        epics: c
+            .epics(true)?
+            .into_iter()
+            .map(|epic| {
+                let revision = c.epic_revision(&epic)?;
+                Ok(VersionedEpic { epic, revision })
+            })
+            .collect::<Result<_>>()?,
     })
 }

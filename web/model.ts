@@ -102,7 +102,7 @@ export interface GraphIssue {
 export interface Navigation {
   issues: GraphIssue[];
   edges: [prerequisite: string, dependent: string][];
-  epics: { name: string; description: string; archived_at: string | null; issue_count: number }[];
+  epics: { name: string; description: string; archived_at: string | null; issue_count: number; revision: string }[];
   views: string[];
 }
 export interface Detail extends Issue {

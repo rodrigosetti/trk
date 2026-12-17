@@ -135,6 +135,12 @@ fn managed_scope_is_revalidated_across_wait_wake_and_revocation() {
     operation(&e, agent, &key(), &epic, 403);
     operation(&e, &owner, &key(), &epic, 200);
     assert_eq!(e.trk(&e.root, &["epic", "list"])[0]["created_by"], OWNER);
+    for op in [
+        json!({"edit_epic":{"name":"web","revision":"unused","new_name":"other","description":""}}),
+        json!({"archive_epic":{"name":"web","revision":"unused"}}),
+    ] {
+        operation(&e, agent, &key(), &op, 403);
+    }
     operation(&e, agent, &key(), &json!({"renew":{"issue":"00002"}}), 403);
     let claim = json!({"claim":{"issue":"00002","revision":local(&e, "issues/00002")["revision"]}});
     operation(&e, agent, &key(), &claim, 403);
@@ -224,6 +230,178 @@ fn managed_scope_is_revalidated_across_wait_wake_and_revocation() {
             assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
         }
     }
+}
+
+#[test]
+fn epic_operations_roll_back_members_and_audit_and_reject_stale_revisions() {
+    let e = setup();
+    let cli = |args: &[&str]| e.trk(&e.root, args);
+    let original = cli(&["epic", "create", "crossing", "-d", "Original"]);
+    cli(&["epic", "create", "taken"]);
+    cli(&["edit", "00001", "--epic", "crossing"]);
+    cli(&["edit", "00002", "--epic", "crossing"]);
+    cli(&["claim", "00002"]);
+    cli(&["close", "00002"]);
+    let store = Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    let (_server, origin) = serve(&e);
+    let owner = human(&e, &origin);
+    let entry = |name: &str| {
+        local(&e, "navigation")["epics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|epic| epic["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let events = || {
+        store
+            .read(None, |c| {
+                let mut stmt = c.conn.prepare(
+                    "SELECT actor, op, payload FROM event WHERE issue_id IS NULL
+                     AND (op LIKE 'epic_%' OR op = 'set') ORDER BY seq",
+                )?;
+                Ok(stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .unwrap()
+    };
+    let before = entry("crossing");
+    let operations_before = events();
+    let edit = |epic: &Value, name: &str, description: &str| {
+        json!({"edit_epic":{
+            "name":epic["name"],"revision":epic["revision"],"new_name":name,"description":description
+        }})
+    };
+    let archive =
+        |epic: &Value| json!({"archive_epic":{"name":epic["name"],"revision":epic["revision"]}});
+    let post = |id: &str, op: &Value, status| operation(&e, &owner, id, op, status);
+    let noop = edit(&before, "crossing", "Original");
+    assert_eq!(post(&key(), &noop, 200), json!({"name":"crossing"}));
+    for name in ["taken", "Bad name"] {
+        assert_eq!(
+            post(&key(), &edit(&before, name, "Must not persist"), 422)["error"]["code"],
+            "invalid_field"
+        );
+    }
+
+    // Fail the second audit insert after the row update, membership cascade
+    // and rename audit insert have all run, inside this disposable database.
+    store
+        .conn()
+        .execute_batch(
+            "CREATE TRIGGER fail_description_audit BEFORE INSERT ON event
+         WHEN NEW.issue_id IS NULL AND NEW.op = 'set'
+           AND json_extract(NEW.payload, '$.epic') = 'passage'
+         BEGIN SELECT raise(ABORT, 'fixture audit failure'); END;",
+        )
+        .unwrap();
+    let combined = edit(&before, "passage", "New description");
+    let id = key();
+    post(&id, &combined, 500);
+    assert_eq!(entry("crossing"), before);
+    assert_eq!(events(), operations_before);
+    for id in ["00001", "00002"] {
+        assert_eq!(cli(&["show", id])["epic"], "crossing");
+    }
+    store
+        .conn()
+        .execute_batch("DROP TRIGGER fail_description_audit")
+        .unwrap();
+
+    assert_eq!(post(&id, &combined, 200), json!({"name":"passage"}));
+    assert_eq!(post(&id, &combined, 200), json!({"name":"passage"}));
+    assert_eq!(
+        post(&key(), &archive(&before), 409)["error"]["code"],
+        "stale_epic"
+    );
+    let active = entry("passage");
+    assert_eq!(active["description"], "New description");
+    assert_eq!(active["created_by"], original["created_by"]);
+    assert_eq!(active["created_at"], original["created_at"]);
+    assert_eq!(active["issue_count"], 2);
+    assert!(active["archived_at"].is_null());
+    for (id, state) in [("00001", "open"), ("00002", "closed")] {
+        let issue = cli(&["show", id]);
+        assert_eq!(issue["state"], state);
+        assert_eq!(issue["epic"], "passage");
+    }
+    let all = events();
+    let changes: Vec<_> = all[operations_before.len()..]
+        .iter()
+        .map(|(actor, op, payload)| {
+            (
+                actor.as_str(),
+                op.as_str(),
+                serde_json::from_str::<Value>(payload).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (
+                OWNER,
+                "epic_rename",
+                json!({"from":"crossing","to":"passage"})
+            ),
+            (
+                OWNER,
+                "set",
+                json!({"epic":"passage","changes":{"description":{"from":"Original","to":"New description"}}})
+            ),
+        ]
+    );
+
+    cli(&["epic", "edit", "passage", "-d", "Changed"]);
+    cli(&["epic", "edit", "passage", "-d", "New description"]);
+    let after_aba = events();
+    for op in [edit(&active, "future", "Stale"), archive(&active)] {
+        assert_eq!(post(&key(), &op, 409)["error"]["code"], "stale_epic");
+    }
+    assert_eq!(events(), after_aba);
+    let active = entry("passage");
+    assert_eq!(
+        post(&key(), &archive(&active), 200),
+        json!({"name":"passage"})
+    );
+    let archived = entry("passage");
+    assert!(!archived["archived_at"].is_null());
+    assert_eq!(archived["issue_count"], 2);
+    assert_eq!(cli(&["epic", "list"]).as_array().unwrap().len(), 1);
+    assert_eq!(
+        post(&key(), &edit(&active, "future", "Stale"), 409)["error"]["code"],
+        "stale_epic"
+    );
+    assert_eq!(
+        post(&key(), &edit(&archived, "past", ""), 200),
+        json!({"name":"past"})
+    );
+    let past = entry("past");
+    assert_eq!(past["archived_at"], archived["archived_at"]);
+    assert_eq!(past["created_by"], original["created_by"]);
+    assert_eq!(past["issue_count"], 2);
+    assert_eq!(past["description"], "");
+    e.fail(&["edit", "00001", "--epic", "past"], "invalid_field");
+    for id in ["00001", "00002"] {
+        assert_eq!(cli(&["show", id])["epic"], "past");
+    }
+    let all = events();
+    assert_eq!(
+        all[after_aba.len()],
+        (
+            OWNER.into(),
+            "epic_archive".into(),
+            r#"{"name":"passage"}"#.into()
+        )
+    );
 }
 
 #[test]

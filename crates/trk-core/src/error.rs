@@ -43,6 +43,7 @@ pub enum Code {
     InvalidState,
     StaleIssue,
     StaleCatalog,
+    StaleEpic,
     Blocked,
     Cycle,
     ConfigInvalid,
@@ -68,6 +69,7 @@ impl Code {
             Code::InvalidState => "invalid_state",
             Code::StaleIssue => "stale_issue",
             Code::StaleCatalog => "stale_catalog",
+            Code::StaleEpic => "stale_epic",
             Code::Blocked => "blocked",
             Code::Cycle => "cycle",
             Code::ConfigInvalid => "config_invalid",
@@ -89,6 +91,7 @@ impl Code {
             | Code::InvalidState
             | Code::StaleIssue
             | Code::StaleCatalog
+            | Code::StaleEpic
             | Code::Cycle
             | Code::ConfigInvalid => 4,
             Code::ClaimedByOther

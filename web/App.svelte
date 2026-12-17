@@ -288,9 +288,11 @@
 
   function saved(receipt: Receipt) {
     const id = 'id' in receipt ? receipt.id : editor?.issue?.id;
+    const kind = editor?.kind;
     editor = undefined;
     if ('name' in receipt) {
-      notice = `Created epic “${receipt.name}”.`;
+      const verb = kind === 'archive_epic' ? 'Archived' : kind === 'edit_epic' ? 'Updated' : 'Created';
+      notice = `${verb} epic “${receipt.name}”.`;
       refresh++;
     }
     else if (id === selected) refresh++;
@@ -639,6 +641,14 @@
                   {#if epic.archived_at}<span class="epic-archived">Archived</span>{/if}
                 </div>
                 <div class="epic-counts">{epic.issue_count} total · {activeByEpic.get(epic.name) ?? 0} active</div>
+                {#if actor}
+                  <div class="actions epic-actions">
+                    <button class="secondary" aria-label={`Edit epic ${epic.name}`} onclick={() => start({ kind: 'edit_epic', epic })}>Edit</button>
+                    {#if !epic.archived_at}
+                      <button class="secondary" aria-label={`Archive epic ${epic.name}`} onclick={() => start({ kind: 'archive_epic', epic })}>Archive</button>
+                    {/if}
+                  </div>
+                {/if}
                 {#if epic.description}<p class="hint">{epic.description}</p>{/if}
               </li>
             {/each}
@@ -813,7 +823,7 @@
   {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : `Waiting for the server. If it restarted, run ${pairCommand} again.`}</p>{/if}
   {#if editor}
     <Editor action={editor} {token} {actor} {expire} {saved} {pairForm}
-      repositories={snapshot?.repositories ?? []} cancel={() => editor = undefined} />
+      repositories={snapshot?.repositories ?? []} reloadEpics={() => navRetry++} cancel={() => editor = undefined} />
   {:else if sessionEditor}
     <SessionEditor action={sessionEditor} {token} {actor} {expire} {pairForm}
       saved={sessionSaved} cancel={() => sessionEditor = undefined} />

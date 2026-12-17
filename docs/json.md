@@ -582,8 +582,15 @@ Use `revision` from the target's latest issue detail for `edit`, `dependency`,
 refetch, reconcile your draft and preview the revised intent before committing
 with a **new** key. Never substitute a fresh revision blindly.
 
-Humans can also `create_epic` or `delegate` with an exact `run_id` and
-`generation`. Delegation returns an independent bearer with a fixed one-hour
+Paired humans can `create_epic`, `edit_epic` and `archive_epic`. Use the
+entry's `name` and `revision` from `/api/v1/navigation` to edit or archive.
+An edit also requires `new_name` and `description`: send the current name
+to keep it or an empty description to clear it. Both fields commit together,
+and the response returns the resulting `name`. On 409 `stale_epic`, refetch
+and review the current entry before sending a new request with a new key.
+
+Humans can also `delegate` with an exact `run_id` and `generation`.
+Delegation returns an independent bearer with a fixed one-hour
 limit, **not** a launcher, wake or human approval. Deliver it privately.
 The server checks the active run, role, issue, repository, claim, lease and
 generation. All managed roles may read and add notes across the graph; `renew` and `wait` are confined

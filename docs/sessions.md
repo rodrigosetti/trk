@@ -76,7 +76,7 @@ retraces links without changing the dependency graph.
 | Task | Browser controls |
 | --- | --- |
 | Find work | `B` for repository, `E` for epics, `T` for tags, `/` for text. `J`/`K` move between visible rows; Enter opens details. `Ctrl`/`⌘`+`K` searches all issues, including closed work. |
-| Browse epics | Open **Epics** to see descriptions, total and active counts, and empty epics. **Show archived** reveals archived epics; selecting any epic opens its full issue history across checkouts. Paired humans can use **New epic** here. |
+| Browse and manage epics | Open **Epics** to see descriptions, total and active counts, and empty epics. Selecting an epic opens its full issue history across checkouts. Paired humans can create an epic, **Edit** its name and description together, or **Archive** it without removing its members. Renaming does not rewrite saved filters or bookmarks. Archiving prevents new assignments; **Show archived** reveals the epic and its history. |
 | Organize the board | Sort active work within each state and reverse the order. **Group by epic** nests issues under their epic, with unassigned work last. Activate a heading to fold it. Counts include folded rows. `V` opens saved views. |
 | Check readiness | `G` in details opens the dependency graph, including blockers outside the filter. `Esc` returns to the issue, then the list. |
 | File and start | `C` starts a new independent issue even in a filtered list. Select and review a trusted checkout explicitly. On ready work use **Preview launch**, check the destination, then confirm. |
