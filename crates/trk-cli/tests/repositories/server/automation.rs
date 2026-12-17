@@ -169,7 +169,7 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
     let e = setup();
     configure(
         &e,
-        "\n[workers.review]\nquery='type=change'\nslots=1\n[workers.retry]\nquery='type=bug'\nslots=2\n",
+        "\n[workers.review]\nquery='type=change'\nslots=1\n[workers.retry]\nquery='type=bug'\nslots=2\n[workers.idle]\nquery='state=closed'\nslots=1\n",
     );
     e.create(
         &e.root.join("one"),
@@ -264,6 +264,8 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
             c.set_worker_enabled("review", true)?;
             c.set_worker_enabled("review", false)?;
             c.set_worker_enabled("retry", true)?;
+            c.set_worker_enabled("removed", true)?;
+            c.set_worker_enabled("removed", false)?;
             c.set_queue_enabled(true)
         })
         .unwrap();
@@ -287,6 +289,7 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
     let now = jiff::Timestamp::now();
     store
         .write(OWNER, false, |c| {
+            c.set_worker_enabled("idle", true)?;
             c.set_queue_supervisor(Some(&QueueSupervisor {
                 pid: 501,
                 host: host.into(),
@@ -351,5 +354,13 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
     assert_eq!(review["selection"]["decision"], "full");
     assert_eq!(review["available"], 0);
     assert!(rows.iter().any(|w| w["status"] == "backoff"));
+    assert!(
+        rows.iter()
+            .any(|w| w["worker"] == "idle" && w["status"] == "running")
+    );
+    assert!(
+        rows.iter()
+            .any(|w| w["worker"] == "removed" && w["status"] == "unconfigured")
+    );
     browser(&e, &origin, "working");
 }

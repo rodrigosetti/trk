@@ -275,7 +275,7 @@ limit = 1
   assert.equal(renewals, 0, 'pairing and same-tab reload must not report activity');
   assert.deepEqual(await page.locator('section h2').allTextContents(),
     ['Needs you 0', 'In flight 1', 'Waiting 0', 'Ready 2', 'Blocked 1']);
-  await page.locator('.health').getByText('stopped', { exact: true }).waitFor();
+  await page.locator('#tab-queue').getByText('stopped', { exact: true }).waitFor();
   assert.deepEqual(readFileSync(tracker + '/trk.db'), db);
   assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
   assert.equal(cli('dashboard').etag, before.etag);
@@ -503,9 +503,10 @@ async function exerciseAutomation(page, config) {
   cli('epic', 'create', 'automation-preview');
   const file = tracker + '/config.toml';
   writeFileSync(file, config + "\n[workers.preview]\nquery='epic=automation-preview'\nslots=1\n");
-  const health = page.locator('.health');
   const nav = page.getByRole('navigation', { name: 'Dashboard' });
-  const show = name => nav.getByRole('link', { name, exact: true }).click();
+  const tab = name => nav.getByRole('link', { name, exact: true });
+  const show = name => tab(name).click();
+  const badge = (name, text) => tab(name).getByText(text, { exact: true }).waitFor();
   const panel = page.locator('.automation');
   const button = name => page.getByRole('button', { name, exact: true });
   const apply = async (name, expected = 200) => {
@@ -534,6 +535,8 @@ async function exerciseAutomation(page, config) {
   await button('Start queue').click();
   await apply('Start queue');
   await panel.getByText('enabled · running').first().waitFor();
+  await badge('Queue', 'running');
+  await badge('Workers', '0');
   assert.equal(cli('dashboard').workers[0].enabled, false);
   await show('Workers');
   await button('Start worker').click();
@@ -541,6 +544,7 @@ async function exerciseAutomation(page, config) {
   await button('Pause worker').waitFor();
   assert(cli('dashboard').queue.enabled);
   await show('Queue');
+  await badge('Workers', '1');
   await button('Stop queue').click();
   await apply('Stop queue');
   await panel.getByText('disabled · stopped').waitFor();
@@ -549,10 +553,13 @@ async function exerciseAutomation(page, config) {
   assert.equal(state.workers[0].status, 'running');
   assert.equal(state.queue.supervisor, null);
   await show('Workers');
+  await badge('Queue', 'stopped');
   await button('Pause worker').click();
   await apply('Pause worker');
   await panel.getByText('paused · disabled').waitFor();
-  await health.getByText('preview · disabled · 0/1').waitFor();
+  await show('Issues');
+  await badge('Workers', '0');
+  await show('Workers');
   assert(!cli('dashboard').workers[0].enabled);
   await button('Supervisor log').click();
   await panel.getByText(/latest 32 KiB/).waitFor();

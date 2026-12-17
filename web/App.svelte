@@ -34,6 +34,13 @@
   let pairing = $state(false);
   let error = $state('');
   let snapshot = $state.raw<Snapshot>();
+  const runningWorkers = $derived.by(() => {
+    let count = 0;
+    for (const worker of snapshot?.workers ?? []) {
+      if (worker.status === 'running') count++;
+    }
+    return count;
+  });
   let status = $state('Connecting');
   let online = $state(navigator.onLine);
   let search = $state('');
@@ -563,13 +570,20 @@
   {#if !token}
     {#if !editing}{@render pairForm()}{/if}
   {:else if snapshot}
-    <div class="health">
-      Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
-      {#each snapshot.workers as worker}<span>{worker.worker.split(':').pop()} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'}</span>{/each}
-    </div>
     <nav class="dashboard-tabs" aria-label="Dashboard">
       {#each tabs as [id, label]}
-        <a id={`tab-${id}`} href={tabLink(id)} aria-current={tab === id ? 'page' : undefined}>{label}</a>
+        <a id={`tab-${id}`} href={tabLink(id)} aria-current={tab === id ? 'page' : undefined}
+          aria-label={id === 'issues' ? undefined : label}
+          aria-describedby={id === 'issues' ? undefined : `tab-${id}-status`}>
+          {label}
+          {#if id === 'queue'}
+            <span class="tab-badge">{snapshot.queue.status}</span>
+            <span id="tab-queue-status" hidden>Queue status: {snapshot.queue.status}</span>
+          {:else if id === 'workers'}
+            <span class="tab-badge">{runningWorkers}</span>
+            <span id="tab-workers-status" hidden>Running workers: {runningWorkers}</span>
+          {/if}
+        </a>
       {/each}
     </nav>
     {#if tailnet}

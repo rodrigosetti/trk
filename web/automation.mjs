@@ -19,12 +19,23 @@ try {
   const panel = name => page.getByRole('article', { name, exact: true });
   const queue = panel('Waiting queue');
   const workers = panel('Workers');
-  const health = page.locator('.health');
-  await tab('Issues').waitFor();
-  await health.getByText(state, { exact: true }).click();
+  const count = state === 'down' ? '0' : '1';
+  await tab('Queue').getByText(state, { exact: true }).waitFor();
+  await tab('Workers').getByText(count, { exact: true }).waitFor();
+  assert.equal(await tab('Issues').innerText(), 'Issues');
+  for (const [name, description] of [['Queue', `Queue status: ${state}`], ['Workers', `Running workers: ${count}`]]) {
+    const id = await tab(name).getAttribute('aria-describedby');
+    assert.equal(await page.locator(`[id="${id}"]`).textContent(), description);
+  }
+  assert(await nav.evaluate(element => element.getBoundingClientRect().top === document.querySelector('header').getBoundingClientRect().bottom));
+  const tabPositions = await nav.getByRole('link').evaluateAll(links => links.map(link => link.getBoundingClientRect().top));
+  assert(tabPositions.every(top => top === tabPositions[0]), 'tabs should fit on one row');
   assert.equal(await tab('Issues').getAttribute('aria-current'), 'page');
   assert.equal(await page.getByRole('button', { name: 'Refresh automation' }).count(), 0);
-  await tab('Queue').click();
+  await tab('Issues').focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator(':focus').getAttribute('id'), 'tab-queue');
+  await page.keyboard.press('Enter');
   await queue.getByText(`enabled · ${state}`, { exact: true }).first().waitFor();
   assert.equal(await workers.count(), 0);
   assert.equal(await tab('Queue').getAttribute('aria-current'), 'page');
@@ -69,6 +80,7 @@ try {
   await page.reload();
   await workers.waitFor();
   assert.equal(await tab('Workers').getAttribute('aria-current'), 'page');
-  await health.getByText(state, { exact: true }).waitFor();
+  await tab('Queue').getByText(state, { exact: true }).waitFor();
+  await tab('Workers').getByText(count, { exact: true }).waitFor();
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }
