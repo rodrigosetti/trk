@@ -1544,6 +1544,11 @@ fn watch_loop(
             Instant::now()
         };
         let mut due_at = until;
+        // A new or replaced wait can move the next deadline from hours
+        // away to now. Probe for commits cheaply between control polls,
+        // without scanning the queue or taking ownership on every tick.
+        let observe_commits = due_driven && !busy;
+        let mut version = None;
         if due_driven {
             watch.next_pass(until)?;
         }
@@ -1553,6 +1558,17 @@ fn watch_loop(
                 break;
             }
             interrupt.check()?;
+            if observe_commits {
+                // Sample before reading deadlines: a concurrent commit must
+                // either appear in that read or invalidate it on the next tick.
+                let current = store
+                    .conn()
+                    .prepare_cached("PRAGMA data_version")?
+                    .query_row([], |row| row.get::<_, i64>(0))?;
+                if version.replace(current) != Some(current) {
+                    control_poll = now;
+                }
+            }
             if now >= control_poll {
                 if !watch.enabled(&store)? {
                     return Ok(Out::Silent(json!({"disabled": true})));
@@ -1571,6 +1587,11 @@ fn watch_loop(
                         c.check_delay()
                     })?;
                     let next = delay.map_or(until, |delay| now + delay).min(until);
+                    // Starting a pass clears next_pass_at. Don't open a new
+                    // connection and commit a superseded timestamp first.
+                    if next <= Instant::now() {
+                        break;
+                    }
                     if next.duration_since(due_at).max(due_at.duration_since(next))
                         > Duration::from_millis(50)
                     {
@@ -1583,12 +1604,13 @@ fn watch_loop(
             if now >= due_at {
                 break;
             }
-            std::thread::sleep(
-                due_at
-                    .min(until)
-                    .min(control_poll)
-                    .saturating_duration_since(Instant::now()),
-            );
+            let wake = due_at.min(until).min(control_poll);
+            let wake = if observe_commits {
+                wake.min(now + Duration::from_millis(50))
+            } else {
+                wake
+            };
+            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
         }
         completed.clear();
     }
