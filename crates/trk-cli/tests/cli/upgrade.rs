@@ -189,6 +189,8 @@ fn upgrade_reports_project_database_without_changing_wal_or_backups() {
 fn upgrade_minimal_and_standard_bundles_do_not_copy_resources() {
     for e in [Env::with_install(true), Env::with_install(false)] {
         let report = unchanged(&e, &["upgrade"]);
+        assert_eq!(report["activity"]["sessions"], 0);
+        assert_eq!(report["activity"]["queue_active"], false);
         assert_eq!(report["resources"]["missing"], json!([]));
         e.ok(&["install"]);
         for resource in ["agents", "types", "prompts"] {
@@ -1372,6 +1374,10 @@ fn upgrade_apply_preserves_uncertain_rex_admissions_without_resolving_them() {
         }
         let resources = snapshot(&rex.e.trk_dir());
         let (path, report) = migration_report(&rex.e, &["upgrade", "--bundle", "local"]);
+        assert_eq!(report["data"]["activity"]["claimed"], 1);
+        if worker {
+            assert_eq!(report["data"]["activity"]["worker_attempts"], 1);
+        }
         apply_migration(&rex.e, &path, &report);
         let mut after = rex.history(&id);
         let mut before = before;
