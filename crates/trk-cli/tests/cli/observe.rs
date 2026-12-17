@@ -162,6 +162,19 @@ fn already_done_returns_current_revision_without_mutation() {
 }
 
 #[test]
+fn short_wait_budget_does_not_hide_the_initial_snapshot() {
+    let e = Env::new();
+    let id = e.create(&["Already delivered before service startup"]);
+    e.ok(&["close", &id]);
+    assert_evidence(&e, &id, &e.ok(&["observe", &id, "--timeout", "1ms"]));
+    e.err(
+        &["observe", &id, "--timeout", "1ms", "--observer", &id],
+        4,
+        "cycle",
+    );
+}
+
+#[test]
 fn pending_observation_completes_when_target_is_closed_done() {
     let e = Env::new();
     let id = e.create(&["Report in progress"]);

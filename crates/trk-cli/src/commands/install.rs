@@ -168,7 +168,7 @@ fn available_bundle_profiles(config: &toml_edit::DocumentMut) -> DetectedProfile
                     profile,
                     ..Default::default()
                 };
-                launcher.is_available().then(|| name.to_owned())
+                launcher.is_available(None).then(|| name.to_owned())
             })
             .collect(),
         harnesses: [

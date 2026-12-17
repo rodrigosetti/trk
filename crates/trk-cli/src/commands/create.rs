@@ -5,8 +5,9 @@ use crate::env::Env;
 use crate::render::Out;
 
 use super::read_value;
-use crate::{editor, run, server};
+use crate::{editor, server};
 use trk_app::tracking::issues::{Change, CreateEditor, Read};
+use trk_app::tracking::runtime::{Action, Launch};
 use trk_core::error::Error;
 use trk_core::model::{BlockerMode, DEFAULT_PRIORITY};
 use trk_core::ops::NewIssue;
@@ -117,9 +118,9 @@ fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out>
     };
     if run {
         let id = v["id"].as_str().unwrap_or_default();
-        return run::run(
+        return server::action(
             env,
-            run::RunArgs {
+            Action::Launch(Launch {
                 note: None,
                 id: Some(id.to_string()),
                 query: None,
@@ -129,9 +130,10 @@ fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out>
                 model: None,
                 foreground: false,
                 print: false,
-                dry_run: false,
                 full: false,
-            },
+            }),
+            false,
+            &[],
         )
         .map_err(|err| {
             let err = match err {

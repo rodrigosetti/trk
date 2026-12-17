@@ -17,7 +17,7 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
         plan.launchers
             .iter()
             .map(|candidate| (candidate.name.as_str(), &candidate.profile)),
-        &env.schema2.catalog.settings.launcher,
+        env,
         |name, available| {
             evaluated += 1;
             for candidate in &mut plan.availability {
@@ -30,7 +30,6 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
                 }
             }
         },
-        launcher::launch_cwd(env),
     );
     for candidate in plan.launchers.iter_mut().take(evaluated) {
         if let Some(decision) = plan.availability.iter().find(|decision| {
@@ -339,7 +338,7 @@ fn execute(
     } else {
         env.actor()?
     };
-    // Reuse the caller's selection connection (a private snapshot for dry-run).
+    // Reuse the caller's selection connection (a private copy only for previews).
     // Opening a second source reader can create sidecars before validation;
     // raw snapshot file descriptors can release another Store's POSIX locks.
     // This read transaction ends before compilation, claims or external work.
@@ -609,7 +608,7 @@ fn execute(
         // Do not let an unapproved launch run even a configured availability
         // probe. Unlike the CLI, an unavailable selection never falls through.
         let launcher = selected.as_ref().expect("approved named launcher");
-        if !launcher.is_rex() && !launcher.is_available() {
+        if !launcher.is_rex() && !launcher.is_available(None) {
             return Err(Error::new(
                 Code::ConfigInvalid,
                 "selected launcher is unavailable",

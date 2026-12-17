@@ -20,11 +20,11 @@ use crate::env::Env;
 
 pub(crate) mod tracking;
 
-pub(super) const PROTOCOL: u32 = 2;
+pub(super) const PROTOCOL: u32 = 3;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const RECOVERY: &str = "Use the binary that started this home to run `trk server stop` (or stop the foreground server with Ctrl-C), then run `trk server start` and `trk dashboard` with the same new binary and TRK_HOME. For Tailscale restart `trk dashboard --tailscale` instead.";
 
-fn incompatible(reason: &str) -> Error {
+pub(super) fn incompatible(reason: &str) -> Error {
     Error::new(
         Code::InvalidState,
         format!("incompatible trk server: {reason}"),
@@ -117,7 +117,8 @@ fn exchange<T: DeserializeOwned>(
     key: Option<Uuid>,
 ) -> Result<T> {
     let timeout = if token.is_some() {
-        Duration::from_secs(120)
+        // Runtime requests include bounded dashboard waits up to five minutes.
+        Duration::from_secs(315)
     } else {
         TIMEOUT
     };

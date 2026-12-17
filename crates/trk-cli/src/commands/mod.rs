@@ -15,6 +15,7 @@ mod project;
 mod queries;
 mod relations;
 mod repo;
+mod runtime;
 mod show;
 pub(crate) mod show_snapshot;
 mod state;
@@ -23,13 +24,14 @@ mod upgrade;
 
 use std::io::Read;
 
+use trk_app::tracking::runtime::{Action, Cleanup, Launch, Query};
 use trk_core::error::{Result, bad_args};
 use trk_core::repository::Checkout;
 use trk_core::view::With;
 
 use crate::env::Env;
 use crate::render::{Format, Out, Renderer};
-use crate::{Cmd, Global, ImportCmd, QueueCmd, check, dashboard, gc, run};
+use crate::{Cmd, Global, ImportCmd, QueueCmd, WorkerCmd, check, dashboard, run, server};
 
 /// A value given as text, `@file`, or `@-` for stdin.
 fn read_value(v: &str) -> Result<String> {
@@ -75,12 +77,15 @@ pub(super) fn dispatch(
                 legacy_binary,
                 publication_review.as_deref(),
             ),
-            ImportCmd::Lookup { old_id, source } => {
-                let store = crate::env::read_installation()?;
-                let issue =
-                    store.read(None, |c| c.lookup_imported_issue(old_id, source.as_deref()))?;
-                Ok(Out::Text(issue.id.clone(), serde_json::to_value(issue)?))
-            }
+            ImportCmd::Lookup { old_id, source } => server::query(
+                &Env::installation(g)?,
+                Query::ImportLookup {
+                    old_id: old_id.clone(),
+                    source: source.clone(),
+                },
+                false,
+            )
+            .map(server::output),
             ImportCmd::Apply { plan }
             | ImportCmd::Verify { plan }
             | ImportCmd::Activate { plan }
@@ -120,15 +125,10 @@ pub(super) fn dispatch(
     }
     let readonly = matches!(
         &cmd,
-        Cmd::Gates { .. }
-            | Cmd::Tag { .. }
+        Cmd::Tag { .. }
             | Cmd::Observe { .. }
             | Cmd::Repo {
                 cmd: crate::RepoCmd::List
-            }
-            | Cmd::Worker {
-                cmd: crate::WorkerCmd::Destination { rebind: false, .. },
-                ..
             }
     );
     let checkout = match &cmd {
@@ -145,9 +145,19 @@ pub(super) fn dispatch(
     };
     let env = if matches!(
         cmd,
-        Cmd::Queue { .. } | Cmd::Wait { .. } | Cmd::Gates { .. } | Cmd::Server { .. }
-    ) || (matches!(cmd, Cmd::Dashboard { .. }) && r.format == Format::Pretty)
-    {
+        Cmd::Queue { .. }
+            | Cmd::Wait { .. }
+            | Cmd::Gates { .. }
+            | Cmd::Server { .. }
+            | Cmd::Dashboard { .. }
+            | Cmd::Run { .. }
+            | Cmd::Sessions
+            | Cmd::Worker { .. }
+            | Cmd::Gc { .. }
+            | Cmd::Attach { .. }
+            | Cmd::Send { .. }
+            | Cmd::Reap
+    ) {
         Env::installation(g)?
     } else if readonly {
         Env::new_readonly(g)?
@@ -156,48 +166,8 @@ pub(super) fn dispatch(
     } else {
         Env::new(g)?
     };
-    let tracking = matches!(
-        cmd,
-        Cmd::Whoami { .. }
-            | Cmd::Fields { .. }
-            | Cmd::Agent { .. }
-            | Cmd::Tag { .. }
-            | Cmd::Gates { .. }
-            | Cmd::Repo { .. }
-            | Cmd::List { .. }
-            | Cmd::Ready { .. }
-            | Cmd::Show { .. }
-            | Cmd::Observe { .. }
-            | Cmd::Runs { .. }
-            | Cmd::Create { .. }
-            | Cmd::Edit { .. }
-            | Cmd::Epic { .. }
-            | Cmd::Claim { .. }
-            | Cmd::Release { .. }
-            | Cmd::Renew { .. }
-            | Cmd::Close { .. }
-            | Cmd::Wait { .. }
-            | Cmd::Reopen { .. }
-            | Cmd::Note { .. }
-            | Cmd::Log { .. }
-            | Cmd::Dep { .. }
-            | Cmd::Link { .. }
-            | Cmd::Unlink { .. }
-            | Cmd::Resume { .. }
-    );
-    if !readonly && !tracking {
-        // This dispatch is called only by main, before source SQLite connections.
-        // Runtime configuration reloads must not take these process-wide file locks.
-        show_snapshot::check_upgrade(&env.loc.home.db).map_err(|error| {
-            if matches!(cmd, Cmd::Server { .. } | Cmd::Dashboard { .. })
-                && matches!(error.code(), trk_core::Code::UnsupportedDatabase | trk_core::Code::NewerDatabase)
-            {
-                error.with_hint("Check TRK_HOME. Use the matching binary to run `trk server stop` and `trk backup /path/to/copy.db`; preserve the entire home. For project storage use `trk import plan --help` offline. Do not downgrade or edit the schema.")
-            } else {
-                error
-            }
-        })?;
-    }
+    let query = |q| server::query(&env, q, r.color).map(server::output);
+    let action = |a| server::action(&env, a, r.color, &completed);
     match cmd {
         Cmd::Install { .. } | Cmd::Upgrade { .. } | Cmd::Graph(_) | Cmd::Import { .. } => {
             unreachable!()
@@ -248,19 +218,19 @@ pub(super) fn dispatch(
         }
         Cmd::Queue {
             cmd: None | Some(QueueCmd::List),
-        } => check::list(&env),
+        } => query(Query::QueueList {}),
         Cmd::Queue {
             cmd: Some(QueueCmd::Schedule),
-        } => check::schedule(&env, r),
+        } => query(Query::QueueSchedule {}),
         Cmd::Queue {
             cmd: Some(QueueCmd::Start { pause, no_gc }),
-        } => check::lifecycle::start(&env, &pause, no_gc),
+        } => action(Action::StartQueue { pause, no_gc }),
         Cmd::Queue {
             cmd: Some(QueueCmd::Stop),
-        } => check::lifecycle::stop(&env),
+        } => action(Action::StopQueue {}),
         Cmd::Queue {
             cmd: Some(QueueCmd::Status),
-        } => check::lifecycle::status(&env),
+        } => query(Query::QueueStatus {}),
         Cmd::Queue {
             cmd: Some(QueueCmd::Log { follow, lines }),
         } => check::lifecycle::log(&env, follow, lines),
@@ -273,35 +243,35 @@ pub(super) fn dispatch(
                     dry_run,
                     no_gc,
                 }),
-        } => check::lifecycle::run(
-            &env,
-            check::CheckArgs {
-                id,
-                all,
-                watch,
-                dry_run,
-                no_gc,
-            },
-            completed,
-            r,
-        ),
+        } => action(Action::Check {
+            id,
+            all,
+            watch: watch.map(Option::unwrap_or_default),
+            dry_run,
+            no_gc,
+        }),
         Cmd::Queue {
             cmd: Some(QueueCmd::Unlock),
-        } => check::unlock(&env),
+        } => action(Action::UnlockQueue {}),
         Cmd::Gc {
             ids,
             dry_run,
             abandoned,
             older_than,
             legacy_hc,
-        } => gc::run(
-            &env,
-            ids,
-            dry_run,
-            abandoned,
-            older_than.as_deref(),
-            legacy_hc,
-        ),
+        } => {
+            let cleanup = Cleanup {
+                ids,
+                abandoned,
+                older_than,
+                legacy_hc,
+            };
+            if dry_run {
+                query(Query::CleanupPlan(cleanup))
+            } else {
+                action(Action::Cleanup(cleanup))
+            }
+        }
         Cmd::Run {
             note,
             id,
@@ -314,9 +284,8 @@ pub(super) fn dispatch(
             print,
             dry_run,
             full,
-        } => run::run(
-            &env,
-            run::RunArgs {
+        } => {
+            let launch = Launch {
                 id,
                 query,
                 limit,
@@ -326,12 +295,51 @@ pub(super) fn dispatch(
                 foreground,
                 print,
                 note,
-                dry_run,
                 full,
-            },
-        ),
-        Cmd::Worker { repo, cmd } => crate::worker::command(&env, repo.as_deref(), cmd),
-        Cmd::Sessions => run::sessions(&env),
+            };
+            if dry_run {
+                server::query(&env, Query::Preview(launch), r.color).map(server::output)
+            } else {
+                action(Action::Launch(launch))
+            }
+        }
+        Cmd::Worker { repo, cmd } => match cmd {
+            WorkerCmd::List => query(Query::Workers { repo }),
+            WorkerCmd::Start {
+                names,
+                query,
+                slots,
+            } => action(Action::StartWorkers {
+                repo,
+                names,
+                query,
+                slots,
+            }),
+            WorkerCmd::Stop { names, all } => action(Action::StopWorkers { repo, names, all }),
+            WorkerCmd::Status { name } => query(Query::WorkerStatus { repo, name }),
+            WorkerCmd::Destination {
+                name,
+                rebind: false,
+            } => query(Query::Destination { repo, name }),
+            WorkerCmd::Destination { name, rebind: true } => action(Action::Rebind { repo, name }),
+            WorkerCmd::Forget { name } => action(Action::Forget { repo, name }),
+            WorkerCmd::Tick {
+                name,
+                dry_run: true,
+            } => query(Query::Selection { repo, name }),
+            WorkerCmd::Tick {
+                name,
+                dry_run: false,
+            } => action(Action::Tick { repo, name }),
+            WorkerCmd::Admit { name } => {
+                if repo.is_some() {
+                    return Err(bad_args("admission uses the saved worker identity"));
+                }
+                show_snapshot::check_upgrade(&env.loc.home.db)?;
+                crate::worker::admit(&env, &name)
+            }
+        },
+        Cmd::Sessions => query(Query::Sessions {}),
         Cmd::Runs { id } => run::history(&env, &id),
         Cmd::Server { cmd } => crate::server::command(env, r, cmd),
         Cmd::Dashboard {
@@ -355,26 +363,26 @@ pub(super) fn dispatch(
                 return Err(bad_args("--no-open requires pretty output"));
             }
             let checkout = repo.as_deref().map(Checkout::discover).transpose()?;
-            if r.format == Format::Pretty {
-                if revive_queue {
-                    check::lifecycle::revive(&env)?;
+            if revive_queue {
+                if let Some(timeout) = &timeout {
+                    trk_core::config::parse_duration(timeout)?;
                 }
-                return crate::server::dashboard(env, r, checkout.as_ref(), no_open, tailscale);
+                action(Action::ReviveQueue {})?;
             }
-            dashboard::dashboard(
-                &env,
-                checkout.as_ref(),
-                wait_change.as_deref(),
-                timeout.as_deref(),
-                revive_queue,
-            )
+            if r.format == Format::Pretty {
+                return server::dashboard(env, r, checkout.as_ref(), no_open, tailscale);
+            }
+            dashboard::client(&env, checkout, wait_change, timeout)
         }
-        Cmd::Attach { id, run } => run::attach_run(&env, &id, run.as_deref()),
-        Cmd::Send { id, text } => run::send(&env, &id, &text),
-        Cmd::Reap => run::reap(&env),
+        Cmd::Attach { id, run } => action(Action::Attach { id, run }),
+        Cmd::Send { id, text } => action(Action::Send { id, text }),
+        Cmd::Reap => action(Action::Reap {}),
         Cmd::Session { .. } => unreachable!(),
         Cmd::Agent { cmd, .. } => agents::agent_cmd(&env, cmd, checkout),
         Cmd::Whoami { .. } => project::whoami(&env, checkout),
-        Cmd::Backup { path } => project::backup(&env, &path),
+        Cmd::Backup { path } => {
+            show_snapshot::check_upgrade(&env.loc.home.db)?;
+            project::backup(&env, &path)
+        }
     }
 }

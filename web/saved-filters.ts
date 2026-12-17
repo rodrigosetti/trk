@@ -1,8 +1,7 @@
-export interface SavedFilters {
+import { facets, type Filters } from './filters';
+
+export interface SavedFilters extends Filters {
   name: string;
-  repo: string;
-  epic: string;
-  tag?: string;
   view: string;
   search: string;
 }
@@ -13,9 +12,20 @@ export function readFilters(actor: string): SavedFilters[] {
   if (!actor) return [];
   try {
     const data: unknown = JSON.parse(localStorage.getItem(key(actor)) ?? '[]');
-    return Array.isArray(data) ? data.filter((item): item is SavedFilters =>
-      item && (item.tag === undefined || typeof item.tag === 'string') &&
-      ['name', 'repo', 'epic', 'view', 'search'].every(field => typeof item[field] === 'string')) : [];
+    if (!Array.isArray(data)) return [];
+    const saved: SavedFilters[] = [];
+    for (const item of data) {
+      if (!item || !['name', 'view', 'search'].every(field => typeof item[field] === 'string')) continue;
+      // Older browser views stored a single repository, epic and optional tag.
+      for (const [key] of facets) {
+        const value = item[key];
+        if (typeof value === 'string') item[key] = value ? [value] : [];
+        else if (value === undefined) item[key] = [];
+      }
+      if (facets.every(([key]) => Array.isArray(item[key]) &&
+        item[key].every((value: unknown) => typeof value === 'string' && value))) saved.push(item);
+    }
+    return saved;
   } catch { return []; }
 }
 

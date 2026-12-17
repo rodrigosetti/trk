@@ -140,6 +140,13 @@ fn managed_cli_follows_a_wake_but_rejects_stale_and_reused_grants() {
 fn client_recovers_a_lost_commit_response_without_a_second_note() {
     let e = writes::setup();
     let (_server, _) = serve(&e);
+    let receipt = lose_first_reply(&e, e.cli(&e.root).args(["note", "00001", "Only once"]));
+    let notes = e.trk(&e.root, &["show", "00001", "--with", "notes"]);
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(notes["notes"][0]["seq"], receipt["seq"]);
+}
+
+fn lose_first_reply(e: &Fixture, command: &mut Command) -> Value {
     let dir = e.root.join("tracker/server");
     let alias = tempfile::tempdir_in(".").unwrap();
     symlink(&dir, alias.path().join("s")).unwrap();
@@ -154,12 +161,7 @@ fn client_recovers_a_lost_commit_response_without_a_second_note() {
     let listener = UnixListener::bind(&socket).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut child = e
-        .cli(&e.root)
-        .args(["note", "00001", "Only once"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
     let timeout = Duration::from_secs(5);
     let deadline = Instant::now() + timeout;
     let mut keys = Vec::new();
@@ -202,9 +204,138 @@ fn client_recovers_a_lost_commit_response_without_a_second_note() {
     assert_eq!(keys.len(), 2);
     assert_eq!(keys[0], keys[1]);
     fs::rename(original, socket).unwrap();
-    let notes = e.trk(&e.root, &["show", "00001", "--with", "notes"]);
-    assert_eq!(notes["notes"].as_array().unwrap().len(), 1);
-    assert_eq!(notes["notes"][0]["seq"], receipt["seq"]);
+    receipt
+}
+
+#[test]
+fn runtime_retries_a_lost_send_receipt_without_delivering_twice() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    e.create(&repo, ".", "Deliver once", &["--id", "00001"]);
+    let (_server, _) = serve(&e);
+    let run = e.trk(&e.root, &["run", "00001"]);
+    assert_eq!(run["terminal"], "same-terminal");
+    let receipt = lose_first_reply(&e, e.cli(&e.root).args(["send", "00001", "Only once"]));
+    assert_eq!(receipt["terminal"], run["terminal"]);
+    let deliveries = fs::read_to_string(repo.join("deliveries")).unwrap();
+    assert_eq!(deliveries.matches("Only once").count(), 1, "{deliveries}");
+    assert!(deliveries.contains("source=trk-send actor=\"human:fixture@example.com\""));
+}
+
+#[test]
+fn override_launch_replay_returns_receipt_after_issue_is_claimed() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    e.create(&repo, ".", "Launch once", &["--id", "00001"]);
+    let (_server, _) = serve(&e);
+    let run = lose_first_reply(
+        &e,
+        e.cli(&e.root)
+            .args(["run", "00001", "--harness", "harnesses.local"]),
+    );
+    assert_eq!(run["terminal"], "same-terminal");
+    assert_eq!(
+        e.trk(&e.root, &["show", "00001"])["claim"]["run_id"],
+        run["run_id"]
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn runtime_uses_the_callers_checkout_and_protects_only_the_callers_terminal() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(repo.join(".trk/config.toml"))
+        .unwrap();
+    writeln!(config, "close = ['true']").unwrap();
+    e.create(&repo, ".", "Protect caller", &["--id", "00001"]);
+    let status = ["worker", "status", "default", "--repo", "."];
+    let cold = e.trk(&repo, &status);
+    assert_eq!(cold["selection"]["issues"], json!(["00001"]));
+    let run = e.trk(&repo, &["run", "00001", "--full"]);
+    let workspace = Path::new(run["plan"]["workspace"]["cwd"].as_str().unwrap());
+    assert!(!e.root.join("tracker/server/api.sock").exists());
+
+    let (_server, _) = serve(&e);
+    assert_eq!(e.trk(&repo, &status)["selection"]["issues"], json!([]));
+    assert_eq!(e.trk(&e.root, &["sessions"])[0]["issue"], "00001");
+    e.trk(&e.root, &["close", "00001", "--force"]);
+    let plan = |cwd: &Path, terminal: &str| {
+        data(
+            e.cli(cwd)
+                .env("HC_TERMINAL_ID", terminal)
+                .args(["gc", "00001", "--dry-run"])
+                .output()
+                .unwrap(),
+        )["issues"][0]
+            .take()
+    };
+    let own = plan(workspace, "same-terminal");
+    assert_eq!(own["worktree"]["status"], "skipped", "{own}");
+    assert_eq!(own["session"]["status"], "skipped", "{own}");
+    let other = plan(&repo, "other-terminal");
+    assert_eq!(other["worktree"]["status"], "removed", "{other}");
+    assert_eq!(other["session"]["status"], "removed", "{other}");
+    assert!(workspace.is_dir());
+}
+
+#[test]
+fn runtime_wire_rejects_environment_maps_and_shell_commands() {
+    let e = Fixture::new();
+    let (_server, _) = serve(&e);
+    let instance = format!("If-Match: {}", local(&e, "server")["instance"]);
+    let session = |context: Value, status| {
+        let caller = json!({"actor":"human:fixture@example.com","context":context});
+        response(
+            curl(&e, "http://localhost", "tracking/session").args([
+                "-H",
+                &instance,
+                "--json",
+                &caller.to_string(),
+            ]),
+            status,
+        )
+    };
+    session(json!({"cwd":e.root,"env":{"PATH":"/untrusted"}}), 422);
+    let call = |route, body: Value, status| {
+        let grant = session(json!({"cwd":e.root}), 200);
+        let key = format!("Idempotency-Key: {}", uuid::Uuid::new_v4());
+        writes::request(
+            curl(&e, "http://localhost", route).args([
+                "-H",
+                &instance,
+                "-H",
+                &key,
+                "--json",
+                &body.to_string(),
+            ]),
+            grant["token"].as_str().unwrap(),
+            status,
+        )
+    };
+    let sessions = call("tracking/read", json!({"runtime":{"sessions":{}}}), 200);
+    assert_eq!(sessions["Ok"]["data"], json!([]), "{sessions}");
+    for action in [
+        json!({"shell":{"command":"false"}}),
+        json!({"send":{"id":"00001","text":"message","command":"false"}}),
+    ] {
+        call(
+            "tracking/write",
+            json!({"change":{"runtime":action},"dry_run":false}),
+            422,
+        );
+    }
 }
 
 #[test]
@@ -221,6 +352,10 @@ fn incompatible_owner_cannot_be_bypassed_by_tracking_clients() {
     for args in [
         &["show", "00001"][..],
         &["note", "00001", "must not commit"],
+        &["sessions"],
+        &["run", "00001", "--dry-run"],
+        &["run", "00001", "--print"],
+        &["queue", "status"],
     ] {
         let error = e.fail(args, "invalid_state");
         assert!(error["hint"].as_str().unwrap().contains("trk server stop"));
@@ -228,4 +363,6 @@ fn incompatible_owner_cannot_be_bypassed_by_tracking_clients() {
     drop(server);
     let issue = e.trk(&e.root, &["show", "00001", "--with", "notes"]);
     assert_eq!(issue["notes"], json!([]));
+    assert_eq!(issue["state"], "open");
+    assert_eq!(e.trk(&e.root, &["runs", "00001"]), json!([]));
 }

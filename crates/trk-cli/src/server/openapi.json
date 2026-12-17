@@ -2,28 +2,30 @@
   "openapi": "3.1.0",
   "info": {
     "title": "trk local API",
-    "version": "1.9.0",
+    "version": "1.11.0",
     "description": "Use a bearer at its exact paired loopback or Tailscale HTTPS origin (Origin required for writes). Pairing can authorize code execution on the host. Private sockets use Host: localhost and no Origin. Only the local server socket also supports API calls, including reads with filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
   },
   "security": [{"session": []}],
+  "x-anonymous-socket-reads": ["sessions","runs","gates","dashboard","navigation","savedView","issue","activity","events","openapi"],
   "paths": {
     "/api/v1/tracking/session": {
       "post": {
-        "operationId":"trackingSession","security":[],
+        "operationId":"trackingSession","security":[],"x-transport":"socket",
         "summary":"Local private socket only. Establish OS-user CLI attribution, not a browser principal. Never forward a browser bearer.",
         "parameters":[{"$ref":"#/components/parameters/TrackingOwner"}],
         "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"properties":{
           "actor":{"$ref":"#/components/schemas/OptionalText"},
           "authority":{"type":["object","null"],"required":["run_id"],"properties":{"run_id":{"type":"string"},"generation":{"type":["integer","null"]}}},
-          "now":{"type":["string","null"],"description":"Explicit CLI test clock (TRK_NOW). Never applied to other sessions."}
+          "now":{"type":["string","null"],"description":"Explicit CLI test clock (TRK_NOW). Never applied to other sessions."},
+          "context":{"description":"Required for runtime reads and changes. Supply only the caller's explicit destination fields, never an environment map.","anyOf":[{"type":"null"},{"$ref":"#/components/schemas/TrackingContext"}]}
         }}}}},
         "responses":{"200":{"description":"One-use bearer for this instance, expires in 60 seconds. Preserve the resolved generation across a retry.","content":{"application/json":{"schema":{"type":"object","required":["token","generation"],"properties":{"token":{"type":"string","pattern":"^[0-9a-f]{32}$"},"generation":{"type":["integer","null"]}}}}}},"default":{"$ref":"#/components/responses/Error"}}
       }
     },
     "/api/v1/tracking/read": {
       "post": {
-        "operationId":"trackingRead","security":[{"tracking":[]}],
-        "summary":"Local private socket only. Read one tracking projection. Observation returns one sample, not a blocking wait.",
+        "operationId":"trackingRead","security":[{"tracking":[]}],"x-transport":"socket",
+        "summary":"Local private socket only. Observation returns one sample. Runtime queries require session context and return a projection.",
         "parameters":[{"$ref":"#/components/parameters/TrackingOwner"}],
         "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/TrackingRead"}}}},
         "responses":{"200":{"description":"Result of the requested read or structured domain failure","content":{"application/json":{"schema":{"$ref":"#/components/schemas/TrackingReadResult"}}}},"default":{"$ref":"#/components/responses/Error"}}
@@ -31,22 +33,22 @@
     },
     "/api/v1/tracking/write": {
       "post": {
-        "operationId":"trackingWrite","security":[{"tracking":[]}],
-        "summary":"Local private socket only. Retry a lost reply with a fresh grant, same attribution, UUIDv4 and change. Never repeat an uncertain delivery.",
+        "operationId":"trackingWrite","security":[{"tracking":[]}],"x-transport":"socket",
+        "summary":"Local private socket only. Retry a lost reply with a fresh grant, identical attribution, generation, context, UUIDv4 and change. Never repeat an uncertain delivery.",
         "parameters":[{"$ref":"#/components/parameters/TrackingOwner"},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","format":"uuid","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}],
-        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["change","dry_run"],"properties":{"change":{"$ref":"#/components/schemas/TrackingChange"},"dry_run":{"type":"boolean"}}}}}},
-        "responses":{"200":{"description":"Issue, lease, relationship, epic, repository, note or delivery receipt, or structured domain failure","content":{"application/json":{"schema":{"$ref":"#/components/schemas/TrackingWriteResult"}}}},"default":{"$ref":"#/components/responses/Error"}}
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["change","dry_run"],"properties":{"change":{"$ref":"#/components/schemas/TrackingChange"},"dry_run":{"type":"boolean","description":"Must be false for runtime and resume. Use runtime preview or cleanup_plan for read-only plans."}},"anyOf":[{"properties":{"dry_run":{"const":false}}},{"properties":{"change":{"properties":{"runtime":false,"resume":false}}}}]}}}},
+        "responses":{"200":{"description":"Change receipt, runtime projection, one-shot terminal reservation, or structured domain failure","content":{"application/json":{"schema":{"$ref":"#/components/schemas/TrackingWriteResult"}}}},"default":{"$ref":"#/components/responses/Error"}}
       }
     },
     "/api/v1/server": {
       "get": {
-        "operationId": "serverIdentity", "security": [],
+        "operationId": "serverIdentity", "security": [], "x-transport": "socket",
         "summary": "Private socket only. Negotiate before pairing or stopping. Instance changes on every restart.",
         "responses": {"200": {"description": "Current owner", "content": {"application/json": {"schema": {
           "type": "object", "required": ["binary","protocol","installation","storage","console","home","database","user","instance","origin"],
           "properties": {
-            "binary": {"type":"string"}, "protocol": {"type":"integer"}, "installation": {"type":"string"}, "storage": {"type":"integer"}, "console": {"type":"integer"},
-            "home": {"type":"array","items":{"type":"integer"}}, "database": {"type":"array","items":{"type":"integer"}},
+            "binary": {"type":"string"}, "protocol": {"type":"integer","const":3}, "installation": {"type":"string"}, "storage": {"type":"integer"}, "console": {"type":"integer"},
+            "home": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}}, "database": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}},
             "user": {"type":["string","null"]}, "instance": {"type":"string","format":"uuid"}, "origin": {"type":"string","format":"uri"}
           }
         }}}}}
@@ -54,7 +56,7 @@
     },
     "/api/v1/server/stop": {
       "post": {
-        "operationId": "stopServer", "security": [], "summary": "Local private socket only. Request graceful shutdown of this instance.",
+        "operationId": "stopServer", "security": [], "x-transport": "socket", "summary": "Local private socket only. Request graceful shutdown of this instance.",
         "parameters": [{"name":"If-Match","in":"header","required":true,"description":"Quoted instance UUID","schema":{"type":"string"}}],
         "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "412":{"description":"Missing or different instance"}}
       }
@@ -134,7 +136,7 @@
     },
     "/api/v1/terminal/availability": {
       "post": {
-        "operationId": "terminalAvailability", "summary": "Paired human browser only. Check the current attempt and local Rex without attaching.",
+        "operationId": "terminalAvailability", "x-transport": "browser", "summary": "Paired human browser only. Check the current attempt and local Rex without attaching.",
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunTarget"}}}},
         "responses": {"200": {"description": "Advisory only; the stream checks again", "content": {"application/json": {"schema": {
           "type": "object", "required": ["available"], "properties": {"available": {"type": "boolean"}}
@@ -143,7 +145,8 @@
     },
     "/api/v1/terminal": {
       "get": {
-        "operationId": "terminalStream", "security": [],
+        "operationId": "terminalStream", "security": [], "x-transport": "browser",
+        "x-websocket": {"protocol":"trk.terminal.v1","firstFrame":{"allOf":[{"$ref":"#/components/schemas/RunTarget"}],"required":["token"],"properties":{"token":{"type":"string"}},"unevaluatedProperties":false}},
         "summary": "Same-origin trk.terminal.v1 WebSocket. Authenticate with paired human token and RunTarget in first text frame only. See docs/json.md.",
         "responses": {"101": {"description": "After authentication: GHOSTSNP v1 then ordered VT and JSON controls. Never replay input."}, "default": {"$ref": "#/components/responses/Error"}}
       }
@@ -188,7 +191,8 @@
     },
     "/api/v1/bootstrap": {
       "post": {
-        "operationId": "bootstrap", "summary": "Private socket only: request a one-use code valid for 60 seconds", "security": [],
+        "operationId": "bootstrap", "summary": "Private socket only: request a one-use code valid for 60 seconds", "security": [], "x-transport": "socket",
+        "parameters": [{"name":"If-Match","in":"header","description":"Quoted instance UUID to reject a replacement server","schema":{"type":"string"}}],
         "responses": {"200": {"description": "Pairing instructions", "content": {"application/json": {"schema": {
           "type": "object", "required": ["origin", "code"], "properties": {"origin": {"type": "string", "format": "uri"}, "code": {"type": "string"}, "console": {"type": "integer", "description": "Embedded dashboard generation; absent on snapshot-only servers"}, "tailnet_actor": {"type": "string", "description": "Configured human for full tailnet dashboard access; absent for reader codes and local bootstrap"}}
         }}}}}
@@ -214,7 +218,7 @@
     },
     "/api/v1/session/activity": {
       "post": {
-        "operationId": "recordSessionActivity",
+        "operationId": "recordSessionActivity", "x-transport": "browser",
         "summary": "Report a deliberate dashboard interaction at the paired browser origin. Empty body. Does not accept managed grants.",
         "responses": {"204": {"description": "Paired session renewed for 24 more hours"}, "default": {"$ref": "#/components/responses/Error"}}
       }
@@ -332,8 +336,8 @@
   },
   "components": {
     "securitySchemes": {"session": {"type": "http", "scheme": "bearer"}, "tracking":{"type":"http","scheme":"bearer","description":"Single-use private CLI credential"}},
-    "parameters":{"TrackingOwner":{"name":"If-Match","in":"header","required":true,"description":"Quoted instance UUID from the negotiated private server","schema":{"type":"string"}}},
-    "responses": {"Error": {"description": "400/422 invalid input, 401 unauthenticated, 403 denied, 404 not found, 503 busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}},
+    "parameters":{"TrackingOwner":{"name":"If-Match","in":"header","required":true,"description":"Quoted instance UUID from the negotiated private server. A mismatch returns 412.","schema":{"type":"string"}}},
+    "responses": {"Error": {"description": "400/422 invalid input, 401 unauthenticated, 403 denied, 404 not found, 409 conflict, 412 owner mismatch, 503 busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}},
     "schemas": {
       "OptionalText":{"type":["string","null"]},
       "OptionalNames":{"anyOf":[{"type":"null"},{"$ref":"#/components/schemas/Names"}]},
@@ -343,7 +347,58 @@
       "Repository":{"allOf":[{"$ref":"#/components/schemas/Checkout"}],"required":["id"],"properties":{"id":{"type":"string"},"label":{"$ref":"#/components/schemas/OptionalText"},"unavailable_since":{"$ref":"#/components/schemas/OptionalText"}}},
       "IssueId":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
       "Empty":{"type":"object","maxProperties":0},
+      "TrackingContext":{"type":"object","additionalProperties":false,"required":["cwd"],"properties":{
+        "cwd":{"type":"string","pattern":"^/","description":"Absolute working directory of this invocation."},
+        "rex_block":{"$ref":"#/components/schemas/OptionalText"},"rex_client":{"$ref":"#/components/schemas/OptionalText"},
+        "hc_terminal":{"$ref":"#/components/schemas/OptionalText"},"herdr_space":{"$ref":"#/components/schemas/OptionalText"},
+        "color":{"type":"boolean","default":false}
+      }},
+      "RuntimeLaunch":{"type":"object","additionalProperties":false,"required":["foreground","print","full"],"properties":{
+        "id":{"$ref":"#/components/schemas/OptionalText"},"note":{"$ref":"#/components/schemas/OptionalText"},
+        "query":{"$ref":"#/components/schemas/OptionalText"},"limit":{"$ref":"#/components/schemas/OptionalCount"},
+        "agent":{"$ref":"#/components/schemas/OptionalText"},"harness":{"$ref":"#/components/schemas/OptionalText"},"model":{"$ref":"#/components/schemas/OptionalText"},
+        "foreground":{"type":"boolean"},"print":{"type":"boolean"},"full":{"type":"boolean"}
+      }},
+      "RuntimeCleanup":{"type":"object","additionalProperties":false,"required":["ids","abandoned","legacy_hc"],"properties":{
+        "ids":{"$ref":"#/components/schemas/Names"},"abandoned":{"type":"boolean"},"older_than":{"$ref":"#/components/schemas/OptionalText"},"legacy_hc":{"type":"boolean"}
+      }},
+      "RuntimeWorker":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"repo":{"$ref":"#/components/schemas/OptionalText"},"name":{"type":"string"}}},
+      "RuntimeQuery":{"description":"Requires a private grant with caller context. Returns RuntimeProjection on success.","type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "sessions":{"$ref":"#/components/schemas/Empty"},
+        "preview":{"$ref":"#/components/schemas/RuntimeLaunch"},
+        "queue_list":{"$ref":"#/components/schemas/Empty"},"queue_schedule":{"$ref":"#/components/schemas/Empty"},"queue_status":{"$ref":"#/components/schemas/Empty"},
+        "workers":{"type":"object","additionalProperties":false,"properties":{"repo":{"$ref":"#/components/schemas/OptionalText"}}},
+        "worker_status":{"$ref":"#/components/schemas/RuntimeWorker"},"destination":{"$ref":"#/components/schemas/RuntimeWorker"},"selection":{"$ref":"#/components/schemas/RuntimeWorker"},
+        "cleanup_plan":{"$ref":"#/components/schemas/RuntimeCleanup"},
+        "dashboard":{"type":"object","additionalProperties":false,"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"},"wait_change":{"$ref":"#/components/schemas/OptionalText"},"timeout":{"$ref":"#/components/schemas/OptionalText"}}},
+        "repository_id":{"type":"object","additionalProperties":false,"required":["checkout"],"properties":{"checkout":{"$ref":"#/components/schemas/Checkout"}}},
+        "import_lookup":{"type":"object","additionalProperties":false,"required":["old_id"],"properties":{"old_id":{"type":"string"},"source":{"$ref":"#/components/schemas/OptionalText"}}},
+        "automation":{"$ref":"#/components/schemas/Empty"}
+      }},
+      "RuntimeAction":{"description":"Requires a private grant with caller context, an idempotency key and outer dry_run=false. Attach, non-preview check, watch and foreground launch without print return RuntimeExecutor; other actions return RuntimeProjection. A one-shot dry-run check does not journal.","type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "launch":{"$ref":"#/components/schemas/RuntimeLaunch"},
+        "attach":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"},"run":{"$ref":"#/components/schemas/OptionalText"}}},
+        "send":{"type":"object","additionalProperties":false,"required":["id","text"],"properties":{"id":{"type":"string"},"text":{"type":"string"}}},
+        "reap":{"$ref":"#/components/schemas/Empty"},"cleanup":{"$ref":"#/components/schemas/RuntimeCleanup"},
+        "start_queue":{"type":"object","additionalProperties":false,"required":["pause","no_gc"],"properties":{"pause":{"type":"string"},"no_gc":{"type":"boolean"}}},
+        "stop_queue":{"$ref":"#/components/schemas/Empty"},"revive_queue":{"$ref":"#/components/schemas/Empty"},"unlock_queue":{"$ref":"#/components/schemas/Empty"},
+        "check":{"type":"object","additionalProperties":false,"required":["all","dry_run","no_gc"],"properties":{
+          "id":{"$ref":"#/components/schemas/OptionalText"},"all":{"type":"boolean"},"watch":{"$ref":"#/components/schemas/OptionalText","description":"Omit or use null for one pass, the empty string for the default interval, or a duration."},
+          "dry_run":{"type":"boolean","description":"Preview the check itself, not the enclosing operation."},"no_gc":{"type":"boolean"}
+        }},
+        "start_workers":{"type":"object","additionalProperties":false,"required":["names"],"properties":{"repo":{"$ref":"#/components/schemas/OptionalText"},"names":{"$ref":"#/components/schemas/Names"},"query":{"$ref":"#/components/schemas/OptionalText"},"slots":{"type":["integer","null"],"minimum":1}}},
+        "stop_workers":{"type":"object","additionalProperties":false,"required":["names","all"],"properties":{"repo":{"$ref":"#/components/schemas/OptionalText"},"names":{"$ref":"#/components/schemas/Names"},"all":{"type":"boolean"}}},
+        "tick":{"$ref":"#/components/schemas/RuntimeWorker"},"rebind":{"$ref":"#/components/schemas/RuntimeWorker"},"forget":{"$ref":"#/components/schemas/RuntimeWorker"}
+      }},
+      "RuntimeProjection":{"type":"object","additionalProperties":false,"required":["data","text","silent"],"properties":{
+        "data":{"description":"Command's machine-readable JSON value, without the CLI envelope."},"text":{"$ref":"#/components/schemas/OptionalText"},"silent":{"type":"boolean"}
+      }},
+      "RuntimeExecutor":{"type":"object","additionalProperties":false,"required":["executor"],"properties":{
+        "executor":{"type":"string","format":"uuid","description":"Request UUID. Only the same instance's bound internal terminal executor may consume this reservation, once. This is not a delivery receipt or an executable command."},
+        "generation":{"type":["integer","null"],"description":"Managed authority generation bound to the reservation, if any."}
+      }},
       "TrackingRead":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "runtime":{"$ref":"#/components/schemas/RuntimeQuery"},
         "queries":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
           "list":{"type":"object","additionalProperties":false,"required":["query","ready"],"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"},"query":{"type":"string"},"fields":{"$ref":"#/components/schemas/OptionalNames"},"sort":{"$ref":"#/components/schemas/OptionalText"},"limit":{"$ref":"#/components/schemas/OptionalCount"},"ready":{"type":"boolean"}}},
           "show":{"type":"object","additionalProperties":false,"required":["ids","with","verbose","mentions"],"properties":{"ids":{"$ref":"#/components/schemas/Names","minItems":1},"with":{"type":"string"},"verbose":{"type":"boolean"},"mentions":{"type":"boolean"}}},
@@ -354,7 +409,7 @@
           "fields":{"type":"object","additionalProperties":false,"required":["verbose"],"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"},"issue_type":{"$ref":"#/components/schemas/OptionalText"},"verbose":{"type":"boolean"}}},
           "tags":{"$ref":"#/components/schemas/Empty"},
           "complete":{"type":"object","additionalProperties":false,"required":["prefix"],"properties":{"prefix":{"type":"string"}}},
-          "graph":{"type":"object","additionalProperties":false,"required":["dependents"],"oneOf":[{"required":["id"],"properties":{"id":{"type":"string"}}},{"required":["query"],"properties":{"query":{"type":"string"}}}],"properties":{"id":{"$ref":"#/components/schemas/OptionalText"},"query":{"$ref":"#/components/schemas/OptionalText"},"depth":{"$ref":"#/components/schemas/OptionalCount"},"dependents":{"type":"boolean"}}}
+          "graph":{"type":"object","additionalProperties":false,"required":["dependents"],"oneOf":[{"required":["id"],"properties":{"id":{"type":"string"},"query":{"type":"null"}}},{"required":["query"],"properties":{"query":{"type":"string"},"id":{"type":"null"}}}],"properties":{"id":{"$ref":"#/components/schemas/OptionalText"},"query":{"$ref":"#/components/schemas/OptionalText"},"depth":{"$ref":"#/components/schemas/OptionalCount"},"dependents":{"type":"boolean"}}}
         }},
         "issues":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
           "create_editor":{"type":"object","additionalProperties":false,"properties":{"repository":{"$ref":"#/components/schemas/OptionalCheckout"},"issue_type":{"$ref":"#/components/schemas/OptionalText"}}},
@@ -393,7 +448,7 @@
       "TrackingGate":{"type":["object","null"],"additionalProperties":false,"required":["name"],"properties":{
         "name":{"type":"string"},"every":{"$ref":"#/components/schemas/OptionalText"},"on_pass":{"enum":["wake","close",null]},
         "params":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"string"},{}]}},
-        "script":{"type":["object","null"],"additionalProperties":false,"required":["origin","input"],"properties":{"origin":{"$ref":"#/components/schemas/GateOrigin","description":"Request gate_origin before opening the local file."},"input":{"type":"object","required":["content","sha256"],"properties":{"content":{"type":"string"},"sha256":{"type":"string"}}}}}
+        "script":{"type":["object","null"],"additionalProperties":false,"required":["origin","input"],"properties":{"origin":{"$ref":"#/components/schemas/GateOrigin","description":"Request gate_origin before opening the local file."},"input":{"type":"object","additionalProperties":false,"required":["content","sha256"],"properties":{"content":{"type":"string"},"sha256":{"type":"string"}}}}}
       }},
       "TrackingLifecycle":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
         "claim":{"type":"object","additionalProperties":false,"required":["id","force"],"properties":{"id":{"type":"string"},"lease":{"$ref":"#/components/schemas/OptionalText"},"force":{"type":"boolean"},"worktree":{"type":["object","null"],"minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{"explicit":{"type":"string"},"implicit":{"type":"object","additionalProperties":false,"required":["primary","toplevel"],"properties":{"primary":{"type":"string"},"toplevel":{"type":"string"}}}}}}},
@@ -404,25 +459,45 @@
         "reopen":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"},"message":{"$ref":"#/components/schemas/OptionalText"}}}
       }},
       "TrackingChange":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "runtime":{"$ref":"#/components/schemas/RuntimeAction"},
         "issues":{"$ref":"#/components/schemas/TrackingIssues"},"lifecycle":{"$ref":"#/components/schemas/TrackingLifecycle"},
         "note":{"type":"object","additionalProperties":false,"required":["id","body"],"properties":{"id":{"type":"string"},"body":{"type":"string"},"amends":{"type":["integer","null"]}}},
         "move_repository":{"type":"object","additionalProperties":false,"required":["old","new"],"properties":{"old":{"type":"string"},"new":{"$ref":"#/components/schemas/Checkout"}}},
         "chat_reply":{"type":"object","additionalProperties":false,"required":["id","message"],"properties":{"id":{"type":"string"},"message":{"type":"string"}}},
         "resume":{"type":"object","additionalProperties":false,"required":["id","message","allow_pass_wake","start_if_gone"],"properties":{"id":{"type":"string"},"message":{"type":"string"},"allow_pass_wake":{"type":"boolean"},"start_if_gone":{"type":"boolean"},"expect_wait_id":{"$ref":"#/components/schemas/OptionalText"}}}
       }},
-      "TrackingFailure":{"type":"object","required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"issue":{"type":"string"},"hint":{"type":"string"}}},
+      "TrackingFailure":{"type":"object","description":"Coded domain error. Extra detail keys are flattened alongside code and message.","required":["code","message"],"additionalProperties":true,"properties":{
+        "code":{"enum":["internal","db_corrupt","bad_args","bad_query","ambiguous_reference","not_found","not_installed","invalid_field","invalid_state","stale_issue","stale_catalog","blocked","cycle","config_invalid","newer_database","unsupported_database","claimed_by_other","not_claimant","busy","not_permitted"]},
+        "message":{"type":"string"},"issue":{"type":"string"},"hint":{"type":"string"}
+      }},
+      "EditorCatalog":{"type":"object","required":["fields","tags"],"properties":{"fields":{"type":"object","additionalProperties":{"$ref":"#/components/schemas/Names"}},"tags":{"type":"object","additionalProperties":{"type":"string"}}}},
+      "TrackingEpic":{"type":"object","required":["name","description","created_by","created_at","archived_at","issue_count"],"properties":{
+        "name":{"type":"string"},"description":{"type":"string"},"created_by":{"type":"string"},"created_at":{"type":"string"},"archived_at":{"$ref":"#/components/schemas/OptionalText"},"issue_count":{"type":"integer"}
+      }},
       "TrackingReadResult":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
         "Err":{"$ref":"#/components/schemas/TrackingFailure"},
-        "Ok":{"anyOf":[{"type":"null"},{"type":"object","required":["items","fields"],"properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Issue"}},"fields":{"$ref":"#/components/schemas/OptionalNames"}}},
+        "Ok":{"anyOf":[{"$ref":"#/components/schemas/RuntimeProjection"},{"type":"null"},{"type":"object","required":["items","fields"],"properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Issue"}},"fields":{"$ref":"#/components/schemas/OptionalNames"}}},
           {"type":"array","items":{"$ref":"#/components/schemas/Issue"}},{"$ref":"#/components/schemas/Events"},{"$ref":"#/components/schemas/Names"},
-          {"type":"array","items":{"type":"object"}},{"type":"object","required":["claim","revision"],"properties":{"revision":{"type":["integer","null"]},"claim":{"type":["object","null"],"required":["issue","id","generation"]}}},
-          {"$ref":"#/components/schemas/GateOrigin"},
+          {"type":"array","items":{"$ref":"#/components/schemas/Repository"}},{"type":"array","items":{"$ref":"#/components/schemas/TrackingEpic"}},
+          {"type":"array","items":{"type":"object"}},{"type":"object","required":["claim","revision"],"properties":{"revision":{"type":["integer","null"]},"claim":{"type":["object","null"],"required":["issue","id","generation"],"properties":{"issue":{"type":"string"},"id":{"type":"integer"},"generation":{"type":"integer"}}}}},
+          {"type":"object","required":["issue_type","label","catalog"],"properties":{"issue_type":{"type":"string"},"label":{"$ref":"#/components/schemas/OptionalText"},"catalog":{"$ref":"#/components/schemas/EditorCatalog"}}},
+          {"type":"object","required":["issue","repository","catalog"],"properties":{"issue":{"$ref":"#/components/schemas/Issue"},"repository":{"anyOf":[{"type":"null"},{"$ref":"#/components/schemas/Repository"}]},"catalog":{"$ref":"#/components/schemas/EditorCatalog"}}},
+          {"$ref":"#/components/schemas/GateOrigin"},{"$ref":"#/components/schemas/Repository"},
           {"type":"object","required":["issue","manual","gates"],"properties":{"gates":{"type":"array","items":{"type":"object","required":["name","parameters","availability"]}}}},
           {"type":"object","description":"Catalog, editor, graph, tag map, repository or CLI identity projection"}]}
       }},
       "TrackingWriteResult":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
         "Err":{"$ref":"#/components/schemas/TrackingFailure"},
-        "Ok":{"type":"object","anyOf":[{"$ref":"#/components/schemas/Issue"},{"$ref":"#/components/schemas/Repository"},{"required":["seq"],"properties":{"seq":{"type":"integer"}}},{"required":["issue_id","actor","lease_until"]},{"required":["blocker","blocked"]},{"required":["id","links"]},{"required":["name","description"]},{"required":["issue","delivered"]},{"required":["outcome","terminal"]}]}
+        "Ok":{"type":"object","anyOf":[
+          {"$ref":"#/components/schemas/RuntimeProjection"},{"$ref":"#/components/schemas/RuntimeExecutor"},
+          {"$ref":"#/components/schemas/Issue"},{"$ref":"#/components/schemas/Repository"},{"$ref":"#/components/schemas/TrackingEpic"},
+          {"required":["seq"],"properties":{"seq":{"type":"integer"}}},
+          {"required":["issue_id","actor","lease_until"],"properties":{"issue_id":{"type":"string"},"actor":{"type":"string"},"lease_until":{"$ref":"#/components/schemas/OptionalText"}}},
+          {"required":["blocker","blocked"],"properties":{"blocker":{"type":"string"},"blocked":{"type":"string"},"added":{"type":"boolean"}}},
+          {"required":["id","links"],"properties":{"id":{"type":"string"},"links":{"type":"array","items":{"type":"object"}},"changed":{"type":"boolean"}}},
+          {"required":["issue","delivered"],"properties":{"issue":{"type":"string"},"actor":{"type":"string"},"terminal":{"$ref":"#/components/schemas/OptionalText"},"claim":{"type":"integer"},"resumed_from":{"type":["integer","null"]},"message":{"type":"string"},"chat_reply":{"type":"boolean"},"delivered":{"type":"boolean"}}},
+          {"required":["outcome","terminal"],"properties":{"outcome":{"type":"string"},"terminal":{"$ref":"#/components/schemas/OptionalText"}}}
+        ]}
       }},
       "AutomationState": {"type": "object", "required": ["enabled","status","set_at","set_by","last_failure"], "properties": {
         "enabled": {"type": "boolean"}, "status": {"type": "string"}, "set_at": {"type": ["string","null"]}, "set_by": {"type": ["string","null"]},
@@ -507,9 +582,10 @@
         "type": "object", "required": ["issues", "edges", "epics", "views"],
         "properties": {
           "issues": {"type": "array", "items": {
-            "type": "object", "required": ["id", "title", "state", "close_reason", "priority", "epic", "repository_id", "blocker_mode", "tags"],
+            "type": "object", "required": ["id", "title", "state", "close_reason", "priority", "type", "epic", "repository_id", "blocker_mode", "tags"],
             "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "state": {"enum": ["open", "claimed", "waiting", "closed"]},
               "close_reason": {"type": ["string", "null"]}, "priority": {"type": "string"}, "epic": {"type": ["string", "null"]},
+              "type": {"type": "string"},
               "tags": {"$ref": "#/components/schemas/Names"},
               "repository_id": {"type": ["string", "null"]}, "blocker_mode": {"enum": ["all", "any"]}}
           }},

@@ -12,8 +12,8 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
     nextToShared ??= chain;
   }
   const left = scoped('Inland branch', 'inland', '--blocked-by', chain).id;
-  const right = scoped('Harbor branch', 'harbor', '--epic', epic, '--blocked-by', shared).id;
-  const root = scoped('Navigation root', 'harbor', '--id', '00002', '--epic', epic, '--tag', 'timetable', '--blocked-by', left, '--blocked-by', right).id;
+  const right = scoped('Harbor branch', 'harbor', '--epic', epic, '--tag', 'boarding', '--blocked-by', shared).id;
+  const root = scoped('Navigation root', 'harbor', '--id', '00002', '--epic', epic, '--tag', 'timetable', '--tag', 'boarding', '--blocked-by', left, '--blocked-by', right).id;
   cli('note', root, `Review #${shared} before departure.`);
   const done = create('Closed navigation work', '--id', '00003', '--epic', epic);
   close(done);
@@ -54,14 +54,24 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await page.setViewportSize({ width: 1200, height: 840 });
   await key('t');
   await page.waitForFunction(() => document.activeElement?.id === 'work-tag');
-  const tag = page.getByLabel('Tag', { exact: true });
-  await tag.selectOption({ label: 'timetable' });
+  await key('Enter');
+  const panel = page.locator('#facet-panel');
+  const timetable = panel.getByRole('checkbox', { name: 'timetable 1' });
+  const boarding = panel.getByRole('checkbox', { name: 'boarding 2' });
+  await pressControl(timetable, 'Space');
   await row(right).waitFor({ state: 'hidden' });
   assert.deepEqual(await page.locator('.row').evaluateAll(rows => rows.map(row => row.dataset.id)), [root]);
-  await tag.selectOption('none');
-  await row(root).waitFor({ state: 'hidden' });
+  await boarding.check();
   await row(right).waitFor();
-  await tag.selectOption('');
+  assert.equal(await page.locator('.row').count(), 2);
+  await panel.getByRole('button', { name: /^All tags/ }).click();
+  await panel.getByRole('checkbox', { name: /^Untagged/ }).check();
+  await row(root).waitFor({ state: 'hidden' });
+  await row(right).waitFor({ state: 'hidden' });
+  await row(left).waitFor();
+  await panel.getByRole('button', { name: /^All tags/ }).click();
+  await key('Escape');
+  await page.waitForFunction(() => document.activeElement?.id === 'work-tag');
   await row(right).waitFor();
   await row(root).waitFor();
   const sort = page.getByLabel('Sort active issues');
@@ -112,9 +122,10 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   assert.deepEqual(configured[0], [root, done, right, abandoned].sort().reverse());
   assert.deepEqual(configured[1], [personal]);
 
-  // Native selects use their own keyboard interactions. All graph traversal below
-  // uses keys; this fixture sets the repository filter before entering detail.
-  await page.getByLabel('Repository', { exact: true }).selectOption(repository.id);
+  await key('b');
+  await key('Enter');
+  await pressControl(panel.getByRole('checkbox', { name: /^harbor/ }), 'Space');
+  await key('Escape');
   await page.getByText('0 of 2 done').waitFor();
   await key('Control+k');
   await dialog.getByLabel('Search issues and commands').waitFor();
@@ -126,8 +137,12 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await heading('Navigation root').waitFor();
   await key('Escape');
   await page.waitForFunction(() => !new URLSearchParams(location.hash.slice(1)).has('issue'));
+  // The URL changes before hashchange restores focus to the filtered board.
+  await page.waitForFunction(id => document.activeElement?.dataset.id === id, root);
   await key('/');
+  await page.waitForFunction(() => document.activeElement?.id === 'work-search');
   await key('Escape');
+  await row(right).waitFor();
   await key('Control+k');
   await dialog.getByLabel('Search issues and commands').waitFor();
   await type('#0000');
@@ -183,6 +198,13 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await page.getByLabel('Find issue', { exact: true }).waitFor();
 
   // A browser view round-trips all filters through reload without a tracker write.
+  await page.locator('#work-tag').click();
+  await panel.getByRole('checkbox', { name: 'boarding 2' }).check();
+  await panel.getByRole('checkbox', { name: 'timetable 1' }).check();
+  await panel.getByRole('button', { name: 'All tags 2' }).waitFor();
+  assert(await checkSize());
+  await page.screenshot({ path: target + '/console-filters-small.png' });
+  await key('Escape');
   await key('Control+k');
   await dialog.getByLabel('Search issues and commands').waitFor();
   await type('open saved');
@@ -202,6 +224,10 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   const restored = new URLSearchParams(params());
   assert.equal(restored.get('repo'), repository.id);
   assert.equal(restored.get('view'), 'keyboard-work');
+  assert.deepEqual(restored.getAll('tag'), [':boarding', ':timetable']);
+  await row(root).waitFor();
+  await row(right).waitFor();
+  assert.equal(await page.locator('.row').count(), 2);
   await key('?');
   await dialog.getByRole('heading', { name: 'Keyboard shortcuts' }).waitFor();
   assert(await checkSize());

@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 use trk_agent::harness::subst;
+use trk_app::tracking::Caller;
 use trk_core::config_v2::settings;
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::Claim;
@@ -54,11 +55,10 @@ pub(crate) fn from_schema2(
 /// Select the first usable profile; a selected Rex endpoint never falls through.
 pub(crate) fn select<'a>(
     candidates: impl IntoIterator<Item = (&'a str, &'a settings::LauncherProfile)>,
-    defaults: &settings::Launcher,
+    env: &Env,
     observe: impl FnMut(&str, bool),
-    cwd: &Path,
 ) -> Result<Launcher> {
-    select_available(candidates, defaults, observe, cwd)?.ok_or_else(|| {
+    select_available(candidates, &env.schema2.catalog.settings.launcher, observe, launch_cwd(env), env.caller.as_ref())?.ok_or_else(|| {
         Error::new(Code::ConfigInvalid, "launcher.use: no available launcher")
             .with_hint("select a usable named profile in [launcher] use, for example [\"tmux\"] or [\"hc\"], or configure a qualified local Rex endpoint; `trk run --foreground` needs no launcher")
     })
@@ -69,12 +69,13 @@ fn select_available<'a>(
     defaults: &settings::Launcher,
     mut observe: impl FnMut(&str, bool),
     cwd: &Path,
+    caller: Option<&Caller>,
 ) -> Result<Option<Launcher>> {
     for (name, profile) in candidates {
         let mut launcher = from_schema2(name, profile, defaults);
         launcher.cwd = Some(cwd.to_owned());
         // Rex qualification follows reservation for runs, or explicit human binding.
-        let available = launcher.is_rex() || launcher.is_available();
+        let available = launcher.is_rex() || launcher.is_available(caller);
         observe(name, available);
         if !available {
             continue;
@@ -146,6 +147,7 @@ pub(crate) fn selected(config: &crate::schema2::Schema2, cwd: &Path) -> Result<O
         defaults,
         |_, _| {},
         cwd,
+        None,
     )
 }
 
@@ -381,10 +383,36 @@ impl Launcher {
         Ok(())
     }
 
-    pub fn is_available(&self) -> bool {
+    pub fn is_available(&self, caller: Option<&Caller>) -> bool {
         if let Some(probe) = &self.profile.available {
-            self.operation(Some(probe), "", None, false)
-                .is_ok_and(|out| out.is_some_and(|out| out.0))
+            let vars = BTreeMap::from([
+                ("name", String::new()),
+                ("text", String::new()),
+                ("title", String::new()),
+            ]);
+            let Ok(mut command) = template_command(probe, &vars, self.cwd.as_deref()) else {
+                return false;
+            };
+            // A configured probe may call trk before admission. Attribute it
+            // to the requesting actor with the same managed authority fence.
+            // Never install these variables on the server or a new session.
+            if let Some(caller) = caller {
+                if let Some(actor) = &caller.actor {
+                    command.env("TRK_ACTOR", actor);
+                }
+                if let Some(run) = &caller.authority {
+                    command.env("TRK_RUN_ID", &run.run_id);
+                    if let Some(generation) = run.generation {
+                        command.env("TRK_AUTHORITY_GENERATION", generation.to_string());
+                    }
+                }
+            }
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
         } else if self.is_herdr() {
             crate::herdr::available().is_ok()
         } else {

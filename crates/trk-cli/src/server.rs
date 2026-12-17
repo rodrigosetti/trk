@@ -8,9 +8,10 @@ mod log;
 mod reads;
 mod socket;
 mod tailscale;
+pub(crate) mod terminal;
 pub(crate) mod tracking;
 pub(crate) mod workers;
-pub(crate) use client::tracking::{complete, read, write};
+pub(crate) use client::tracking::{action, complete, output, query, read, write};
 pub(crate) use tracking::serve_request;
 
 use std::io::Write;
@@ -28,6 +29,7 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, watch};
 use trk_app::operations::Principal;
+use trk_app::tracking::runtime::Query;
 use trk_core::repository::Checkout;
 use trk_core::{Result, Store};
 
@@ -100,21 +102,39 @@ pub(super) fn dashboard(
     no_open: bool,
     tailscale: bool,
 ) -> Result<Out> {
-    let store = Store::open_read_only(&env.loc.home.db, env.installation_opts()?)?;
     let mode = if tailscale {
         Mode::Tailscale
     } else {
         Mode::Local
     };
-    let console = Console::new(&store, checkout, no_open, mode)?;
+    if checkout.is_none() {
+        query(&env, Query::Automation {}, false).map_err(recovery)?;
+    }
+    let repo = checkout
+        .map(|checkout| -> Result<String> {
+            let id = query(
+                &env,
+                Query::RepositoryId {
+                    checkout: checkout.clone(),
+                },
+                false,
+            )
+            .map_err(recovery)?
+            .data;
+            Ok(id.as_str().unwrap_or("unregistered").to_owned())
+        })
+        .transpose()?;
+    let console = Console::new(repo, no_open, mode);
     if tailscale {
         match socket::Socket::bind(&env.loc.home.dir, mode) {
-            Ok(listener) => return serve(env, store, renderer, listener, Some(console)),
+            Ok(listener) => {
+                let store = open(&env)?;
+                return serve(env, store, renderer, listener, Some(console));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
             Err(e) => return Err(e.into()),
         }
     }
-    drop(store);
     let client = Client::ensure(&env, mode)?;
     let pairing = client.pairing()?;
     let paired = Principal::paired(env.user.user.email.as_deref());
@@ -137,27 +157,49 @@ pub(super) fn stop() -> Result<Out> {
     Ok(Out::Text("Server stopped".into(), json!({"running":false})))
 }
 
+fn open(env: &Env) -> Result<Store> {
+    crate::commands::show_snapshot::check_upgrade(&env.loc.home.db).map_err(recovery)?;
+    Store::open_read_only(&env.loc.home.db, env.installation_opts()?)
+}
+
+fn recovery(error: trk_core::Error) -> trk_core::Error {
+    if matches!(
+        error.code(),
+        trk_core::Code::UnsupportedDatabase | trk_core::Code::NewerDatabase
+    ) {
+        error.with_hint("Check TRK_HOME. Use the matching binary to run `trk server stop` and `trk backup /path/to/copy.db`; preserve the entire home. For project storage use `trk import plan --help` offline. Do not downgrade or edit the schema.")
+    } else {
+        error
+    }
+}
+
 pub(super) fn command(env: Env, renderer: &Renderer, cmd: ServerCmd) -> Result<Out> {
     let home = &env.loc.home;
-    let store = Store::open_read_only(&home.db, env.installation_opts()?)?;
     let client = match cmd {
         ServerCmd::Run => {
+            let store = open(&env)?;
             let listener = socket::Socket::bind(&home.dir, Mode::Local)?;
             return serve(env, store, renderer, listener, None);
         }
-        ServerCmd::Start => Some(Client::ensure(&env, Mode::Local)?),
+        ServerCmd::Start => {
+            // Reject unsupported storage before creating a persistent listener.
+            query(&env, Query::Automation {}, false).map_err(recovery)?;
+            Some(Client::ensure(&env, Mode::Local)?)
+        }
         ServerCmd::Status => Client::status(&env)?,
         ServerCmd::Request | ServerCmd::Stop | ServerCmd::Logs => unreachable!(),
     };
-    let (queue, workers) = store.read(None, |c| Ok((c.queue()?, c.worker_settings()?)))?;
-    let enabled = workers.iter().filter(|w| w.enabled).count();
+    let automation = query(&env, Query::Automation {}, false)
+        .map_err(recovery)?
+        .data;
+    let queue = &automation["queue"];
+    let enabled = &automation["workers_enabled"];
     let origin = client.as_ref().map(|c| c.hello.origin.as_str());
-    let status = serde_json::to_value(queue.status)?;
     let text = format!(
         "Server: {}\nQueue: {} ({})\nWorkers enabled: {enabled}",
         origin.unwrap_or("stopped"),
-        status.as_str().unwrap(),
-        if queue.setting.enabled {
+        queue["status"].as_str().unwrap(),
+        if queue["enabled"] == true {
             "enabled"
         } else {
             "disabled"
@@ -169,7 +211,7 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: ServerCmd) -> Result<O
             "running": client.is_some(), "origin": origin, "socket": home.dir.join("server/api.sock"),
             "binary": env!("TRK_VERSION"), "protocol": client::PROTOCOL,
             "installation": crate::env::HOME_FORMAT.trim_end(), "storage": trk_core::store::schema_version(),
-            "automation": {"queue": {"enabled":queue.setting.enabled,"status":status}, "workers_enabled":enabled}
+            "automation": automation
         }),
     ))
 }

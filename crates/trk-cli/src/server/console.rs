@@ -1,7 +1,6 @@
 use std::io::{IsTerminal, Write};
 
-use trk_core::repository::Checkout;
-use trk_core::{Code, Error, Result, Store};
+use trk_core::{Code, Error, Result};
 
 use super::Mode;
 use super::auth::Pairing;
@@ -13,25 +12,12 @@ pub(super) struct Console {
 }
 
 impl Console {
-    pub fn new(
-        store: &Store,
-        checkout: Option<&Checkout>,
-        no_open: bool,
-        mode: Mode,
-    ) -> Result<Self> {
-        let repo = match checkout {
-            Some(checkout) => Some(
-                store
-                    .read(None, |c| c.repository_id(checkout))?
-                    .unwrap_or_else(|| "unregistered".into()),
-            ),
-            None => None,
-        };
-        Ok(Self {
+    pub fn new(repo: Option<String>, no_open: bool, mode: Mode) -> Self {
+        Self {
             repo,
             no_open,
             mode,
-        })
+        }
     }
 
     pub fn open(self, pairing: Pairing) -> Result<()> {

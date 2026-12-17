@@ -14,30 +14,57 @@ try {
   await page.goto(origin);
   await page.getByLabel('Pairing code').fill(readFileSync(0, 'utf8'));
   await page.getByRole('button', { name: 'Open dashboard' }).click();
-  await page.locator('.health > summary').click();
-  const panel = page.locator('.automation');
-  await panel.getByText(`enabled · ${state}`, { exact: true }).first().waitFor();
-  await panel.getByText('paused · disabled').waitFor();
-  await panel.getByText('full', { exact: true }).waitFor();
-  await panel.getByText('1/1 slots').waitFor();
-  await panel.getByRole('link', { name: '#00001 · waiting' }).waitFor();
-  await panel.getByRole('link', { name: '#00003 · claimed' }).waitFor();
-  await panel.getByText(/Launch unconfirmed.*Do not retry blindly/).waitFor();
-  if (state === 'working') {
-    await panel.getByText('enabled · backoff').waitFor();
-    assert.equal(await panel.getByText(/Legacy supervisor/).count(), 0);
-    await panel.getByText(/Retrying at/).waitFor();
-    await panel.getByText('running', { exact: true }).waitFor();
+  const nav = page.getByRole('navigation', { name: 'Dashboard' });
+  const tab = name => nav.getByRole('link', { name, exact: true });
+  const panel = name => page.getByRole('article', { name, exact: true });
+  const queue = panel('Waiting queue');
+  const workers = panel('Workers');
+  const health = page.locator('.health');
+  await tab('Issues').waitFor();
+  await health.getByText(state, { exact: true }).click();
+  assert.equal(await tab('Issues').getAttribute('aria-current'), 'page');
+  assert.equal(await page.getByRole('button', { name: 'Refresh automation' }).count(), 0);
+  await tab('Queue').click();
+  await queue.getByText(`enabled · ${state}`, { exact: true }).first().waitFor();
+  assert.equal(await workers.count(), 0);
+  assert.equal(await tab('Queue').getAttribute('aria-current'), 'page');
+  if (state === 'down') {
+    await queue.getByText(/Enabled but down/).waitFor();
+    await queue.getByText('stalled', { exact: true }).waitFor();
   } else {
-    await panel.getByText('enabled · conflict').waitFor();
-    await panel.getByText(/Legacy supervisor owns admissions.*old binary/).waitFor();
-    await panel.getByText(/Enabled but down/).waitFor();
-    await panel.getByText('stalled', { exact: true }).waitFor();
+    await queue.getByText('running', { exact: true }).waitFor();
   }
-  await panel.locator('summary').filter({ hasText: 'publish · satisfied' }).click();
-  await panel.getByText('Completion receipt').waitFor();
-  await panel.locator('pre').filter({ hasText: 'publication' }).waitFor();
+  await queue.locator('summary').filter({ hasText: 'publish · satisfied' }).click();
+  await queue.getByText('Completion receipt').waitFor();
+  await queue.locator('pre').filter({ hasText: 'publication' }).waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: new URL(`../target/queue-${state}.png`, import.meta.url).pathname, fullPage: true });
+  await page.keyboard.press('w');
+  await workers.getByText('paused · disabled').waitFor();
+  assert.equal(await queue.count(), 0);
+  assert.equal(await tab('Workers').getAttribute('aria-current'), 'page');
+  await workers.getByText('full', { exact: true }).waitFor();
+  await workers.getByText('1/1 slots').waitFor();
+  await workers.getByRole('link', { name: '#00003 · claimed' }).waitFor();
+  await workers.getByText(/Launch unconfirmed.*Do not retry blindly/).waitFor();
+  if (state === 'working') {
+    await workers.getByText('enabled · backoff').waitFor();
+    assert.equal(await workers.getByText(/Legacy supervisor/).count(), 0);
+    await workers.getByText(/Retrying at/).waitFor();
+  } else {
+    await workers.getByText('enabled · conflict').waitFor();
+    await workers.getByText(/Legacy supervisor owns admissions.*old binary/).waitFor();
+  }
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: new URL(`../target/workers-${state}.png`, import.meta.url).pathname, fullPage: true });
+  await workers.getByRole('link', { name: '#00001 · waiting' }).click();
+  await page.getByRole('link', { name: /Back to work/ }).waitFor();
+  assert.equal(await tab('Issues').getAttribute('aria-current'), 'page');
+  await page.goBack();
+  await workers.waitFor();
+  await page.reload();
+  await workers.waitFor();
+  assert.equal(await tab('Workers').getAttribute('aria-current'), 'page');
+  await health.getByText(state, { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  await page.screenshot({ path: new URL(`../target/automation-${state}.png`, import.meta.url).pathname, fullPage: true });
 } finally { await browser.close(); }

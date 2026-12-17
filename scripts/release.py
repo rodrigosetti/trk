@@ -29,6 +29,12 @@ TARGETS = {
 }
 DIST = Path("dist")
 SKILL = Path("skills/trk")
+API = (
+    Path("crates/trk-cli/src/server/openapi.json"),
+    Path("web/client.mjs"),
+    Path("web/client.d.mts"),
+    Path("web/routes.mjs"),
+)
 
 
 def run(*args, **kwargs):
@@ -151,6 +157,10 @@ def smoke(archive, data):
         require(not skill.is_symlink() and (package_root / "SKILLFILES").read_text() == skill_inventory(),
                 "archive has an invalid skill inventory")
         verify_skill_tree(skill)
+        for source in API:
+            packaged = package_root / "api" / source.name
+            require(not packaged.is_symlink() and packaged.read_bytes() == source.read_bytes(),
+                    f"packaged client differs from source at {source.name}")
         home = root / "home"
         home.mkdir()
         # Do not inherit a coordinating session, launcher endpoints or discovery
@@ -188,6 +198,15 @@ def smoke(archive, data):
         ident = research["id"]
         require(research["repository"] is None and cli("ready")[0]["id"] == ident, research)
         require(cli("list", "repo=none")[0]["id"] == ident, research)
+        require(not cli("server", "status")["running"], "cold requests started a listener")
+        cli("server", "start")
+        try:
+            run(shutil.which("node"), str(Path("scripts/packaged_client.mjs").resolve()),
+                str(package_root / "api/client.mjs"), ident, env=env, cwd=home)
+            notes = cli("show", ident, "--with", "notes")["notes"]
+            require(len(notes) == 1 and notes[0]["body"] == "Packaged client trial", notes)
+        finally:
+            cli("server", "stop")
         cli("claim", ident)
         cli("note", ident, "The research form requires question and scope, in that order.")
         cli("close", ident, "-m", "Checked the default form with trk fields.")
@@ -269,6 +288,9 @@ def build(target):
         stage.mkdir()
         shutil.copy2(Path("target") / target / "release/trk", stage / "trk")
         shutil.copy2("LICENSE", stage / "LICENSE")
+        (stage / "api").mkdir()
+        for source in API:
+            shutil.copy2(source, stage / "api")
         shutil.copytree(SKILL, stage / "skill")
         (stage / "SKILLFILES").write_text(skill_inventory())
         (stage / "RELEASE.json").write_text(json.dumps(metadata(data, target), indent=2) + "\n")

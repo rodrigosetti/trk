@@ -16,20 +16,51 @@ use scope::Scope;
 pub(crate) use scope::original_slots;
 use trk_core::worker_scope::split;
 
+/// Explicit operations only. Supervised admission always uses its stored
+/// identity and cannot be requested through the runtime API.
+pub(crate) enum Operation {
+    List,
+    Tick {
+        name: String,
+        dry_run: bool,
+    },
+    Start {
+        names: Vec<String>,
+        query: Option<String>,
+        slots: Option<std::num::NonZeroUsize>,
+    },
+    Stop {
+        names: Vec<String>,
+        all: bool,
+    },
+    Status {
+        name: String,
+    },
+    Destination {
+        name: String,
+        rebind: bool,
+    },
+    Forget {
+        name: String,
+    },
+}
+
 pub(crate) fn command(
     env: &Env,
     repo: Option<&std::path::Path>,
-    mut cmd: crate::WorkerCmd,
+    mut cmd: Operation,
 ) -> Result<Out> {
-    use crate::WorkerCmd::*;
+    use Operation::*;
     let names = match &mut cmd {
-        Admit { name } => {
-            if repo.is_some() {
-                return Err(trk_core::error::bad_args(
-                    "admission uses the saved worker identity",
-                ));
-            }
-            return admit(env, name);
+        Start { names, .. } if names.is_empty() => {
+            return Err(trk_core::error::bad_args(
+                "name at least one worker to start",
+            ));
+        }
+        Stop { names, all } if *all != names.is_empty() => {
+            return Err(trk_core::error::bad_args(
+                "specify either worker names or --all to stop workers",
+            ));
         }
         List => &mut [][..],
         Start { names, .. } | Stop { names, .. } => names.as_mut_slice(),
@@ -50,7 +81,6 @@ pub(crate) fn command(
         Status { name } => status(env, &scope, &scope.key(&name)),
         Destination { name, rebind } => destination(env, &mut scope, &name, rebind),
         Forget { name } => forget(env, &scope, &name),
-        Admit { .. } => unreachable!(),
     }
 }
 

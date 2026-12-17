@@ -3,6 +3,7 @@
 pub mod issues;
 pub mod lifecycle;
 pub mod queries;
+pub mod runtime;
 
 use serde::{Deserialize, Serialize};
 use trk_core::repository::Checkout;
@@ -16,11 +17,14 @@ pub struct Caller {
     pub actor: Option<String>,
     pub authority: Option<RunAuthority>,
     pub now: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<runtime::Context>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Read {
+    Runtime(Box<runtime::Query>),
     Queries(queries::Read),
     Issues(issues::Read),
     Lifecycle(lifecycle::Read),
@@ -45,6 +49,7 @@ pub enum Catalog {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
+    Runtime(Box<runtime::Action>),
     Issues(Box<issues::Change>),
     Lifecycle(lifecycle::Change),
     Note {

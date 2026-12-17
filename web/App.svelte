@@ -3,7 +3,9 @@
   import { onMount, tick } from 'svelte';
   import { follow, identify, navigation, pair, recordActivity, savedView } from './api';
   import { attentionNotifications } from './attention';
-  import { graphLink, issueMatches, type Direction } from './graph';
+  import { graphLink, type Direction } from './graph';
+  import { changeFacet, facets, includesClosed, inScope, matches, replaceValues, selections, type Facet } from './filters';
+  import Filters from './Filters.svelte';
   import { groups, issueLink, repository, timestamp, type Navigation, type Receipt, type SessionAction, type SessionNotice, type Snapshot } from './model';
   import type { Action } from './operations';
   import Editor from './Editor.svelte';
@@ -17,6 +19,8 @@
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
   const sessionKey = 'trk.dashboard.bearer';
+  const tabs = [['issues', 'Issues'], ['queue', 'Queue'], ['workers', 'Workers']] as const;
+  type Tab = typeof tabs[number][0];
   let token = $state(rememberedBearer());
   let identityVerified = false;
   let actor = $state('');
@@ -30,7 +34,6 @@
   let pairing = $state(false);
   let error = $state('');
   let snapshot = $state.raw<Snapshot>();
-  let automationOpen = $state(false);
   let status = $state('Connecting');
   let online = $state(navigator.onLine);
   let search = $state('');
@@ -52,60 +55,54 @@
   let notifyPending = $state(false);
   let notifyMessage = $state('');
   let browserFilters = $state.raw<SavedFilters[]>([]);
-  const selected = $derived(route.get('issue'));
-  const repo = $derived(route.get('repo') ?? '');
-  const view = $derived(route.get('view') ?? '');
-  const tag = $derived(route.get('tag') ?? '');
-  const tags = $derived.by(() => {
-    const names = new Set<string>();
-    if (tag.startsWith(':')) names.add(tag.slice(1));
-    for (const row of snapshot?.issues ?? []) for (const name of row.tags) names.add(name);
-    for (const row of closedCandidates ?? []) for (const name of row.tags) names.add(name);
-    return [...names].sort();
+  const tab = $derived.by((): Tab => {
+    const value = route.get('tab');
+    return value === 'queue' || value === 'workers' ? value : 'issues';
   });
+  const selected = $derived(tab === 'issues' ? route.get('issue') : null);
+  let expanded = $state<Facet>();
+  const filters = $derived(selections(route));
+  const view = $derived(route.get('view') ?? '');
+  const showClosed = $derived(includesClosed(filters, view));
+  const needHistory = $derived(showClosed || expanded === 'status' || (expanded === 'epic' && !filters.status.length));
   const graph = $derived.by((): Direction | undefined => {
     const direction = route.get('graph');
     return selected && (direction === 'incoming' || direction === 'outgoing') ? direction : undefined;
   });
   const boardRoute = $derived.by(() => {
-    if (!graph) return route;
+    if (!route.has('tab') && !graph) return route;
     const params = new URLSearchParams(route);
+    params.delete('tab');
     params.delete('graph');
     return params;
   });
-  const needsIndex = $derived(Boolean((mode && mode !== 'shortcuts') || graph || route.get('epic') || view));
+  const needsIndex = $derived(Boolean((mode && mode !== 'shortcuts') || graph || filters.epic.length || view || needHistory));
   const nodes = $derived(index ? new Map(index.issues.map(issue => [issue.id, issue])) : undefined);
   const viewIds = $derived(viewSelection?.name === view ? viewSelection.ids : undefined);
   const viewSet = $derived(viewIds ? new Set(viewIds) : undefined);
-  const allEpics = $derived(Object.keys(snapshot?.epic_totals ?? {}).sort());
-  const epics = $derived(epicsIn(repo));
-  const epic = $derived.by(() => {
-    const requested = route.get('epic') ?? '';
-    return validEpic(requested, epics) || index?.epics.some(item => ':' + item.name === requested) ? requested : '';
-  });
-  const folded = $derived(tag || search || repo || epic || view ? filteredFolds : boardFolds);
-  const rows = $derived.by(() => {
+  const folded = $derived(search || view || facets.some(([key]) => filters[key].length) ? filteredFolds : boardFolds);
+  const candidates = $derived.by(() => {
     if (!snapshot) return [];
-    if (!view) return snapshot.issues.filter(inBoard);
+    if (!view) return snapshot.issues;
     if (!viewIds) return [];
     const open = new Map(snapshot.issues.map(issue => [issue.id, issue]));
-    return viewIds.flatMap(id => {
-      const row = open.get(id);
-      return row && inBoard(row) ? [row] : [];
+    return viewIds.flatMap(id => open.get(id) ?? []);
+  });
+  const history = $derived.by(() => {
+    if (!needHistory) return [];
+    if (!index) return undefined;
+    if (!view) return index.issues.filter(issue => issue.state === 'closed');
+    return viewIds?.flatMap(id => {
+      const node = nodes?.get(id);
+      return node?.state === 'closed' ? node : [];
     });
   });
-  const epicSummary = $derived(index?.epics.find(item => ':' + item.name === epic));
-  const epicMembers = $derived(epic ? index?.issues.filter(issue => inScope(issue.repository_id, issue.epic)) : undefined);
+  const rows = $derived(candidates.filter(issue => matches(issue, filters, search, view)));
+  const closed = $derived(showClosed ? history?.filter(issue => matches(issue, filters, search, view)) ?? [] : []);
+  const epicSummary = $derived(filters.epic.length === 1 ? index?.epics.find(item => ':' + item.name === filters.epic[0]) : undefined);
+  const epicMembers = $derived(filters.epic.length ? index?.issues.filter(issue => inScope(issue, filters)) : undefined);
   const epicDone = $derived(epicMembers?.filter(issue => issue.state === 'closed' && issue.close_reason === 'done').length ?? 0);
   const epicAbandoned = $derived(epicMembers?.filter(issue => issue.state === 'closed' && issue.close_reason === 'abandoned').length ?? 0);
-  const closedCandidates = $derived.by(() => {
-    return view ? viewIds?.flatMap(id => {
-      const node = nodes?.get(id);
-      return node ? [node] : [];
-    }) : epicMembers;
-  });
-  const closed = $derived(closedCandidates?.filter(issue =>
-    issue.state === 'closed' && inScope(issue.repository_id, issue.epic) && matches(issue)) ?? []);
 
   const sections = $derived.by(() => {
     const key = sort;
@@ -137,7 +134,8 @@
       { label: 'Choose tag', key: 'T', run: () => showBoard('work-tag') },
       { label: 'Browse epics', key: 'E', run: () => mode = 'epics' },
       { label: 'Open saved views', key: 'V', run: () => mode = 'views' },
-      { label: 'Open Automation', key: 'W', run: openAutomation },
+      { label: 'Open Queue', run: () => openTab('queue') },
+      { label: 'Open Workers', key: 'W', run: () => openTab('workers') },
       { label: 'Keyboard shortcuts', key: '?', run: () => mode = 'shortcuts' },
     ];
     if (selected) list.push({ label: 'Open dependency graph', key: 'G', run: openGraph });
@@ -147,22 +145,9 @@
     return list;
   });
 
-  function inScope(repositoryId: string | null, epicName: string | null) {
-    return (!repo || (repositoryId ?? 'none') === repo) &&
-      (!epic || (epicName ? `:${epicName}` : 'none') === epic);
-  }
-
-  function matches(issue: { id: string; title: string; tags: string[] }) {
-    return (!tag || (tag === 'none' ? !issue.tags.length : issue.tags.includes(tag.slice(1)))) && issueMatches(issue, search);
-  }
-
-  function inBoard(row: Snapshot['issues'][number]) {
-    return inScope(row.repository?.id ?? null, row.epic) && matches(row);
-  }
-
   function graphMatch(id: string) {
     const issue = nodes?.get(id);
-    return !!issue && (!viewSet || viewSet.has(id)) && inScope(issue.repository_id, issue.epic) && matches(issue);
+    return !!issue && (!viewSet || viewSet.has(id)) && matches(issue, filters, search, view);
   }
 
   $effect(() => { browserFilters = readFilters(actor); });
@@ -201,14 +186,6 @@
     });
     return () => controller.abort();
   });
-
-  function epicsIn(scope: string) {
-    return scope ? snapshot?.epics_by_repository[scope] ?? [] : allEpics;
-  }
-
-  function validEpic(value: string, names: string[]) {
-    return value === 'none' || (value.startsWith(':') && names.includes(value.slice(1)));
-  }
 
   function rememberedBearer() {
     try {
@@ -350,25 +327,42 @@
     return () => { controller.abort(); clearTimeout(timer); };
   });
 
-  function setFilter(key: string, value: string) {
-    const params = new URLSearchParams(route);
-    if (value) params.set(key, value);
-    else params.delete(key);
-    if (key === 'repo' && !validEpic(epic, epicsIn(value))) params.delete('epic');
+  function applyFilters(params: URLSearchParams) {
+    params.delete('tab');
     params.delete('issue');
     params.delete('run');
     params.delete('graph');
+    // A second checkbox can change before the browser dispatches hashchange.
+    route = params;
     location.hash = params.toString();
   }
 
-  function pickFilter(key: string, value: string) {
+  function change(key: Facet, values: string[]) {
+    if (snapshot) applyFilters(changeFacet(snapshot, route, key, values));
+  }
+
+  function setFilter(key: 'epic' | 'view', value: string) {
+    const params = new URLSearchParams(route);
+    if (value) params.set(key, value);
+    else params.delete(key);
+    applyFilters(params);
+  }
+
+  function pickFilter(key: 'epic' | 'view', value: string) {
     mode = undefined;
+    expanded = undefined;
     setFilter(key, value);
+  }
+
+  function reset() {
+    search = '';
+    expanded = undefined;
+    location.hash = '';
   }
 
   function pickIssue(id: string) {
     mode = undefined;
-    location.hash = graphLink(route, id);
+    location.hash = graphLink(boardRoute, id);
   }
 
   function preserveFilters(next: SavedFilters[]) {
@@ -383,15 +377,14 @@
 
   function saveFilters(name: string) {
     if (browserFilters.some(item => item.name === name)) return 'A browser view already has this name.';
-    return preserveFilters([...browserFilters, { name, repo, epic, tag, view, search }]);
+    return preserveFilters([...browserFilters, { name, ...filters, view, search }]);
   }
 
   function useFilters(filters: SavedFilters) {
     const params = new URLSearchParams();
-    for (const key of ['repo', 'epic', 'tag', 'view'] as const) {
-      const value = filters[key];
-      if (value) params.set(key, value);
-    }
+    for (const [key] of facets) replaceValues(params, key, filters[key]);
+    if (filters.view) params.set('view', filters.view);
+    expanded = undefined;
     search = filters.search;
     mode = undefined;
     location.hash = params.toString();
@@ -399,10 +392,9 @@
 
   async function showBoard(control: string) {
     mode = undefined;
-    if (selected) {
-      location.hash = graphLink(route, null);
-      // navigate() owns focus after the hashchange.
+    if (tab !== 'issues' || selected) {
       returnFocus = control;
+      location.hash = graphLink(boardRoute, null);
     } else {
       await tick();
       document.getElementById(control)?.focus();
@@ -412,11 +404,22 @@
   function focusSearch() { void showBoard('work-search'); }
   function focusRepository() { void showBoard('work-repo'); }
 
-  async function openAutomation() {
+  function tabLink(next: Tab) {
+    const params = new URLSearchParams(route);
+    if (next === 'issues') params.delete('tab');
+    else params.set('tab', next);
+    return '#' + params;
+  }
+
+  async function openTab(next: Tab) {
     mode = undefined;
-    automationOpen = true;
-    await tick();
-    document.getElementById('automation-summary')?.focus();
+    if (next !== tab) {
+      returnFocus = `tab-${next}`;
+      location.hash = tabLink(next);
+    } else {
+      await tick();
+      document.getElementById(`tab-${next}`)?.focus();
+    }
   }
 
   async function focusMentions() {
@@ -461,17 +464,19 @@
 
   async function navigate() {
     const previous = selected;
-    route = new URLSearchParams(location.hash.slice(1));
+    const hash = location.hash.slice(1);
+    if (hash !== route.toString()) route = new URLSearchParams(hash);
     await tick();
     if (returnFocus) {
       document.getElementById(returnFocus)?.focus();
       returnFocus = '';
     } else if (selected) document.getElementById('back')?.focus();
-    else if (previous) (links().find(link => link.dataset.id === previous) ?? filter)?.focus();
+    else if (previous && !expanded) (links().find(link => link.dataset.id === previous) ?? filter)?.focus();
   }
 
   function keys(event: KeyboardEvent) {
     if (editing || mode || !snapshot || event.altKey || event.defaultPrevented || event.isComposing) return;
+    if (event.target instanceof Element && event.target.closest('dialog')) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       mode = 'commands';
@@ -479,6 +484,14 @@
     }
     if (event.ctrlKey || event.metaKey) return;
     const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('#facet-panel')) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        document.getElementById('work-' + expanded)?.focus();
+        expanded = undefined;
+      }
+      return;
+    }
     if (target === filter) {
       if (event.key === 'Escape') {
         search = '';
@@ -495,6 +508,7 @@
       return;
     }
     if (target?.closest('input:not([type=checkbox]), select, textarea, [contenteditable]')) return;
+    if (tab !== 'issues' && event.key === 'Escape') return;
     if (event.key === 'Escape') {
       if (graph) location.hash = graphLink(route, selected);
       else if (selected) location.hash = issueLink(route, route.has('run') ? selected : null);
@@ -507,7 +521,7 @@
       command.run();
       return;
     }
-    if (graph || target?.closest('.health')) return;
+    if (graph || tab !== 'issues') return;
     const direction = ['j', 'ArrowDown'].includes(event.key) ? 1 : ['k', 'ArrowUp'].includes(event.key) ? -1 : 0;
     if (!direction || (selected && event.key.startsWith('Arrow'))) return;
     const list = links();
@@ -549,30 +563,40 @@
   {#if !token}
     {#if !editing}{@render pairForm()}{/if}
   {:else if snapshot}
-    <details class="health" bind:open={automationOpen}>
-      <summary id="automation-summary">Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
-        {#each snapshot.workers as worker}<span>{worker.worker.split(':').pop()} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'}</span>{/each}
-      </summary>
-      {#if automationOpen && actor}
-        <Automation {token} {actor} {snapshot} {route} {expire} />
-      {:else if !actor}
-      <p>Queue {snapshot.queue.enabled ? 'enabled' : 'disabled'} · {snapshot.queue.status}
-        {#if snapshot.queue.runner?.current_issue_id}· checking <a href={issueLink(route, snapshot.queue.runner.current_issue_id)}>#{snapshot.queue.runner.current_issue_id}</a>{/if}
-        {#if snapshot.queue.runner?.next_pass_at}· next pass {timestamp(snapshot.queue.runner.next_pass_at)}{/if}
-      </p>
-      {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
-      {#each snapshot.workers as worker}
-        <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots<br>{worker.next_action}</p>
-      {:else}<p>No workers configured.</p>{/each}
-      {/if}
-    </details>
+    <div class="health">
+      Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
+      {#each snapshot.workers as worker}<span>{worker.worker.split(':').pop()} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'}</span>{/each}
+    </div>
+    <nav class="dashboard-tabs" aria-label="Dashboard">
+      {#each tabs as [id, label]}
+        <a id={`tab-${id}`} href={tabLink(id)} aria-current={tab === id ? 'page' : undefined}>{label}</a>
+      {/each}
+    </nav>
     {#if tailnet}
       <div class="identity">{actor ? `Tailnet · Full dashboard access as ${actor}` : 'Tailnet · Read only · no human identity configured'}</div>
     {/if}
+    {#if tab !== 'issues'}
+      <h1>{tab === 'queue' ? 'Queue' : 'Workers'}</h1>
+      <div class="automation">
+        {#if actor}
+          <Automation {tab} {token} {actor} {snapshot} route={boardRoute} {expire} />
+        {:else if tab === 'queue'}
+          <p>Queue {snapshot.queue.enabled ? 'enabled' : 'disabled'} · {snapshot.queue.status}
+            {#if snapshot.queue.runner?.current_issue_id}· checking <a href={issueLink(boardRoute, snapshot.queue.runner.current_issue_id)}>#{snapshot.queue.runner.current_issue_id}</a>{/if}
+            {#if snapshot.queue.runner?.next_pass_at}· next pass {timestamp(snapshot.queue.runner.next_pass_at)}{/if}
+          </p>
+          {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
+        {:else}
+          {#each snapshot.workers as worker}
+            <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots<br>{worker.next_action}</p>
+          {:else}<p>No workers configured.</p>{/each}
+        {/if}
+      </div>
+    {:else}
     <div class="workspace" class:inspecting={selected}>
       <div class="board">
         <div class="heading">
-          <h1>Work</h1><span>{rows.length + closed.length} issues</span>
+          <h1>Work</h1><span aria-live="polite">{rows.length + closed.length} issues</span>
           {#if actor}
             <div class="actions">
               <button class="secondary" onclick={() => start({ kind: 'create_epic' })}>New epic</button>
@@ -585,20 +609,6 @@
         {/if}
         {#if notice}<p role="status">{notice}</p>{/if}
         <div class="filters">
-          <select id="work-repo" aria-label="Repository" value={repo} onchange={e => setFilter('repo', e.currentTarget.value)}>
-            <option value="">All repositories</option><option value="none">No repository</option>
-            {#if repo && repo !== 'none' && !snapshot.repositories.some(r => r.id === repo)}<option value={repo}>Unregistered checkout</option>{/if}
-            {#each snapshot.repositories as r}<option value={r.id}>{r.primary_root}</option>{/each}
-          </select>
-          <select aria-label="Epic" value={epic} onchange={e => setFilter('epic', e.currentTarget.value)}>
-            <option value="">All epics</option><option value="none">No epic</option>
-            {#each epics as name (name)}<option value={':' + name}>{name}</option>{/each}
-            {#if epic.startsWith(':') && !epics.includes(epic.slice(1))}<option value={epic}>{epic.slice(1)}</option>{/if}
-          </select>
-          <select id="work-tag" aria-label="Tag" value={tag} onchange={e => setFilter('tag', e.currentTarget.value)}>
-            <option value="">All tags</option><option value="none">Untagged</option>
-            {#each tags as name}<option value={':' + name}>{name}</option>{/each}
-          </select>
           <input id="work-search" type="search" aria-label="Find issue" placeholder="Find issue  /" bind:this={filter} bind:value={search} />
           <select aria-label="Sort active issues" bind:value={sort} onchange={() => reverse = false}>
             <option value="default">{view ? 'View order' : 'Default order'}</option>
@@ -609,6 +619,7 @@
           </select>
           <button class="secondary" disabled={sort === 'default'} aria-pressed={reverse} onclick={() => reverse = !reverse}>Reverse</button>
         </div>
+        <Filters {snapshot} rows={candidates} {history} {filters} {search} {view} bind:expanded {change} {reset} />
         <nav class="actions work-navigation" aria-label="Work navigation">
           <button class="secondary" onclick={() => mode = 'commands'}>Commands <kbd>Ctrl/⌘ K</kbd></button>
           <button class="secondary" onclick={() => mode = 'epics'}>Epics</button>
@@ -629,17 +640,20 @@
             {:else if !viewIds}<span role="status">Reading saved view…</span>{/if}
           </div>
         {/if}
-        {#if epic && epicMembers}
+        {#if epicMembers}
           <div class="epic-progress">
-            <div class="actions"><b>{epicSummary?.name ?? 'No epic'}</b><span>{epicDone} of {epicMembers.length} done</span>
+            <div class="actions"><b>{filters.epic.length > 1 ? `${filters.epic.length} selections` : epicSummary?.name ?? 'No epic'}</b><span>{epicDone} of {epicMembers.length} done</span>
               {#if epicAbandoned}<span>· {epicAbandoned} abandoned</span>{/if}
               {#if epicSummary?.archived_at}<span>· Archived</span>{/if}
             </div>
             <progress aria-label="Completion" value={epicDone} max={epicMembers.length || 1}></progress>
-            <div class="hint">{repo ? 'In this repository scope' : 'Across all repositories'} · independent of text and saved-view filters</div>
+            <div class="hint">{filters.repo.length ? 'In this repository scope' : 'Across all repositories'} · independent of other filters</div>
           </div>
         {/if}
         {#if needsIndex && navError && !mode && !graph}<p role="alert">{navError} <button class="inline" onclick={() => navRetry++}>Retry</button></p>{/if}
+        {#if !rows.length && !closed.length && (!view || viewIds) && (!showClosed || history)}
+          <p role="status">No matching issues.</p>
+        {/if}
         {#snippet disclosure(key: string, title: string, count: string)}
           <button class="inline fold" aria-expanded={!folded.has(key)}
             onclick={() => folded.has(key) ? folded.delete(key) : folded.add(key)}>
@@ -684,7 +698,10 @@
             <h2>Closed <span>{closed.length}</span></h2>
             {#each closed as row (row.id)}
               <a class="row" data-id={row.id} aria-current={selected === row.id ? 'page' : undefined} href={issueLink(boardRoute, row.id)}>
-                <code>#{row.id}</code><div><b>{row.title}</b><div class="hint">{repository(snapshot.repositories.find(item => item.id === row.repository_id) ?? null)} · {row.close_reason}</div></div><small>{row.priority}</small>
+                <code>#{row.id}</code><div><b>{row.title}</b>
+                  <div class="hint">{repository(snapshot.repositories.find(item => item.id === row.repository_id) ?? null)}{row.epic ? ' / ' + row.epic : ''} · {row.type} · {row.close_reason}</div>
+                  {#if row.tags.length}<div class="hint">{row.tags.join(' · ')}</div>{/if}
+                </div><small>{row.priority}</small>
               </a>
             {/each}
           </section>
@@ -721,6 +738,7 @@
         {/if}
       </aside>
     </div>
+    {/if}
   {:else}<p>{status === 'Connecting' ? 'Reading this installation…' : `Waiting for the server. If it restarted, run ${pairCommand} again.`}</p>{/if}
   {#if editor}
     <Editor action={editor} {token} {actor} {expire} {saved} {pairForm}

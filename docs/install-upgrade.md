@@ -57,8 +57,8 @@ For actual replacement follow the [human cutover runbook](#human-cutover-runbook
 
 ### Try the web dashboard
 
-Use a build with `dashboard --no-open` and console generation 8
-(local API v1, OpenAPI document version 1.9), using the current per-user SQLite **30** home and JSON schema
+Use a build with `dashboard --no-open` and console generation 10
+(local API v1, OpenAPI 1.11.0, private protocol 3), using the current per-user SQLite **30** home and JSON schema
 12. Check `--version` against the candidate revision and `dashboard --help`
 for `--no-open`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,
@@ -88,10 +88,17 @@ configured [launcher and harness](launchers.md).
    server restart or opening an independent tab. Background refresh and an
    open event stream or terminal do not keep the session active. For a fresh
    code, run the same command in another terminal.
-4. Look for **Live**. Expand queue and worker health, or combine repository
-   and epic filters. A repository scope lists only epics with issues in that
-   scope (including closed issues); changing scope clears an epic that no
-   longer applies. Press `/` to search visible work, `j`/`k` to move and Enter
+4. Look for **Live**. Filter by repository, epic, type, priority, status or
+   tag. Check several values to match **any** of them; different filters
+   apply together. Counts show matches under the other filters and search.
+   Choose **All** in a filter to clear that restriction, remove individual
+   labels, or **Reset filters** to return to active work. The board includes
+   closed issues in an epic or configured view by default; choose **All
+   statuses** to include them everywhere or **Active only** to hide them.
+   Repository selections limit epic choices to those with members in any
+   selected repository, including closed issues. Changing repositories drops
+   only epic selections that no longer apply.
+   Press `/` to search visible work, `j`/`k` to move and Enter
    to inspect. `Ctrl`/`⌘`+`K` searches all issues and commands; enter `#` followed
    by an exact ID to find it even when it's closed or outside your filters.
    Press `?` for shortcuts. In issue detail, open **Dependency graph** to
