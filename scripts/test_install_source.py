@@ -237,8 +237,6 @@ cp "$HOME/candidate" "$6/bin/trk"
     def test_cutover_order_backup_and_exact_restoration(self):
         self.existing()
         self.install()
-        self.assert_cargo_path_advice_suppressed()
-        self.assertNotIn(b'first on PATH', self.error_bytes.getvalue())
         archive, = self.home.glob('trk-before-upgrade.*')
         before = json.loads((archive / 'intent.json').read_text())
         self.assertTrue(before['running'])
@@ -266,6 +264,8 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.existing()
         self.server = False
         self.install()
+        self.assert_cargo_path_advice_suppressed()
+        self.assertNotIn(b'first on PATH', self.error_bytes.getvalue())
         self.assertFalse(self.server)
         self.assertTrue(self.queue and self.workers[REPO])
         self.assertFalse(any(' start' in c or ' stop' in c for c in self.commands))
