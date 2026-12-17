@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -111,10 +112,19 @@ def offline(home):
 def backup(binary, home, archive):
     database = archive / 'tracker.sqlite'
     cli(binary, 'backup', database)
-    tar = archive / 'home.tar.gz'
-    subprocess.run(['tar', '-czf', tar, '-C', home.parent, '--', home.name], check=True)
-    subprocess.run(['tar', '-tzf', tar], stdout=subprocess.DEVNULL, check=True)
-    files = [archive / 'trk', archive / 'intent.json', database, tar]
+    archive_path = archive / 'home.tar.gz'
+    excluded = f'{home.name}/worktrees'
+    print(f'Archiving stopped tracker home; leaving {home / "worktrees"} in place (not backed up).',
+          flush=True)
+
+    def exclude_worktrees(entry):
+        # Reject the exact member before tarfile recurses into it.
+        return None if entry.name == excluded else entry
+
+    with tarfile.open(archive_path, 'w:gz', compresslevel=6) as tar:
+        tar.add(home, arcname=home.name, filter=exclude_worktrees)
+    subprocess.run(['tar', '-tzf', archive_path], stdout=subprocess.DEVNULL, check=True)
+    files = [archive / 'trk', archive / 'intent.json', database, archive_path]
     hashes = ''.join(f'{digest(path)}  {path.name}\n' for path in files)
     (archive / 'SHA256SUMS').write_text(hashes)
     print(hashes)
