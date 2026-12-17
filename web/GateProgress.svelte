@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { AdmissionBlocker, ScheduledGate, SchedulerOperation } from './client.mjs';
   import { issueLink } from './model';
+  import Meta from './Meta.svelte';
 
   let { check, operation, route, live }: {
     check?: ScheduledGate; operation?: SchedulerOperation; route: URLSearchParams; live: boolean;
@@ -45,21 +46,21 @@
   <div>
     <b class="gate-phase" class:reason={blockers.length > 0 || operation?.recovery}>{phase}</b>
     {#if stage && stage !== phase} · {stage}{/if}
-    {#if elapsed != null} · <span class="elapsed">{duration(elapsed)} elapsed</span>{/if}
+    {#if elapsed != null} · <span class="elapsed quiet">{duration(elapsed)} elapsed</span>{/if}
     {#if deadline}
-      · {check?.admission.timer ? 'Deadline' : 'Due'} <time datetime={deadline} title={deadline}>{new Date(deadline).toLocaleString()}</time>
+      · {check?.admission.timer ? 'Deadline' : 'Due'} <time class="quiet" datetime={deadline} title={deadline}>{new Date(deadline).toLocaleString()}</time>
     {/if}
   </div>
   {#each blockers as blocker}
     <div class="gate-blocker">
-      {reasons[blocker.kind]}{#if blocker.key}{' '}<code>{blocker.key}</code>{/if}
+      {reasons[blocker.kind]}{#if blocker.key}{' '}<span class="machine">{blocker.key}</span>{/if}
       {#if blocker.holders.length}
         {blocker.kind === 'lock' ? ' held by' : ' ·'}
-        {#each blocker.holders as id, i}{i ? ', ' : ' '}<a href={issueLink(route, id)}>#{id}</a>{/each}
+        {#each blocker.holders as id, i}{i ? ', ' : ' '}<a href={issueLink(route, id)}><Meta kind="id" value={id} /></a>{/each}
       {/if}
     </div>
   {/each}
   {#if pool || timeout != null}
-    <div class="hint">{pool ? `Pool ${pool}` : ''}{pool && timeout != null ? ' · ' : ''}{timeout != null ? `Timeout ${duration(timeout)}` : ''}</div>
+    <div class="hint">{#if pool}Pool <span class="machine">{pool}</span>{/if}{pool && timeout != null ? ' · ' : ''}{timeout != null ? `Timeout ${duration(timeout)}` : ''}</div>
   {/if}
 </div>

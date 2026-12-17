@@ -5,6 +5,7 @@
   import type { Action, IssueAction } from './operations';
   import Sessions from './Sessions.svelte';
   import GateProgress from './GateProgress.svelte';
+  import Meta from './Meta.svelte';
 
   let { id, route, token, snapshot, expire, refresh, actor, start, steer, sessionNotice, live }: {
     live: boolean;
@@ -65,51 +66,64 @@
 {/snippet}
 
 {#if issue}
-  <div class="eyebrow">#{issue.id} · {issue.priority} · {issue.type} · {issue.state}{issue.close_reason ? ` (${issue.close_reason})` : ''}</div>
-  <h1>{issue.title}</h1>
-  <div class="hint">{issue.repository?.primary_root ?? 'No repository'}{issue.epic ? ' / ' + issue.epic : ''}</div>
-  <div class="hint">{issue.derived.ready ? 'Ready' : 'Not ready'} · Blocker mode: {issue.blocker_mode}{issue.difficulty ? ` · ${issue.difficulty}` : ''}</div>
-  <div class="actions issue-actions">
-    <a href={graphLink(route, issue.id, 'incoming')}>Dependency graph</a>
-    {#if issue.references.length}<button class="inline" onclick={() => document.getElementById('mentions')?.focus()}>Mentions</button>{/if}
+  <div class="issue-heading issue-detail-heading">
+    <Meta kind="priority" value={issue.priority} />
+    <Meta kind="id" value={issue.id} />
+    <h1 id="issue-title" class="issue-title" tabindex="-1">{issue.title}</h1>
+    <Meta kind="state" value={issue.state} closeReason={issue.close_reason} />
   </div>
-  {#if issue.waiting}
-    <h3>{issue.waiting.gate ?? 'Manual wait'}</h3>
-    {#if check}
-      {#if !live}<div class="reason">Last queue snapshot · reconnecting</div>{/if}
-      <GateProgress {check} {operation} {route} {live} />
-    {/if}
-    <p>{issue.waiting.pending_work}</p>
-  {/if}
-  {#if steer}
-    <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} />
-  {/if}
-  {#if actor}
-    <div class="actions issue-actions">
-      <button onclick={() => act('edit')}>Edit issue</button>
-      <button class="secondary" onclick={() => act('note')}>Add note</button>
-      <button class="secondary" onclick={() => act('link')}>Add link</button>
-      <button class="secondary" onclick={() => act('add_blocker')}>Add blocker</button>
+  <div class="metadata">
+    <Meta kind="type" value={issue.type} />
+    {#each issue.tags as tag}<Meta kind="tag" value={tag} />{/each}
+    {#if issue.epic}<Meta kind="epic" value={issue.epic} />{/if}
+    <Meta kind="repo" value={issue.repository?.primary_root} />
+    {#if issue.difficulty}<Meta kind="difficulty" value={issue.difficulty} />{/if}
+  </div>
+  <div class="hint">{issue.derived.ready ? 'Ready' : 'Not ready'} · Blocker mode: {issue.blocker_mode}</div>
+  <div class="actions issue-actions">
+    {#if actor}
+      <button aria-label="Edit issue" onclick={() => act('edit')}>Edit</button>
+      <button class="secondary" aria-label="Add note" onclick={() => act('note')}>+ Note</button>
+      <button class="secondary" aria-label="Add link" onclick={() => act('link')}>+ Link</button>
+      <button class="secondary" aria-label="Add blocker" onclick={() => act('add_blocker')}>+ Blocker</button>
       {#if issue.state === 'open'}
         <button class="secondary" onclick={() => act('claim')}>Claim</button>
       {:else if issue.state === 'claimed'}
         <button class="secondary" onclick={() => act('release')}>Release</button>
       {/if}
       {#if issue.state !== 'closed'}
-        <button class="secondary" onclick={() => act('close')}>Close issue</button>
+        <button class="secondary" aria-label="Close issue" onclick={() => act('close')}>Close</button>
       {/if}
       {#if issue.state === 'closed' || issue.state === 'waiting'}
         <button class="secondary" onclick={() => act('reopen')}>Reopen</button>
       {/if}
-    </div>
+    {/if}
+    <a aria-label="Dependency graph" href={graphLink(route, issue.id, 'incoming')}>Graph</a>
+    {#if issue.references.length}<button class="inline" onclick={() => document.getElementById('mentions')?.focus()}>Mentions</button>{/if}
+  </div>
+  {#if steer}
+    <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} issueResultId={result?.result_id} />
   {/if}
-  {#if issue.tags.length}<p>{issue.tags.join(' · ')}</p>{/if}
+  {#if issue.waiting}
+    <h3><Meta kind="gate" value={issue.waiting.gate} /></h3>
+    {#if check}
+      {#if !live}<div class="reason">Last queue snapshot · reconnecting</div>{/if}
+      <GateProgress {check} {operation} {route} {live} />
+    {:else if issue.waiting.phase}
+      <div>{issue.waiting.phase}</div>
+    {/if}
+    <p>{issue.waiting.pending_work}</p>
+    {#if issue.waiting.next_run_at && (check?.phase !== 'scheduled' || check.next_run_at !== issue.waiting.next_run_at)}
+      <div>Next check <time class="quiet" datetime={issue.waiting.next_run_at}>{timestamp(issue.waiting.next_run_at)}</time></div>
+    {/if}
+    {#if issue.waiting.on_pass}<div>On pass: {issue.waiting.on_pass}</div>{/if}
+  {/if}
   {#if row?.attention.length}<p class="reason">{row.attention.join(' · ')}</p>{/if}
-  {#if issue.claim}<p>Claimed by {issue.claim.actor}<br>{issue.claim.worktree ?? ''}</p>{/if}
+  {#if issue.claim}<p class="quiet">Claimed by {issue.claim.actor}{#if issue.claim.worktree}<br /><code>{issue.claim.worktree}</code>{/if}</p>{/if}
   {#if result}
     {@const evidence = result.evidence}
-    <h3>Gate evidence · {result.accepted.gate}</h3>
-    <div class="hint">{timestamp(result.finished_at)}</div>
+    <h3>Gate evidence · <Meta kind="gate" value={result.accepted.gate} /></h3>
+    <time class="quiet" datetime={result.finished_at}>{timestamp(result.finished_at)}</time>
     {#if evidence.kind === 'observation'}
       {@const observation = evidence.observation}
       <p><b>{observation.outcome}</b> · {observation.summary}</p>
@@ -124,7 +138,7 @@
         {/each}
       </dl>
     {:else}
-      <p>Runner error · {evidence.error.code}</p><pre>{evidence.error.diagnostic.text}</pre>
+      <p>Runner error · <code>{evidence.error.code}</code></p><pre>{evidence.error.diagnostic.text}</pre>
     {/if}
     <details><summary>Full gate record</summary><pre>{JSON.stringify(result, null, 2)}</pre></details>
   {/if}
@@ -134,25 +148,31 @@
       <div class="relation">
         <div>{@render external(link)}</div>
         {#if actor && link.url}
-          <button class="inline" onclick={() => act('unlink', link.url!)}>Remove link</button>
+          <button class="inline" aria-label="Remove link" onclick={() => act('unlink', link.url!)}>Remove</button>
         {/if}
       </div>
     {/each}
   {/if}
   {#each (['blocked_by', 'blocks'] as const) as relation}
     {@const edges = issue.deps[relation]}
-    {@const label = relation === 'blocked_by' ? 'Blocked by' : 'Blocks'}
     {#if edges.length}
-      <h3>{label}</h3>
+      <h3>{#if relation === 'blocked_by'}<Meta kind="blocker" />{:else}Blocks{/if}</h3>
       {#each edges as edge}
-        <div class="relation">
-          <div>
-            <a href={issueLink(route, edge.id)}>#{edge.id} {edge.title}</a> · {edge.close_reason ?? edge.state}
-            <div class="hint">{edge.repository?.primary_root ?? 'No repository'}</div>
+        <div class="issue-relation">
+          <div class="issue-heading">
+            <Meta kind="priority" value={edge.priority} />
+            <a class="issue-label" href={issueLink(route, edge.id)} aria-label={`#${edge.id} ${edge.title}`}>
+              <Meta kind="id" value={edge.id} />
+              <span class="issue-title">{edge.title}</span>
+            </a>
+            <Meta kind="state" value={edge.state} closeReason={edge.close_reason} />
           </div>
-          {#if actor && relation === 'blocked_by'}
-            <button class="inline" onclick={() => act('remove_blocker', edge.id)}>Remove blocker</button>
-          {/if}
+          <div class="relation">
+            <Meta kind="repo" value={edge.repository?.primary_root} />
+            {#if actor && relation === 'blocked_by'}
+              <button class="inline" aria-label="Remove blocker" onclick={() => act('remove_blocker', edge.id)}>Remove</button>
+            {/if}
+          </div>
         </div>
       {/each}
     {/if}
@@ -161,23 +181,26 @@
   {#each issue.content.fields ?? [] as field}
     <h3>{field.replaceAll('_', ' ')}</h3><p>{issue.content.answers?.[field]}</p>
   {/each}
-  <h3 id="mentions" tabindex="-1">Issue mentions</h3>
   {#if issue.references.length}
+    <h3 id="mentions" tabindex="-1">Issue mentions</h3>
     <ul class="mentions">
       {#each issue.references as reference (reference.id)}
-        <li><a href={issueLink(route, reference.id)}>{reference.text ?? '#' + reference.id}</a></li>
+        <li><a href={issueLink(route, reference.id)} aria-label={reference.text ?? '#' + reference.id}>
+          {#if reference.text && reference.text !== '#' + reference.id}{reference.text}
+          {:else}<Meta kind="id" value={reference.id} />{/if}
+        </a></li>
       {/each}
     </ul>
-  {:else}<p class="hint">No linked issues in answers, description or notes.</p>{/if}
-  <h3>Notes · {issue.notes.length}</h3>
+  {/if}
+  {#if issue.notes.length}<h3>Notes · {issue.notes.length}</h3>{/if}
   {#each issue.notes as note (note.seq)}
-    <div class="hint">{timestamp(note.at)} · {note.actor}</div>
+    <div class="hint"><time datetime={note.at}>{timestamp(note.at)}</time> · {note.actor}</div>
     <p>{note.body}</p>
   {/each}
   <h3>History · {issue.events.length}</h3>
   {#each issue.events as event (event.seq)}
     <details class="activity">
-      <summary><b>{event.op}</b> · {timestamp(event.at)}<div class="hint">{event.actor}</div></summary>
+      <summary><b>{event.op}</b> · <time class="quiet" datetime={event.at}>{timestamp(event.at)}</time><div class="hint">{event.actor}</div></summary>
       <pre>{JSON.stringify(event.payload, null, 2)}</pre>
     </details>
   {/each}

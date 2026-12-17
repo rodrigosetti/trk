@@ -38,6 +38,7 @@ const code = text => {
 };
 const navigationOnly = process.argv.includes('--navigation');
 const rexOnly = process.argv.includes('--rex-launch');
+const longType = 'harbor_crossing_readiness_and_navigation_equipment_inspection';
 
 async function chooseRepository(page, ...values) {
   await page.locator('#work-repo').click();
@@ -133,6 +134,12 @@ extends = "std.types.bug"
 fields = ["sailing", "observed_delay"]
 [routes.bug]
 type = "types.harbor_bug"
+agent = "std.agents.implementer"
+workflow = "std.workflows.repository_change"
+[types.${longType}]
+extends = "std.types.change"
+[routes.${longType}]
+type = "types.${longType}"
 agent = "std.agents.implementer"
 workflow = "std.workflows.repository_change"
 [tags]
@@ -322,7 +329,7 @@ limit = 1
   await aside.locator('summary').first().click();
   await aside.locator('pre:visible').first().waitFor();
   const deep = page.url();
-  assert((await aside.locator('.eyebrow').innerText()).startsWith('#' + first + ' '));
+  assert.equal(await aside.locator('.issue-detail-heading .meta-id').textContent(), first);
   assert.equal(deep, url + '#issue=' + first);
   await page.keyboard.press('Escape');
   const allRows = page.locator('.row');
@@ -769,8 +776,7 @@ async function exerciseWrites(page, repository) {
     await click(action);
     if (action !== 'Claim') await field('Message').fill(`${action}: schedule review`);
     await save();
-    const outcome = state === 'closed' ? 'closed (done)' : state;
-    await aside.locator('.eyebrow').filter({ hasText: `· ${outcome}` }).waitFor();
+    await aside.locator(`.issue-detail-heading [data-state="${state === 'closed' ? 'done' : state}"]`).waitFor();
     const current = show();
     assert.equal(current.state, state);
     if (state === 'claimed') assert.equal(current.claim.actor, human);
@@ -889,14 +895,33 @@ async function exerciseSession(page, id) {
     ...options, env: { ...env, TRK_ACTOR: claim.actor, TRK_RUN_ID: run_id },
   });
   await button(panel, 'Replace wait').click();
+  await dialog.getByText(/with a new wait identity. Earlier evidence remains historical/).waitFor();
   await dialog.getByLabel('Pending work').fill('Review after cooldown');
   await dialog.getByRole('combobox', { name: 'Condition' }).selectOption({ label: 'std.gates.timer' });
   await dialog.locator('input[name="param:after"]').fill('20m');
   const [waiting] = await Promise.all([page.waitForResponse(actions), button(dialog, 'Replace wait').click()]);
   assert(waiting.ok(), `wait HTTP ${waiting.status()}`);
-  await panel.getByText(`Wait submitted for #${id}.`).waitFor();
-  await panel.getByRole('link', { name: new RegExp(run_id) }).click();
-  await panel.getByText(/Review after cooldown/).waitFor();
+  await panel.getByText(`Wait submitted for ${id}.`).waitFor();
+  const [attempts] = await Promise.all([
+    page.waitForResponse(`**/issues/${id}/runs`),
+    panel.getByRole('link', { name: new RegExp(run_id) }).click(),
+  ]);
+  const issue = page.locator('aside');
+  const work = issue.getByText('Review after cooldown', { exact: true });
+  await work.waitFor();
+  await button(panel, 'Resume session').waitFor();
+  assert.equal(await work.count(), 1, 'matching wait is summarized only once');
+  await panel.getByText('Accepted wait', { exact: true }).waitFor();
+  const wide = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 740 });
+  const toolbar = panel.locator('.issue-actions');
+  assert.equal(await toolbar.getByRole('button').count(), 3);
+  const top = await toolbar.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top));
+  assert(Math.max(...top) - Math.min(...top) > 30, 'session toolbar wraps on a narrow phone');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: target + '/console-session-actions-small.png' });
+  await page.setViewportSize(wide);
+  if (!tailnet) await exerciseWaitRecords(page, id, run_id, await attempts.json());
   const accepted = cli('show', id).waiting;
   await button(panel, 'Resume session').click();
   await dialog.getByLabel('Decision or instructions').fill('Discard this decision');
@@ -922,4 +947,56 @@ async function exerciseSession(page, id) {
   await panel.getByText(`trk resume ${id} --start-if-gone`, { exact: false }).waitFor();
   assert.equal(await button(panel, 'Resume session').count(), 0);
   assert.equal(cli('show', id).state, 'waiting');
+}
+
+async function exerciseWaitRecords(page, id, runId, history) {
+  // Keep the real issue and attempt shapes. Give their independent API reads
+  // matching, then differing record identities even when the display text agrees.
+  const run = history.runs.find(item => item.id === runId);
+  const wait = run.waiting;
+  const evidence = {
+    kind: 'observation', observation: { outcome: 'pending', summary: 'Evidence from a check', facts: {} },
+  };
+  const result = {
+    accepted: { gate: wait.gate, display: { fields: [] } }, result_id: 'check-on-issue',
+    finished_at: '2026-01-02T03:04:05Z', evidence,
+  };
+  const issuePath = `**/api/v1/issues/${id}`;
+  const runsPath = `${issuePath}/runs`;
+  const issueResponse = async route => {
+    const response = await route.fetch();
+    const detail = await response.json();
+    await route.fulfill({ response, json: { ...detail, waiting: { ...detail.waiting, result } } });
+  };
+  const aside = page.locator('aside');
+  const panel = aside.locator('.sessions');
+  const summary = aside.getByText('Evidence from a check', { exact: false }).filter({ visible: true });
+  let runWait = { ...wait, result };
+  const runsResponse = route => route.fulfill({ json: {
+    ...history, runs: history.runs.map(item => item.id === runId ? { ...item, waiting: runWait } : item),
+  } });
+  await page.route(issuePath, issueResponse);
+  await page.route(runsPath, runsResponse);
+  try {
+    await page.reload();
+    await summary.first().waitFor();
+    await panel.getByText('Accepted wait', { exact: true }).waitFor();
+    assert.equal(await summary.count(), 1, 'same result ID appears once');
+    assert.equal(await panel.getByText('Stored gate evidence', { exact: true }).count(), 0);
+    runWait = { ...runWait, result: { ...result, result_id: 'older-check' } };
+    const refresh = panel.getByRole('button', { name: 'Refresh session' });
+    await refresh.click();
+    await panel.getByText('Stored gate evidence', { exact: true }).waitFor();
+    assert.equal(await summary.count(), 2, 'different checks with equal text remain visible');
+    runWait = { ...runWait, wait_id: 'older-wait', phase: 'interrupted' };
+    await refresh.click();
+    await panel.getByText(/interrupted/).waitFor();
+    assert.equal(await aside.getByText('Review after cooldown', { exact: true }).count(), 2,
+      'different waits with equal pending work remain visible');
+    assert.equal(await panel.getByRole('button', { name: 'Resume session' }).count(), 0);
+  } finally {
+    await page.unroute(runsPath, runsResponse);
+    await page.unroute(issuePath, issueResponse);
+  }
+  await page.reload();
 }
