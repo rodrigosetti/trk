@@ -33,10 +33,18 @@ try {
   await page.locator('#tab-queue').click();
   await queue.getByText('disabled · working').waitFor();
   for (const id of [first, independent, provider]) await phase(id, 'running');
-  await row(provider).getByText('pr-merged').waitFor();
+  await row(provider).getByText('std.gates.pr-merged', { exact: true }).waitFor();
   await row(independent).getByText('routing', { exact: true }).waitFor();
   await row(timer).locator('.gate-progress').getByText(/Deadline/).waitFor();
   await capacity('Global', '3/5');
+  const gate = row(provider).locator('.meta-gate');
+  await gate.evaluate(el => {
+    window.getSelection().selectAllChildren(el);
+  });
+  await page.context().grantPermissions(['clipboard-read'], { origin });
+  await page.keyboard.press('ControlOrMeta+c');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'std.gates.pr-merged');
+  await page.evaluate(() => window.getSelection().removeAllRanges());
   await capacity('build', '2/2');
   await capacity('github', '1/1');
   for (const label of ['3 running', '2 blocked', '1 upcoming']) await queue.getByText(label, { exact: true }).waitFor();
@@ -60,6 +68,8 @@ try {
   await owner.focus();
   await page.keyboard.press('Enter');
   await detail.getByRole('heading', { name: 'Publish departures' }).waitFor();
+  await detail.locator('.issue-detail-heading .meta-state').getByText('Waiting', { exact: true }).waitFor();
+  await detail.locator('.gate-progress').getByText('running', { exact: true }).waitFor();
   await page.goBack();
   await owner.waitFor();
   await page.goBack();

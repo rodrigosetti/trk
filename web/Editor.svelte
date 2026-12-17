@@ -4,6 +4,7 @@
   import type { Catalog, Detail, Preview, Receipt, Snapshot } from './model';
   import { begin, differences, incompatible, issueOperation, reconcile, summary, titles, type Action } from './operations';
   import IssueFields from './IssueFields.svelte';
+  import Meta from './Meta.svelte';
 
   let { action, token, actor, repositories, saved, cancel, expire, reloadEpics, pairForm }: {
     action: Action; token: string; actor: string; repositories: Snapshot['repositories'];
@@ -194,9 +195,9 @@
 
 <dialog bind:this={dialog} aria-labelledby="action-title" oncancel={event => { event.preventDefault(); dismiss(); }}>
   <div class="editor-title">
-    <div class="eyebrow">{actor}{issue ? ` · #${issue.id}` : ''}</div>
+    <div class="quiet">{actor}{#if issue} · <Meta kind="id" value={issue.id} />{/if}</div>
     <h1 id="action-title">{titles[kind]}</h1>
-    {#if epic}<div class="hint">{epic.name}</div>{/if}
+    {#if epic}<Meta kind="epic" value={epic.name} />{/if}
     {#if issue}<div class="hint">{issue.title}</div>{/if}
   </div>
   {#if !token}
@@ -207,7 +208,7 @@
       {#if error}<p role="alert" tabindex="-1">{error}</p>{/if}
       {#if latest && issue}
         <div class="context conflict">
-          <strong>Latest · {latest.title} · {latest.state}</strong>
+          <strong>Latest · {latest.title} · <Meta kind="state" value={latest.state} closeReason={latest.close_reason} /></strong>
           <dl>
             {#each differences(issue, latest) as change}
               <dt>{change.key}</dt><dd><del>{change.before || 'None'}</del> → {change.after || 'None'}</dd>
@@ -224,8 +225,11 @@
         <div class="review" tabindex="-1">
           <div class="eyebrow">{pending ? 'Submitted · awaiting outcome' : 'Preview · not yet submitted'}</div>
           <h2>{review.result.title}</h2>
-          <div class="outcome">{issue ? `${issue.state} → ` : ''}{review.result.state} · <strong>{review.result.ready ? 'Ready' : 'Not ready'}</strong></div>
-          {#if choices}<div class="hint">{choices.checkout ?? 'No repository'}</div>{/if}
+          <div class="outcome">
+            {#if issue}<Meta kind="state" value={issue.state} closeReason={issue.close_reason} /> → {/if}
+            <Meta kind="state" value={review.result.state} /> · <strong>{review.result.ready ? 'Ready' : 'Not ready'}</strong>
+          </div>
+          {#if choices}<Meta kind="repo" value={choices.checkout} />{/if}
           {#if issue?.content.kind === 'legacy_description' && editing}
             <p>{draft.convert ? 'Replaces the legacy description with named fields.' : 'Preserves the legacy description.'}</p>
           {/if}
@@ -255,7 +259,7 @@
         {:else if kind === 'add_blocker'}
           <label>Blocker ID<input required spellcheck="false" bind:value={blocker} /></label>
         {:else if kind === 'remove_blocker'}
-          <p>Remove #{action.target} as a blocker of #{issue?.id}?</p>
+          <p>Remove <Meta kind="id" value={action.target} /> as a blocker of <Meta kind="id" value={issue?.id} />?</p>
         {:else if kind === 'claim'}
           <p>Claim this work as {actor}. This does not launch a session.</p>
         {:else}
@@ -264,10 +268,12 @@
         {/if}
       </fieldset>
       {#if issue && (kind === 'add_blocker' || kind === 'remove_blocker')}
-        <p>#{issue.id} requires {issue.blocker_mode === 'all' ? 'all blockers' : 'one blocker'} to finish as done. Abandoned blockers never count. No blockers satisfies either mode.</p>
+        <p><Meta kind="id" value={issue.id} /> requires {issue.blocker_mode === 'all' ? 'all blockers' : 'one blocker'} to finish as done. Abandoned blockers never count. No blockers satisfies either mode.</p>
       {:else if issue && (kind === 'close' || kind === 'reopen')}
         <p>{kind === 'reopen' ? 'Clears closure or waiting details and returns this issue to open.' : abandoned ? 'Abandoned work does not satisfy downstream dependencies.' : 'Closing as done counts toward downstream dependencies.'}</p>
-        {#if issue.deps.blocks.length}<div class="hint">May change readiness for {issue.deps.blocks.map(edge => '#' + edge.id).join(', ')}.</div>{/if}
+        {#if issue.deps.blocks.length}
+          <div class="hint">May change readiness for {#each issue.deps.blocks as edge, i (edge.id)}{#if i}, {/if}<Meta kind="id" value={edge.id} />{/each}.</div>
+        {/if}
       {:else if kind === 'release'}
         <p>Return this issue to open and end the claim. This does not stop a running session.</p>
       {/if}

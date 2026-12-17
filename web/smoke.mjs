@@ -38,6 +38,7 @@ const code = text => {
 };
 const navigationOnly = process.argv.includes('--navigation');
 const rexOnly = process.argv.includes('--rex-launch');
+const longType = 'harbor_crossing_readiness_and_navigation_equipment_inspection';
 
 async function chooseRepository(page, ...values) {
   await page.locator('#work-repo').click();
@@ -133,6 +134,12 @@ extends = "std.types.bug"
 fields = ["sailing", "observed_delay"]
 [routes.bug]
 type = "types.harbor_bug"
+agent = "std.agents.implementer"
+workflow = "std.workflows.repository_change"
+[types.${longType}]
+extends = "std.types.change"
+[routes.${longType}]
+type = "types.${longType}"
 agent = "std.agents.implementer"
 workflow = "std.workflows.repository_change"
 [tags]
@@ -322,7 +329,7 @@ limit = 1
   await aside.locator('summary').first().click();
   await aside.locator('pre:visible').first().waitFor();
   const deep = page.url();
-  assert((await aside.locator('.eyebrow').innerText()).startsWith('#' + first + ' '));
+  assert.equal(await aside.locator('.issue-detail-heading .meta-id').textContent(), first);
   assert.equal(deep, url + '#issue=' + first);
   await page.keyboard.press('Escape');
   const allRows = page.locator('.row');
@@ -769,8 +776,7 @@ async function exerciseWrites(page, repository) {
     await click(action);
     if (action !== 'Claim') await field('Message').fill(`${action}: schedule review`);
     await save();
-    const outcome = state === 'closed' ? 'closed (done)' : state;
-    await aside.locator('.eyebrow').filter({ hasText: `· ${outcome}` }).waitFor();
+    await aside.locator(`.issue-detail-heading [data-state="${state === 'closed' ? 'done' : state}"]`).waitFor();
     const current = show();
     assert.equal(current.state, state);
     if (state === 'claimed') assert.equal(current.claim.actor, human);
@@ -894,7 +900,7 @@ async function exerciseSession(page, id) {
   await dialog.locator('input[name="param:after"]').fill('20m');
   const [waiting] = await Promise.all([page.waitForResponse(actions), button(dialog, 'Replace wait').click()]);
   assert(waiting.ok(), `wait HTTP ${waiting.status()}`);
-  await panel.getByText(`Wait submitted for #${id}.`).waitFor();
+  await panel.getByText(`Wait submitted for ${id}.`).waitFor();
   await panel.getByRole('link', { name: new RegExp(run_id) }).click();
   await panel.getByText(/Review after cooldown/).waitFor();
   const accepted = cli('show', id).waiting;

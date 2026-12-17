@@ -2,6 +2,7 @@
   import type { ScheduledGate, SchedulerOperation, Usage } from './client.mjs';
   import { issueLink, repository, type Automation, type Snapshot } from './model';
   import GateProgress from './GateProgress.svelte';
+  import Meta from './Meta.svelte';
 
   let { snapshot, route, live, schedule }: {
     snapshot: Snapshot; route: URLSearchParams; live: boolean; schedule?: Automation['schedule'];
@@ -28,9 +29,9 @@
   });
 </script>
 
-{#snippet usage(label: string, slots: Usage)}
+{#snippet usage(label: string, slots: Usage, namedPool = false)}
   <div class="queue-usage">
-    <span>{label}</span> <b>{slots.used}/{slots.limit}</b>
+    <span class:machine={namedPool}>{label}</span> <b>{slots.used}/{slots.limit}</b>
     {#if slots.limit}<progress aria-label={label} max={slots.limit} value={slots.used}></progress>{/if}
   </div>
 {/snippet}
@@ -38,13 +39,17 @@
 {#snippet row(item: ScheduledGate | SchedulerOperation, check?: ScheduledGate, operation?: SchedulerOperation)}
   {@const issue = issues.get(item.issue_id)}
   {@const repo = item.repository_id ? repos.get(item.repository_id) : null}
+  {@const repoName = repo ? repository(repo) : item.repository_id}
   {@const interval = check && intervals.get(check.wait_id)}
   <li class="gate-row" data-id={item.issue_id}>
-    <a href={issueLink(route, item.issue_id)}><code>#{item.issue_id}</code> {issue?.title ?? ''}</a>
-    <div>
-      <b>{item.gate ?? operation?.kind}</b>
-      <div class="hint" title={repo?.primary_root}>{repo ? repository(repo) : item.repository_id ?? 'No repository'}</div>
-      {#if interval && !check?.admission.timer}<div class="hint">Interval {interval}s</div>{/if}
+    <a href={issueLink(route, item.issue_id)}><Meta kind="id" value={item.issue_id} /> <span class="issue-title">{issue?.title ?? ''}</span></a>
+    <div class="metadata">
+      {#if item.gate}<Meta kind="gate" value={item.gate} />
+      {:else if operation}<b>{operation.kind}</b>{/if}
+      {#if repoName}
+        <Meta kind="repo" value={repoName} title={repo?.primary_root} />
+      {:else}<span class="quiet">No repository</span>{/if}
+      {#if interval && !check?.admission.timer}<span class="quiet">Interval {interval}s</span>{/if}
     </div>
     <GateProgress {check} {operation} {route} {live} />
   </li>
@@ -52,7 +57,7 @@
 
 <div class="relation">
   <h2>Waiting queue</h2>
-  <span class="pill">{queue.enabled ? 'enabled' : 'disabled'} · {queue.status}</span>
+  <b>{queue.enabled ? 'enabled' : 'disabled'} · {queue.status}</b>
 </div>
 {#if !live}<p class="warning" role="status">Showing the last queue snapshot. Waiting to reconnect.</p>{/if}
 {#if queue.status === 'down'}<p class="warning">Enabled but down. The local server resumes checks on startup. Check server status and the supervisor log.</p>{/if}
@@ -66,7 +71,7 @@
 <div class="queue-capacity">
   {@render usage('Global', scheduler.global)}
   {@render usage('Non-timer', scheduler.non_timer)}
-  {#each Object.entries(scheduler.pools) as [name, slots] (name)}{@render usage(name, slots)}{/each}
+  {#each Object.entries(scheduler.pools) as [name, slots] (name)}{@render usage(name, slots, true)}{/each}
 </div>
 {#if scheduler.operations.length || rows.checks.length}
   <div class="gate-columns" aria-hidden="true"><span>Issue</span><span>Gate / repository</span><span>Status / detail</span></div>

@@ -12,7 +12,9 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
     nextToShared ??= chain;
   }
   const left = scoped('Inland branch', 'inland', '--blocked-by', chain).id;
-  const right = scoped('Harbor branch', 'harbor', '--epic', epic, '--tag', 'boarding', '--blocked-by', shared).id;
+  const typeName = 'harbor_crossing_readiness_and_navigation_equipment_inspection';
+  const right = scoped('Harbor branch', 'harbor', '--type', typeName, '--difficulty', 'hard',
+    '--epic', epic, '--tag', 'boarding', '--blocked-by', shared).id;
   const root = scoped('Navigation root', 'harbor', '--id', '00002', '--epic', epic, '--tag', 'timetable', '--tag', 'boarding', '--blocked-by', left, '--blocked-by', right).id;
   cli('note', root, `Review #${shared} before departure.`);
   const done = create('Closed navigation work', '--id', '00003', '--epic', epic);
@@ -52,6 +54,11 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   const row = id => page.locator(`.row[data-id="${id}"]`);
   await row(root).waitFor();
   await page.setViewportSize({ width: 1200, height: 840 });
+  const longLabel = row(right).locator('.meta-type');
+  assert.equal(await longLabel.textContent(), typeName);
+  assert.equal(await longLabel.evaluate(el => getComputedStyle(el).textTransform), 'uppercase');
+  await row(right).locator('.meta-state').getByText('Open', { exact: true }).waitFor();
+  await row(right).locator('..').getByRole('link', { name: '#' + shared, exact: true }).waitFor();
   await key('t');
   await page.waitForFunction(() => document.activeElement?.id === 'work-tag');
   await key('Enter');
@@ -77,9 +84,9 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   const sort = page.getByLabel('Sort active issues');
   await sort.selectOption('type');
   const first = page.locator('.blocked .row').first();
-  assert.match(await first.innerText(), /change/);
+  assert.equal(await first.locator('.meta-type').textContent(), 'change');
   await page.getByRole('button', { name: 'Reverse' }).click();
-  assert.match(await first.innerText(), /research/);
+  assert.equal(await first.locator('.meta-type').textContent(), 'research');
   await sort.selectOption('default');
   const group = page.getByRole('button', { name: 'Group by epic' });
   await group.click();
@@ -107,6 +114,23 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await page.getByText('1 of 4 done').waitFor();
   await page.getByText('· 1 abandoned').waitFor();
   await row(done).waitFor();
+  await row(done).getByText('Done', { exact: true }).waitFor();
+  await row(abandoned).getByText('Abandoned', { exact: true }).waitFor();
+  const blockedRows = page.locator('section.blocked');
+  const showRows = () => blockedRows.evaluate(el => window.scrollTo(0, el.getBoundingClientRect().top + scrollY - 68));
+  await showRows();
+  await page.screenshot({ path: target + '/console-metadata-wide.png' });
+  await page.setViewportSize({ width: 340, height: 760 });
+  assert(await checkSize());
+  await showRows();
+  await page.screenshot({ path: target + '/console-metadata-small.png' });
+  await page.setViewportSize({ width: 1200, height: 840 });
+  await page.locator('#work-type').click();
+  await panel.locator(`input[value="${typeName}"]`).check();
+  await row(root).waitFor({ state: 'hidden' });
+  await row(right).waitFor();
+  await panel.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: `Remove Type: ${typeName}` }).click();
 
   await key('v');
   await dialog.getByLabel('Find saved views').waitFor();
@@ -135,6 +159,19 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await type('Navigation root');
   await key('Enter');
   await heading('Navigation root').waitFor();
+  const idLabel = aside.locator('.issue-detail-heading .meta-id');
+  const rawId = await idLabel.evaluate(el => {
+    const selection = window.getSelection();
+    selection.selectAllChildren(el);
+    return selection.toString();
+  });
+  assert.equal(rawId, '00002');
+  if (context.browser().browserType().name() === 'chromium') {
+    await context.grantPermissions(['clipboard-read'], { origin: url });
+    await key('ControlOrMeta+c');
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '00002');
+  }
+  await page.evaluate(() => window.getSelection().removeAllRanges());
   await key('Escape');
   await page.waitForFunction(() => !new URLSearchParams(location.hash.slice(1)).has('issue'));
   // The URL changes before hashchange restores focus to the filtered board.
@@ -164,13 +201,14 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   const sharedNode = graph.locator('.graph-nodes li').filter({ hasText: 'Independent shared blocker' });
   assert.equal(await sharedNode.count(), 1);
   await sharedNode.getByText(/No repository.*Outside current filters/s).waitFor();
-  await sharedNode.getByText(`Via #${right}, #${nextToShared}`).or(sharedNode.getByText(`Via #${nextToShared}, #${right}`)).waitFor();
+  assert.deepEqual((await sharedNode.locator('.graph-branches .meta-id').allTextContents()).sort(), [right, nextToShared].sort());
   await graph.getByRole('link', { name: `#${left} Inland branch` }).waitFor();
   await pressControl(graph.getByRole('checkbox', { name: 'Only unresolved blockers' }), 'Space');
   await heading('29 reachable blockers').waitFor();
   await pressControl(graph.getByRole('button', { name: 'Show path to #' + shared }));
   await heading('Blocker path · 2 hops').waitFor();
-  assert.deepEqual(await graph.getByRole('list', { name: 'Shortest dependency path' }).getByRole('link').allTextContents(), [root, right, shared].map(id => '#' + id));
+  const pathLinks = graph.getByRole('list', { name: 'Shortest dependency path' }).getByRole('link');
+  assert.deepEqual(await pathLinks.allTextContents(), [root, right, shared]);
   assert(await checkSize());
   await page.screenshot({ path: target + '/console-graph-wide.png' });
   await page.setViewportSize({ width: 340, height: 680 });
@@ -257,6 +295,8 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   cli('claim', existing);
   cli('wait', existing, '--reason', 'Existing decision');
   await row(existing).getByText('Existing decision').waitFor();
+  await row(existing).getByText('Manual wait', { exact: true }).waitFor();
+  assert.equal(await row(existing).locator('.meta-gate').count(), 0);
   assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 0);
   await page.evaluate(() => { window.notificationFixture.answer = 'granted'; });
   await pressControl(optIn);
@@ -328,7 +368,7 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
     status: 'active', epic: ':keyboard-work', issue: open, graph: 'incoming' });
   await page.setViewportSize({ width: 1200, height: 840 });
   await page.goto(url + '#' + stale);
-  await page.getByText(`Dependency graph · #${open}`, { exact: true }).waitFor();
+  await page.locator('.graph h1 .meta-id').getByText(open, { exact: true }).waitFor();
   await search.fill('stale search');
   assert.deepEqual(await tabs.getByRole('link').evaluateAll(links => links.map(link => link.id)),
     ['tab-issues', 'tab-epics', 'tab-queue', 'tab-workers']);

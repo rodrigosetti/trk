@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { activeOnly, facets, label, options, type Facet, type Filters } from './filters';
   import type { GraphIssue, Row, Snapshot } from './model';
+  import Meta from './Meta.svelte';
 
   let { snapshot, rows, history, filters, search, view, expanded = $bindable(), change, reset }: {
     snapshot: Snapshot; rows: Row[]; history?: GraphIssue[]; filters: Filters; search: string; view: string;
@@ -32,6 +33,17 @@
     change(key, key === 'status' && !next.length ? ['all'] : next);
   }
 </script>
+
+{#snippet optionLabel(key: Facet, value: string, text: string)}
+  {#if key === 'status' && value !== 'all' && value !== 'active'}
+    <Meta kind="state" {value} />
+  {:else if key !== 'status' && (!(key === 'repo' || key === 'epic' || key === 'tag') || value !== 'none') &&
+    !(key === 'repo' && !snapshot.repositories.some(repo => repo.id === value))}
+    <Meta kind={key} value={text} />
+  {:else}
+    {text}
+  {/if}
+{/snippet}
 
 <div class="facets" role="group" aria-label="Issue filters">
   {#each facets as [key, title]}
@@ -68,7 +80,7 @@
         {#each choices.items.filter(item => !needle || item.label.toLowerCase().includes(needle) || item.path?.toLowerCase().includes(needle)) as item (item.value)}
           <label>
             <input type="checkbox" value={item.value} checked={selected.includes(item.value)} onchange={() => toggle(key, item.value)} />
-            <span>{item.label}{#if item.path}<span class="hint">{item.path}</span>{/if}</span>
+            <span>{@render optionLabel(key, item.value, item.label)}{#if item.path}<span class="hint machine">{item.path}</span>{/if}</span>
             <span class="facet-count">{item.count}</span>
           </label>
         {:else}<p class="hint">No matching {plural}.</p>{/each}
@@ -81,7 +93,7 @@
     {#each chips as chip}
       <button class="secondary" aria-label={'Remove ' + chip.title + ': ' + chip.text}
         onclick={() => change(chip.key, filters[chip.key].filter(item => item !== chip.value))}>
-        {chip.text} <span aria-hidden="true">×</span>
+        {@render optionLabel(chip.key, chip.value, chip.text)} <span aria-hidden="true">×</span>
       </button>
     {/each}
     <button class="inline" onclick={reset}>Reset filters</button>

@@ -6,11 +6,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { issueMatches } from './graph';
-  import type { Navigation } from './model';
+  import Meta from './Meta.svelte';
+  import { repository, type Navigation, type Snapshot } from './model';
   import type { SavedFilters } from './saved-filters';
 
-  let { mode, commands, index, error, retry, close, pickIssue, pickEpic, pickView, browserViews, save, use, remove }: {
-    mode: Mode; commands: Command[]; index?: Navigation; error: string; retry: () => void;
+  let { mode, commands, index, repositories = [], error, retry, close, pickIssue, pickEpic, pickView, browserViews, save, use, remove }: {
+    mode: Mode; commands: Command[]; index?: Navigation; repositories?: Snapshot['repositories']; error: string; retry: () => void;
     close: () => void; pickIssue: (id: string) => void; pickEpic: (name: string) => void; pickView: (name: string) => void;
     browserViews: SavedFilters[]; save?: (name: string) => string; use: (filters: SavedFilters) => void; remove: (name: string) => string;
   } = $props();
@@ -21,6 +22,7 @@
   let message = $state('');
   const title = $derived({ commands: 'Command palette', epics: 'Epics', views: 'Saved views', shortcuts: 'Keyboard shortcuts' }[mode]);
   const text = $derived(query.trim().toLowerCase());
+  const repos = $derived(new Map(repositories.map(repo => [repo.id, repo])));
   const matches = $derived.by(() => {
     if (!(mode === 'commands' && query.trim()) || !index) return [];
     const exact = query.trim().replace(/^#/, '');
@@ -81,7 +83,22 @@
   <div class="edit-scroll navigator-results">
     {#if mode === 'commands'}
       {#each matches.slice(0, 30) as issue (issue.id)}
-        <button class="choice" onclick={() => pickIssue(issue.id)}><span><code>#{issue.id}</code> {issue.title}</span><small>{issue.close_reason ?? issue.state}</small></button>
+        {@const repo = issue.repository_id ? repos.get(issue.repository_id) : undefined}
+        <button class="choice issue-choice" aria-label={`#${issue.id} ${issue.title} ${issue.close_reason ?? issue.state}`}
+          onclick={() => pickIssue(issue.id)}>
+          <span class="issue-heading">
+            <Meta kind="priority" value={issue.priority} />
+            <Meta kind="id" value={issue.id} />
+            <span class="issue-title">{issue.title}</span>
+            <Meta kind="state" value={issue.state} closeReason={issue.close_reason} />
+          </span>
+          <span class="metadata">
+            <Meta kind="type" value={issue.type} />
+            {#each issue.tags as tag (tag)}<Meta kind="tag" value={tag} />{/each}
+            {#if issue.epic}<Meta kind="epic" value={issue.epic} />{/if}
+            {#if repo}<Meta kind="repo" value={repository(repo)} title={repo.primary_root} />{/if}
+          </span>
+        </button>
       {/each}
       {#if matches.length > 30}<p class="hint">Showing 30 of {matches.length} issues. Refine your search.</p>{/if}
       {#each actions as action (action.label)}
@@ -91,7 +108,7 @@
     {:else if mode === 'epics'}
       {#each epics as epic (epic.name)}
         <button class="choice" onclick={() => pickEpic(epic.name)}>
-          <span><b>{epic.name}</b>{#if epic.description}<span class="hint epic-description">{epic.description}</span>{/if}</span>
+          <span><Meta kind="epic" value={epic.name} />{#if epic.description}<span class="hint epic-description">{epic.description}</span>{/if}</span>
           <small>{epic.issue_count} issues{epic.archived_at ? ' · archived' : ''}</small>
         </button>
       {:else}{#if index}<p>No matching epics.</p>{/if}{/each}
@@ -132,3 +149,7 @@
     {/if}
   </div>
 </dialog>
+
+<style>
+  .issue-choice { display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+</style>
