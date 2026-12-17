@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use trk_agent::harness;
 use trk_core::error::{Code, Error, Result};
+use trk_core::execution::Execution;
 use trk_core::model::{ActorId, Claim, State};
 use trk_core::ops::ClaimOpts;
 use trk_core::run::RunOpts;
@@ -184,6 +185,54 @@ fn delivery(source: &str, actor: &str, text: &str) -> String {
     format!("[trk-delivery source={source} actor={actor:?}]\n{text}\n[/trk-delivery]")
 }
 
+/// A launcher can outlive the sending CLI. Persist its group before allowing
+/// it to deliver any instructions, even on a configured retry.
+fn send_command(env: &Env, execution: &Execution, command: Command) -> Result<(bool, String)> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let mut barrier = Command::new("/bin/sh");
+    barrier
+        .args([
+            "-c",
+            "IFS= read -r token && [ \"$token\" = run ] || exit 125; exec \"$@\" </dev/null",
+            "trk-delivery",
+        ])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    if let Some(cwd) = command.get_current_dir() {
+        crate::env::clear_git_context(&mut barrier).current_dir(cwd);
+    }
+    let mut store = env.store()?;
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
+    let actor = env.actor()?;
+    let mut child = barrier.spawn()?;
+    let pid = i64::from(child.id());
+    let mut authorize = || {
+        let identity = trk_core::system::process_identity(pid)
+            .ok_or_else(|| Error::new(Code::Busy, "cannot establish delivery process birth"))?;
+        store.write(actor, false, |c| execution.delivery(c, Some(&identity)))
+    };
+    let authorized =
+        authorize().and_then(|()| Ok(child.stdin.take().unwrap().write_all(b"run\n")?));
+    // Closing stdin on refusal makes the barrier exit without executing argv.
+    let output = child.wait_with_output()?;
+    if crate::check::group_alive(pid) {
+        return Err(Error::new(
+            Code::Busy,
+            "delivery process group is still active",
+        ));
+    }
+    store.write(actor, false, |c| execution.child_stopped(c, pid))?;
+    authorized?;
+    let output = launcher::captured(output);
+    Ok((output.success, output.text))
+}
+
 /// A session that is still starting may refuse input.
 fn send_with_retry(
     tmpl: &[String],
@@ -191,6 +240,7 @@ fn send_with_retry(
     retries: Option<u64>,
     retry_delay: Option<u64>,
     cwd: Option<&Path>,
+    reservation: Option<(&Env, &Execution)>,
 ) -> Result<(bool, String)> {
     let mut last = (false, String::new());
     let delay = std::time::Duration::from_secs(retry_delay.unwrap_or(3));
@@ -198,7 +248,12 @@ fn send_with_retry(
         if attempt > 0 {
             std::thread::sleep(delay);
         }
-        last = run_template(tmpl, vars, false, cwd)?;
+        last = match reservation {
+            Some((env, execution)) => {
+                send_command(env, execution, launcher::template_command(tmpl, vars, cwd)?)?
+            }
+            None => run_template(tmpl, vars, false, cwd)?,
+        };
         if last.0 {
             break;
         }
@@ -223,6 +278,7 @@ pub struct RunArgs {
 
 enum Replacement<'a> {
     Human {
+        execution: &'a trk_core::execution::Execution,
         previous: &'a Claim,
         wait_id: &'a str,
         revision: i64,
@@ -1076,7 +1132,43 @@ pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
 }
 
 pub(crate) fn send_to(env: &Env, id: String, claim: Claim, l: Launcher, text: &str) -> Result<Out> {
+    let mut store = env.store()?;
+    let actor = env.actor()?;
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
+    let execution = store.write(actor, false, |c| {
+        if c.session_claim(&id)?.is_none_or(|current| {
+            current.id != claim.id
+                || current.run_id != claim.run_id
+                || current.authority_generation != claim.authority_generation
+                || current.terminal != claim.terminal
+                || current.launcher != claim.launcher
+        }) {
+            return Err(
+                Error::new(Code::InvalidState, "session changed before delivery").with_issue(&id),
+            );
+        }
+        let execution = c.reserve_execution(&id, trk_core::execution::Kind::Send, None)?;
+        execution.phase(c, "delivering", Some(claim.id))?;
+        Ok(execution)
+    })?;
+    let result = send_reserved(env, &execution, id, claim, l, text);
+    store.write(actor, false, |c| {
+        execution.phase(c, "finished", None)?;
+        execution.release(c)
+    })?;
+    result
+}
+
+fn send_reserved(
+    env: &Env,
+    execution: &Execution,
+    id: String,
+    claim: Claim,
+    l: Launcher,
+    text: &str,
+) -> Result<Out> {
     if let Some(record) = direct_rex(env, claim.run_id.as_deref())? {
+        env.store()?.read(None, |c| execution.delivery(c, None))?;
         crate::rex::send(&record, &delivery("trk-send", env.actor()?, text))?;
         return Ok(Out::Text(
             format!("sent to {}", claim.terminal.as_deref().unwrap_or_default()),
@@ -1101,6 +1193,7 @@ pub(crate) fn send_to(env: &Env, id: String, claim: Claim, l: Launcher, text: &s
         l.send_retries,
         l.send_retry_delay,
         l.cwd.as_deref(),
+        Some((env, execution)),
     )?;
     if !ok {
         return Err(
@@ -1188,6 +1281,9 @@ pub(crate) fn resume(
                     note: Some(message.to_owned()),
                     ..Default::default()
                 };
+                let execution = store.write(&actor, false, |c| {
+                    c.reserve_execution(&id, trk_core::execution::Kind::Resume, None)
+                })?;
                 let launch = schema2::run(
                     env,
                     &store,
@@ -1195,8 +1291,18 @@ pub(crate) fn resume(
                     &id,
                     None,
                     None,
-                    Some(Replacement::Human { previous: &previous, wait_id, revision }),
-                ).map_err(|error| {
+                    Some(Replacement::Human {
+                        execution: &execution,
+                        previous: &previous,
+                        wait_id,
+                        revision,
+                    }),
+                );
+                store.write(&actor, false, |c| {
+                    execution.phase(c, "finished", None)?;
+                    execution.release(c)
+                })?;
+                let launch = launch.map_err(|error| {
                     if error.hint().is_some() {
                         return error;
                     }
@@ -1235,12 +1341,19 @@ pub(crate) fn resume(
              This manual resume does not consume or reset the automatic failed-gate wake budget. \
              {pass_policy}\n\n{message}"
         );
-        let claim = store.write(&actor, false, |c| {
-            c.resume(&id, previous.id, revision, message, allow_pass_wake)
+        store.conn().pragma_update(None, "synchronous", "FULL")?;
+        let (claim, execution) = store.write(&actor, false, |c| {
+            let execution = c.reserve_execution(&id, trk_core::execution::Kind::Resume, None)?;
+            let claim = c.resume(&id, previous.id, revision, message, allow_pass_wake)?;
+            execution.phase(c, "delivering", Some(claim.id))?;
+            Ok((claim, execution))
         })?;
-        if let Err(error) = session.send("human-resume", &actor, &instructions) {
+        if let Err(error) = session.send(env, &execution, "human-resume", &instructions) {
             let reopened = store.write(&actor, false, |c| {
-                c.resume_failed(&id, claim.id, &error.to_string())
+                execution.phase(c, "finished", None)?;
+                let reopened = c.resume_failed(&id, claim.id, &error.to_string())?;
+                execution.release(c)?;
+                Ok(reopened)
             })?;
             return Err(Error::new(Code::Internal, format!("resume delivery failed: {error}"))
                 .with_issue(&id)
@@ -1252,7 +1365,11 @@ pub(crate) fn resume(
                     format!("the restored claim changed; inspect `trk show {id}` before further action")
                 }));
         }
-        store.write(&actor, false, |c| c.resume_delivered(&id, claim.id))?;
+        store.write(&actor, false, |c| {
+            execution.phase(c, "finished", None)?;
+            c.resume_delivered(&id, claim.id)?;
+            execution.release(c)
+        })?;
         Ok(
             json!({"issue": id, "actor": claim.actor, "terminal": claim.terminal, "outcome": "resumed",
                    "claim": claim.id, "resumed_from": previous.id, "message": message,
@@ -1314,8 +1431,10 @@ pub struct WaitingSession {
 }
 
 impl WaitingSession {
-    pub fn send(&self, source: &str, actor: &str, text: &str) -> Result<()> {
+    fn send(&self, env: &Env, execution: &Execution, source: &str, text: &str) -> Result<()> {
+        let actor = env.actor()?;
         if let Some(record) = &self.rex {
+            env.store()?.read(None, |c| execution.delivery(c, None))?;
             return crate::rex::send(record, &delivery(source, actor, text));
         }
         let mut vars = BTreeMap::new();
@@ -1331,6 +1450,7 @@ impl WaitingSession {
             self.launcher.send_retries,
             self.launcher.send_retry_delay,
             self.launcher.cwd.as_deref(),
+            Some((env, execution)),
         )?;
         if !ok {
             return Err(Error::new(
@@ -1344,11 +1464,12 @@ impl WaitingSession {
     /// The terminal may disappear between route selection and claim restoration.
     pub fn deliver(
         &self,
-        issue: &str,
+        env: &Env,
+        execution: &Execution,
         source: &str,
-        actor: &str,
         text: &str,
     ) -> std::result::Result<(), WakeDisposition> {
+        let issue = &execution.issue_id;
         if let Some(record) = &self.rex {
             if crate::rex::alive(record) != Some(true) {
                 return Err(wake_problem(
@@ -1360,7 +1481,7 @@ impl WaitingSession {
         } else {
             terminal_ready(&self.launcher, &self.terminal, issue)?;
         }
-        self.send(source, actor, text)
+        self.send(env, execution, source, text)
             .map_err(|error| wake_problem(issue, WakeStatus::DeliveryFailed, error.to_string()))
     }
 }
@@ -1596,7 +1717,12 @@ pub(crate) fn mark_closed_issue(env: &Env, issue: &str) -> Result<()> {
 /// Best-effort UI update and notification to the session that left an issue waiting.
 ///
 /// A concurrent reopen must not redirect the notification to another session.
-pub fn notify_waiting_session(env: &Env, claim: &Claim, text: &str) -> Result<()> {
+pub fn notify_waiting_session(
+    env: &Env,
+    execution: &Execution,
+    claim: &Claim,
+    text: &str,
+) -> Result<()> {
     let issue = &claim.issue_id;
     let title = env.store()?.read(None, |c| {
         let current = c.issue(issue)?;
@@ -1620,7 +1746,7 @@ pub fn notify_waiting_session(env: &Env, claim: &Claim, text: &str) -> Result<()
     if (!launcher.is_rex() || direct_rex(env, claim.run_id.as_deref())?.is_some())
         && let Ok(session) = routed_session(env, claim, launcher, name)
     {
-        session.send("gate-notification", env.actor()?, text)?;
+        session.send(env, execution, "gate-notification", text)?;
     }
     Ok(())
 }

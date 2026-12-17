@@ -375,6 +375,10 @@ esac
     until(&|| published.exists());
     assert_eq!(f.ok(&["queue", "run", "--no-gc"])["busy"], true);
     f.ok(&["server", "stop"]);
+    let parked = f.ok(&["queue", "list"])["executions"][0].clone();
+    assert_eq!(parked["wait_id"], wait);
+    assert_eq!(parked["phase"], "reconcile");
+    assert!(parked["pgid"].is_null());
     assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), head);
     assert_eq!(f.ok(&["queue", "list"])["issues"][0]["id"], f.id);
     assert!(
@@ -404,6 +408,7 @@ esac
         std::fs::read_to_string(f.home.path().join("verified")).unwrap(),
         "verify\n"
     );
+    assert_eq!(f.ok(&["queue", "list"])["executions"], json!([]));
 }
 
 #[test]
@@ -1028,4 +1033,97 @@ fn changing_completion_policy_revokes_execution_without_rewriting_accepted_conte
         shown["gate_result"]["evidence"]["error"]["code"],
         "handler_revoked"
     );
+}
+
+#[test]
+fn surviving_verification_holds_the_common_checkout_until_reconciliation() {
+    use std::time::{Duration, Instant};
+    let f = Fixture::new(
+        "local",
+        r#"echo verify >> "$HOME/verified"; while [ ! -f "$HOME/release" ]; do sleep 0.02; done; exit 7"#,
+    );
+    let base = f.git(f.dir.path(), &["rev-parse", "HEAD"]);
+    let other = f.ok(&[
+        "create",
+        "--repo",
+        f.worktree.to_str().unwrap(),
+        "Cleanup",
+        "--type",
+        "change",
+        "--field",
+        "scope=cleanup",
+        "--field",
+        "acceptance_criteria=remove",
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.ok(&["close", &other, "-m", "done"]);
+    f.accept();
+    let mut runner = f
+        .command()
+        .args(["queue", "run", &f.id, "--no-gc", "--json"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !f.home.path().join("verified").exists() {
+        assert!(runner.try_wait().unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let held = f.ok(&["queue", "list"])["executions"][0].clone();
+    assert_eq!(held["pid"], runner.id());
+    assert_eq!(held["phase"], "running");
+    assert!(held["birth"].is_string() && held["child_birth"].is_string());
+    assert!(held["attempt_id"].is_string());
+    let mut store = f.store();
+    // Exercise resource contention independently of serialized pass admission.
+    let error = store
+        .write(ACTOR, false, |c| {
+            c.reserve_execution(&other, trk_core::execution::Kind::Gc, None)
+        })
+        .unwrap_err();
+    assert_eq!(error.code(), trk_core::Code::Busy);
+    assert_eq!(error.to_json()["holder"]["generation"], held["generation"]);
+    assert!(
+        !f.command()
+            .args(["wait", &f.id, "--reason", "overwrite"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    f.ok(&["note", &other, "unrelated writer"]);
+    runner.kill().unwrap();
+    runner.wait().unwrap();
+    assert_eq!(f.ok(&["queue", "run", &f.id])["busy"], true);
+    for args in [
+        &["queue", "unlock"][..],
+        &["gc", &other],
+        &["reopen", &f.id],
+    ] {
+        assert!(
+            !f.command().args(args).output().unwrap().status.success(),
+            "{args:?}"
+        );
+    }
+    std::fs::write(f.home.path().join("release"), "").unwrap();
+    let start = Instant::now();
+    loop {
+        let result = f.ok(&["queue", "run", &f.id]);
+        if result["busy"] == false {
+            assert_eq!(result["results"][0]["result"], "failed", "{result}");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), base);
+    assert_eq!(
+        std::fs::read_to_string(f.home.path().join("verified")).unwrap(),
+        "verify\n"
+    );
+    assert_eq!(f.ok(&["queue", "list"])["executions"], json!([]));
+    f.ok(&["gc", &other]);
 }

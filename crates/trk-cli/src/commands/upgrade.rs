@@ -149,7 +149,7 @@ fn activity(database: &Path) -> Result<serde_json::Value> {
             "claimed": c.counts()?.get("claimed").copied().unwrap_or_default(),
             "sessions": c.runs()?.len(),
             "worker_attempts": attempts,
-            "queue_locked": c.check_lock()?.is_some(),
+            "queue_locked": c.check_lock()?.is_some() || !c.executions()?.is_empty(),
             "queue_active": queue.runner.is_some() || queue.supervisor.is_some(),
         }))
     })

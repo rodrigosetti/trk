@@ -1151,3 +1151,132 @@ fn renamed_wait_runs_when_due_and_applies_its_exact_result() {
     assert_eq!(show["state"], "claimed");
     assert_eq!(f.result(&wait)["wake"]["status"], "delivered");
 }
+
+#[test]
+fn legacy_wait_survives_upgrade_and_an_owner_lost_before_launch() {
+    use trk_core::execution::Kind;
+    const CHILD: &str = "TRK_TEST_RESERVE_THEN_EXIT";
+    if let Ok(id) = std::env::var(CHILD) {
+        let path = std::path::PathBuf::from(std::env::var_os("TRK_HOME").unwrap()).join("trk.db");
+        let mut store = Store::open(&path, Default::default()).unwrap();
+        store
+            .write(ACTOR, false, |c| {
+                let accepted = c.accepted_wait(&id)?.unwrap();
+                c.reserve_execution(&id, Kind::Gate, Some(&accepted))?;
+                Ok(())
+            })
+            .unwrap();
+        return;
+    }
+    let f = Fixture::new();
+    f.accept();
+    let wait = f.wait_id();
+    // Reproduce the previous installation shape with its real pinned wait.
+    f.store()
+        .conn()
+        .execute_batch("DROP TABLE queue_execution; PRAGMA user_version=30")
+        .unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "legacy_wait_survives_upgrade_and_an_owner_lost_before_launch",
+        ])
+        .env(CHILD, &f.id)
+        .env("HOME", f.dir.path().join("home"))
+        .env("TRK_HOME", f.dir.path().join(".trk"))
+        .status()
+        .unwrap();
+    assert!(child.success());
+    let list = f.ok(&["queue", "list"]);
+    assert_eq!(list["executions"][0]["phase"], "reserved");
+    assert_eq!(list["executions"][0]["wait_id"], wait);
+    assert!(list["lock"].is_null());
+    assert_eq!(f.run()["result"], "retry");
+    assert_eq!(f.calls(), "called\n");
+    assert_eq!(f.wait_id(), wait);
+    assert_eq!(f.ok(&["queue", "list"])["executions"], json!([]));
+    assert!(
+        f.dir
+            .path()
+            .join(".trk/backups")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_some()
+    );
+}
+
+#[test]
+fn lost_wake_acknowledgement_requires_inspection_not_another_send() {
+    let f = Fixture::new();
+    f.write("config.toml", &CONFIG.replace(
+        r#"send = ["/usr/bin/true", "{name}", "{text}"]"#,
+        r#"send = ["/bin/sh", "-c", "echo sent >> \"$TRK_HOME/messages\"; while [ ! -f \"$TRK_HOME/release\" ]; do sleep 0.02; done", "{name}", "{text}"]"#,
+    ));
+    f.response("satisfied");
+    f.accept();
+    let wait = f.wait_id();
+    let mut child = f
+        .command()
+        .args(["queue", "run", &f.id, "--no-gc", "--json"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let messages = f.dir.path().join(".trk/messages");
+    let start = Instant::now();
+    while !messages.exists() {
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let before = f.ok(&["queue", "list"])["executions"][0].clone();
+    assert_eq!(before["phase"], "delivering");
+    assert_eq!(before["pid"], child.id());
+    assert_eq!(before["wait_id"], wait);
+    let pgid = before["pgid"].as_i64().unwrap();
+    assert!(before["child_birth"].is_string());
+    assert!(
+        !f.command()
+            .args(["send", &f.id, "another"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        !f.command()
+            .args(["queue", "unlock"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    f.write("release", "");
+    let start = Instant::now();
+    while trk_core::system::group_liveness(pgid) != trk_core::system::Liveness::Gone {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(f.ok(&["queue", "run", "--no-gc"])["busy"], true);
+    assert!(
+        !f.command()
+            .args(["queue", "unlock", "--as", "agent:omp:test"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(f.ok(&["queue", "unlock"])["unlocked"], true);
+    assert_eq!(f.ok(&["queue", "run", "--no-gc"])["results"], json!([]));
+    let restored = f
+        .store()
+        .read(None, |c| c.active_claim(&f.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.id, before["claim_id"].as_i64().unwrap());
+    assert!(f.result(&wait)["wake"].is_null());
+    assert_eq!(std::fs::read_to_string(messages).unwrap(), "sent\n");
+    assert_eq!(f.calls(), "called\n");
+}

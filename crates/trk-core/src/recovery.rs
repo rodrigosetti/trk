@@ -87,6 +87,11 @@ impl Ctx<'_> {
             )
             .with_issue(&id));
         }
+        if self.executions()?.iter().any(|e| e.issue_id == id) {
+            return Err(
+                Error::new(Code::Busy, "queue execution still owns this session").with_issue(&id),
+            );
+        }
         let previous = self.latest_claim(&id)?.ok_or_else(|| {
             Error::new(
                 Code::NotPermitted,

@@ -716,6 +716,10 @@ fn execute(
         on_behalf_of: Some(sponsor.to_owned()),
     };
     let mut attempt = None;
+    let reservation = replacement.as_ref().map(|r| match r {
+        Replacement::Queue(request) => request.execution,
+        Replacement::Human { execution, .. } => *execution,
+    });
     let run = store.write(&actor, false, |c| {
         crate::query::revalidate(c, id, selection_query)?;
         let current = c.issue(id)?;
@@ -768,10 +772,13 @@ fn execute(
                 .expect("replacement briefing instructions");
             match replacement {
                 Replacement::Human {
+                    execution,
                     previous,
                     wait_id,
                     revision,
                 } => {
+                    execution.require_current(c)?;
+                    execution.phase(c, "replacing", None)?;
                     c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
                 }
                 Replacement::Queue(request) => {
@@ -782,6 +789,9 @@ fn execute(
             c.claim(id, claim_opts)?;
         }
         let claim = c.active_claim(id)?.expect("new claim");
+        if let Some(execution) = reservation {
+            execution.phase(c, "replacing", Some(claim.id))?;
+        }
         let run = c.prepare_run(
             claim.id,
             RunOpts {
@@ -849,6 +859,9 @@ fn execute(
         ("title", title.to_owned()),
     ]);
     if !store.write(&actor, false, |c| {
+        if let Some(execution) = reservation {
+            execution.delivery(c, None)?;
+        }
         if !original_admission(c, &run)? {
             return Ok(false);
         }
@@ -958,6 +971,9 @@ fn execute(
     let mut sent = false;
     if launcher.is_rex() && plan.execution.send_briefing {
         std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
+        if let Some(execution) = reservation {
+            store.read(None, |c| execution.delivery(c, None))?;
+        }
         let record = store
             .read(None, |c| c.rex_run(&run.id))?
             .expect("started Rex run");
@@ -981,6 +997,7 @@ fn execute(
             launcher.send_retries,
             launcher.send_retry_delay,
             launcher.cwd.as_deref(),
+            reservation.map(|execution| (env, execution)),
         ) {
             Ok(result) => result,
             // A replacement already started. Report its identity even when

@@ -133,8 +133,10 @@ fn apply(c: &Ctx<'_>, change: Change, admission: Option<crate::gates::Admission>
         }
         Change::ChatReply { id, message } => {
             let id = c.resolve_id(&id)?;
+            let execution = c.reserve_execution(&id, trk_core::execution::Kind::Resume, None)?;
             let previous = c.latest_claim(&id)?.map(|claim| claim.id);
             let claim = c.resume_chat(&id, &message)?;
+            execution.release(c)?;
             Ok(
                 json!({"issue":id,"actor":claim.actor,"terminal":claim.terminal,
                 "claim":claim.id,"resumed_from":previous,"message":message,

@@ -566,6 +566,7 @@ fn collect_with_recovery(
     let age = older_than.map(parse_duration).transpose()?;
     let actor = env.actor()?;
     let mut store = env.store()?;
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
     let plans = store.write(actor, dry_run, |c| {
         let ids = if ids.is_empty() {
             let query = if sweep {
@@ -633,9 +634,11 @@ fn collect_with_recovery(
                 if !dry_run && !c.gc_reserve(&id, revision, pid)? {
                     return Ok(None);
                 }
-                Targets::load(c, &id, host).map(Some)
+                let execution = c.reserve_execution(&id, trk_core::execution::Kind::Gc, None)?;
+                execution.phase(c, "cleanup", None)?;
+                Ok(Some((Targets::load(c, &id, host)?, execution)))
             })?;
-            let Some(mut targets) = targets else {
+            let Some((mut targets, execution)) = targets else {
                 if !sweep {
                     results.push(IssueResult::skipped(id, "issue changed since gc planning"));
                 }
@@ -650,6 +653,7 @@ fn collect_with_recovery(
             result.gate_artifacts = targets.gate_artifacts;
             if !dry_run {
                 store.write(actor, false, |c| {
+                    execution.phase(c, "finished", None)?;
                     let current = c.issue_revision(&result.id)? == revision
                         && eligibility(c, &result.id, abandoned, age)?.is_none();
                     for payload in collection.recovery.receipts.drain(..) {
@@ -662,7 +666,7 @@ fn collect_with_recovery(
                             json!({"body": format!("trk gc: {}.", removed.join("; "))}),
                         )?;
                     }
-                    c.gc_finish(
+                    if !c.gc_finish(
                         &result.id,
                         pid,
                         current
@@ -670,8 +674,10 @@ fn collect_with_recovery(
                             && result.session_dir.collected()
                             && result.worktree.collected()
                             && result.branch.collected(),
-                    )?;
-                    Ok(())
+                    )? {
+                        return Err(Error::new(Code::Busy, "GC reservation changed"));
+                    }
+                    execution.release(c)
                 })?;
             }
             results.push(result);

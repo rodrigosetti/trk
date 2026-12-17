@@ -5,7 +5,7 @@
 //! leases and ownership. Reads use deferred transactions.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -183,6 +183,7 @@ impl Store {
         if create {
             let tx = conn.transaction()?;
             tx.execute_batch(include_str!("schema.sql"))?;
+            tx.execute_batch(include_str!("migration_v31.sql"))?;
             tx.execute_batch(&format!(
                 "CREATE VIEW ready AS SELECT i.* FROM issue i WHERE {}",
                 crate::query::ready_predicate()
@@ -192,6 +193,21 @@ impl Store {
             tx.commit()?;
         } else {
             validate_database(&conn, path)?;
+            if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? == 30 {
+                let backup = migration_backup(&conn, path)?;
+                let migrated = (|| -> Result<()> {
+                    let tx = conn.transaction()?;
+                    validate_database(&tx, path)?;
+                    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? == 30 {
+                        tx.execute_batch(include_str!("migration_v31.sql"))?;
+                        tx.pragma_update(None, "user_version", schema_version())?;
+                    }
+                    tx.commit()?;
+                    Ok(())
+                })();
+                finish_migration_backup(path, &backup, migrated.is_ok())?;
+                migrated?;
+            }
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -342,7 +358,7 @@ fn validate_database(conn: &Connection, path: &Path) -> Result<()> {
 
 /// Latest SQLite migration version supported by this binary; opens no database.
 pub fn schema_version() -> u32 {
-    30
+    31
 }
 
 // ----------------------------------------------------------------------
@@ -774,13 +790,89 @@ impl crate::query::QueryCtx for Ctx<'_> {
     }
 }
 
+const AUTOMATIC_BACKUP_LIMIT: usize = 5;
+
+fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
+    let directory = path.with_file_name("backups");
+    std::fs::create_dir_all(&directory)?;
+    let prefix = format!(
+        "{}.migration-",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let backup = directory.join(format!(
+        "{prefix}{:020}-{:016x}.db.attempt",
+        jiff::Timestamp::now().as_nanosecond(),
+        rand::random::<u64>()
+    ));
+    conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
+    Ok(backup)
+}
+
+fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Result<PathBuf> {
+    let directory = path.with_file_name("backups");
+    let prefix = format!(
+        "{}.migration-",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let pending = directory.join(format!("{prefix}pending.db"));
+    // Failed retries replace one recovery point without consuming history slots.
+    // Rename only after VACUUM completes, so a failed snapshot cannot replace it.
+    if !succeeded {
+        std::fs::rename(attempt, &pending)?;
+        return Ok(pending);
+    }
+    let backup = attempt.with_extension("");
+    std::fs::rename(attempt, &backup)?;
+    match std::fs::remove_file(&pending) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    // Only our timestamp/random names are eligible; manual backups stay intact.
+    let mut automatic = Vec::new();
+    for entry in std::fs::read_dir(&directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some((timestamp, random)) = name
+            .strip_prefix(&prefix)
+            .and_then(|name| name.strip_suffix(".db"))
+            .and_then(|name| name.split_once('-'))
+        else {
+            continue;
+        };
+        if timestamp.len() == 20
+            && timestamp.bytes().all(|b| b.is_ascii_digit())
+            && random.len() == 16
+            && random.bytes().all(|b| b.is_ascii_hexdigit())
+            && entry.file_type()?.is_file()
+        {
+            automatic.push(entry.path());
+        }
+    }
+    automatic.sort_unstable();
+    let mut remaining = automatic.len();
+    for old in &automatic {
+        if remaining <= AUTOMATIC_BACKUP_LIMIT {
+            break;
+        }
+        // Even if the clock moved backwards, keep the snapshot for this attempt.
+        if old != &backup {
+            std::fs::remove_file(old)?;
+            remaining -= 1;
+        }
+    }
+    Ok(backup)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ops::{ClaimOpts, NewIssue, WaitOpts};
     use crate::view::With;
     use rusqlite_migration::{M, MigrationDefinitionError, Migrations};
-    use std::path::PathBuf;
 
     // Frozen project migrations exercise disposable source fixtures only.
     // No runtime Store admission path may replay them into an installation.
@@ -874,83 +966,6 @@ mod tests {
         }
     }
 
-    const AUTOMATIC_BACKUP_LIMIT: usize = 5;
-
-    fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
-        let directory = path.with_file_name("backups");
-        std::fs::create_dir_all(&directory)?;
-        let prefix = format!(
-            "{}.migration-",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        );
-        let backup = directory.join(format!(
-            "{prefix}{:020}-{:016x}.db.attempt",
-            jiff::Timestamp::now().as_nanosecond(),
-            rand::random::<u64>()
-        ));
-        conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
-        Ok(backup)
-    }
-
-    fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Result<PathBuf> {
-        let directory = path.with_file_name("backups");
-        let prefix = format!(
-            "{}.migration-",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        );
-        let pending = directory.join(format!("{prefix}pending.db"));
-        // Failed retries replace one recovery point without consuming history slots.
-        // Rename only after VACUUM completes, so a failed snapshot cannot replace it.
-        if !succeeded {
-            std::fs::rename(attempt, &pending)?;
-            return Ok(pending);
-        }
-        let backup = attempt.with_extension("");
-        std::fs::rename(attempt, &backup)?;
-        match std::fs::remove_file(&pending) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        // Only our timestamp/random names are eligible; manual backups stay intact.
-        let mut automatic = Vec::new();
-        for entry in std::fs::read_dir(&directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let Some((timestamp, random)) = name
-                .strip_prefix(&prefix)
-                .and_then(|name| name.strip_suffix(".db"))
-                .and_then(|name| name.split_once('-'))
-            else {
-                continue;
-            };
-            if timestamp.len() == 20
-                && timestamp.bytes().all(|b| b.is_ascii_digit())
-                && random.len() == 16
-                && random.bytes().all(|b| b.is_ascii_hexdigit())
-                && entry.file_type()?.is_file()
-            {
-                automatic.push(entry.path());
-            }
-        }
-        automatic.sort_unstable();
-        let mut remaining = automatic.len();
-        for old in &automatic {
-            if remaining <= AUTOMATIC_BACKUP_LIMIT {
-                break;
-            }
-            // Even if the clock moved backwards, keep the snapshot for this attempt.
-            if old != &backup {
-                std::fs::remove_file(old)?;
-                remaining -= 1;
-            }
-        }
-        Ok(backup)
-    }
     fn migrations() -> [M<'static>; 29] {
         // Reserved version slots preserve rusqlite_migration's absolute numbering.
         // Admission rejects every pre-floor database; fresh installs use schema.sql.

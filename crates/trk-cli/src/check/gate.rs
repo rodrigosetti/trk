@@ -325,16 +325,7 @@ fn invoke(
         crate::env::clear_git_context(&mut command).env("TRK_HOME", &env.loc.home.dir);
     }
     interrupt.check()?;
-    let authorized = lock.start_checked(
-        &mut command,
-        (
-            gate.context["issue"]
-                .as_str()
-                .ok_or_else(|| invalid("missing trusted issue identity"))?,
-            &accepted.wait_id,
-        ),
-        deadline,
-    )?;
+    let authorized = lock.start_checked(&mut command, attempt, deadline)?;
     drop(command);
     let mut timed_out = !authorized;
     let status = loop {
@@ -580,10 +571,18 @@ pub(super) fn observe(
         && record.disposition.is_none()
     {
         if crate::gates::revalidate(env, issue, accepted, pinned).is_ok() {
-            return Ok(Some(record));
+            return store.write(actor, false, |c| {
+                if !lock.execution().current(c)? {
+                    return Ok(None);
+                }
+                lock.execution().phase(c, "observed", None)?;
+                Ok(Some(record))
+            });
         }
         let attempt = format!("attempt-{}", uuid::Uuid::new_v4());
         return store.write(actor, false, |c| {
+            lock.execution().require_current(c)?;
+            lock.execution().phase(c, "observed", None)?;
             c.record_gate_result(
                 &issue.id,
                 &accepted.wait_id,
@@ -598,6 +597,9 @@ pub(super) fn observe(
         });
     }
     let reservation = store.write(actor, false, |c| {
+        if !lock.execution().current(c)? {
+            return Ok(None);
+        }
         c.begin_gate_attempt(&issue.id, &accepted.wait_id)
     })?;
     let Some((attempt, started, fresh)) = reservation else {
@@ -634,6 +636,10 @@ pub(super) fn observe(
         )
     };
     store.write(actor, false, |c| {
+        if !lock.execution().current(c)? {
+            return Ok(None);
+        }
+        lock.execution().phase(c, "observed", None)?;
         c.record_attested_gate_result(
             &issue.id,
             &accepted.wait_id,

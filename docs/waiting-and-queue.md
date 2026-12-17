@@ -1052,27 +1052,55 @@ Three operating rules follow:
   timed-out command is a runner error. Gate timeouts are capped at acceptance
   by `[queue] timeout` (default `10m`).
 
-`trk queue run` owns each gate attempt's process group as well as the queue lock.
+`trk queue run` still admits one pass at a time. The watcher, local server and
+one-shot command use the same durable execution reservations. Stopping the
+server or disabling the queue does not grant permission to clear them.
+`trk queue list --json` shows `lock` (pass admission) separately from
+`executions` (`queue_executions` in `whoami`). Inspect the execution ID,
+generation, issue, accepted wait and revision, phase, attempt, claim, resource
+keys, start time, host, PID and birth, and active child group and birth.
+A null pass lock alone does not mean the resources are free.
+
+Each execution reserves its whole set at once. Gate, resume and cleanup
+exclude conflicting work on the issue and recorded session, including plain
+`send`. Unclassified handlers retain installation-wide exclusion. A landing
+and repository cleanup use the physical Git common directory identity across
+linked worktrees. A landing cannot be replaced, reopened or manually closed
+under a publishing broker. The reservation lasts through the durable result.
+
 On handler exit, timeout, SIGINT, SIGTERM or SIGHUP, it stops remaining group members
 (SIGTERM, then SIGKILL after two seconds) and reaps the child before releasing
 ownership. Interrupting the runner stops the pass/watch loop and leaves the
 interrupted issue waiting without recording a partial result. Handlers must not
 detach from their process group.
 
-After SIGKILL or a runner crash, a new runner reports busy while the previous runner
-or any live member of its recorded group survives. Once both are gone, it recovers
-automatically; zombie group members do not block recovery. A recycled PID is not a
-runner: elapsed process time from `ps` must establish that it started after the lock's
-`started_at`. Ambiguous/subsecond timing or failed probes retain ownership. Lock timestamps
-use physical time, independently of the issue clock (`TRK_NOW`).
-`trk whoami` shows `queue_running.pid`, `.host`, `.started_at` and `.pgid`.
-A different/unknown host or unavailable process information prevents automatic takeover.
+After SIGKILL or a runner crash, a new runner reports busy while the previous
+runner or any live member of its recorded group survives. Zombie group members
+cannot execute effects. Local execution owners are identified by kernel birth,
+not just PID. Older pass locks use physical elapsed time from `ps`. Unknown
+hosts, uncertain identity and failed probes prevent automatic takeover.
+Neither heartbeat expiry nor the issue clock (`TRK_NOW`) proves death.
+
+- `reserved` before an attempt can be admitted again after proven owner loss.
+  An interrupted journaled attempt is **not** a fresh attempt. A handler
+  without recovery support reports an interruption rather than running again.
+- `reconcile` holds the checkout for the same accepted landing, even between
+  passes. Run that gate again (or let the enabled queue do so). Only the
+  matching verified publication can produce a receipt. Unconfirmed publication
+  needs inspection, not another merge or verification. A durable observation
+  awaiting disposition is reused without invoking the handler.
+- For `delivering`, `replacing` or `cleanup` after a crash, inspect
+  `trk show ID --with notes,runs,claims`, the launcher and any surviving
+  processes and resources. A send may already have reached the session even
+  without a delivery receipt. Do **not** resend, start a second session, or
+  assume acknowledgement. These uncertain effects require human inspection
+  and unlock; unlocking does not replay or compensate them.
 
 Queue cleanup makes three attempts with 100ms then 200ms backoff (in addition to
 SQLite's busy timeout). If ownership still cannot be released, `--watch` exits
 non-zero instead of advertising a healthy watcher that cannot run conditions. A later
-pass can reclaim this process's own local lock only when no recorded condition group
-survives; a surviving or uncertain group retains ownership and stops the watcher.
+pass can reclaim an abandoned legacy lock from its own PID only if no group
+survives. A matching PID never authorizes taking a live execution reservation.
 
 For a stale lock that cannot recover automatically (for example, after a hostname change),
 a **human** can run `trk queue unlock`. First inspect the recorded holder and verify
@@ -1083,10 +1111,13 @@ and refuses agent actors with `not_permitted`; agents must ask the human, not im
 Unlock cannot be combined with an issue ID, `--all`, `--watch`, `--dry-run` or `--no-gc`.
 It runs no conditions and performs no GC. It displays the cleared holder and records a global
 `note` in `trk log`, attributed to the human, with `payload.queue_unlock` containing the
-holder's PID, host, timestamp and process group. JSON returns `unlocked` and `holder`.
-A changed holder is refused rather than clearing a new lock; an already unlocked queue
-returns `unlocked: false` without an audit event. Retry the original condition, resume or GC
-command after recovery.
+holder's PID, host, timestamp and process group. For execution reservations
+it also records `execution_unlock` on the issue. JSON returns `unlocked`,
+`holder` and the inspected `executions`. A changed holder or reservation is
+refused. New execution records require local evidence of death, including the
+child group; for a changed hostname restore access to the original host identity.
+Unlock never discards the checkout fence for pending landing reconciliation.
+An already unlocked queue returns `unlocked: false` without an audit event.
 
 ### Upgrade boundary
 

@@ -20,7 +20,7 @@ pub(super) fn identity(
     store: &trk_core::Store,
     checkout: Option<&Checkout>,
 ) -> Result<serde_json::Value> {
-    let (counts, lock, queue, repository) = store.read(None, |c| {
+    let (counts, lock, queue, repository, executions) = store.read(None, |c| {
         let repository = match checkout {
             None => serde_json::Value::Null,
             Some(checkout) => match c.repository_id(checkout)? {
@@ -34,7 +34,13 @@ pub(super) fn identity(
                 }
             },
         };
-        Ok((c.counts()?, c.check_lock()?, c.queue()?, repository))
+        Ok((
+            c.counts()?,
+            c.check_lock()?,
+            c.queue()?,
+            repository,
+            c.executions()?,
+        ))
     })?;
     let data = json!({
         "version": env!("TRK_VERSION"),
@@ -50,6 +56,7 @@ pub(super) fn identity(
         "install_source": install_source::status(&env.loc.home.dir),
         "issues": counts,
         "queue_running": lock.map(|(pid, host, started, pgid)| json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})),
+        "queue_executions": executions,
         "queue": queue,
     });
     Ok(data)

@@ -218,6 +218,9 @@ fn admit_shape(conn: &Connection, path: &Path, project: bool, version: i64) -> R
             )
         })?;
         expected.execute_batch(include_str!("schema.sql"))?;
+        if version >= 31 {
+            expected.execute_batch(include_str!("migration_v31.sql"))?;
+        }
         // Receipts appear on the first API write. Match their pinned DDL
         // (including WITHOUT ROWID), never SQL supplied by the snapshot.
         if conn

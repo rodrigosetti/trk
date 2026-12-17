@@ -35,6 +35,14 @@ impl Inventory {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut blockers = Vec::new();
+        if counts.contains_key("queue_execution") {
+            for id in strings(
+                db,
+                "SELECT execution_id FROM queue_execution ORDER BY generation",
+            )? {
+                blockers.push(format!("queue execution: {id}"));
+            }
+        }
         for (reason, sql) in [
             (
                 "live claim",

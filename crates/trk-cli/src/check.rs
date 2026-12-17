@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use trk_core::config::parse_duration;
 use trk_core::error::{Code, Error, Result};
+use trk_core::execution::{Execution, Kind};
 use trk_core::gate::GateOutcome;
 use trk_core::model::{ActorId, Issue, OnPass, State};
 use trk_core::ops::{CheckResult, CheckRun};
@@ -53,12 +54,14 @@ pub struct CheckArgs {
 
 const WATCH_PAUSE: &str = "30s";
 
-/// Owns both the queue lock and its current process group. Never release the
-/// durable ownership record until all live members of the group have stopped.
+/// Serial admission for this pass. The independent execution token, not the
+/// coordinator PID, authorizes each child, disposition and delivery.
 struct Lock<'a> {
     env: &'a Env,
     actor: String,
     pid: i64,
+    admitted_at: String,
+    execution: Option<Execution>,
     child: Option<Child>,
     release_attempted: bool,
     #[cfg(test)]
@@ -66,10 +69,39 @@ struct Lock<'a> {
 }
 
 impl Lock<'_> {
+    fn admitted(&self, c: &trk_core::Ctx<'_>) -> Result<()> {
+        if c.check_lock()?.is_none_or(|(pid, host, at, _)| {
+            pid != self.pid || host.as_deref() != hostname() || at != self.admitted_at
+        }) {
+            return Err(Error::new(Code::Busy, "queue admission changed"));
+        }
+        Ok(())
+    }
+
+    fn reserve(
+        &mut self,
+        store: &mut trk_core::Store,
+        issue: &str,
+        wait: &trk_core::waits::AcceptedWait,
+        timeout: i64,
+    ) -> Result<()> {
+        self.execution = Some(store.write(&self.actor, false, |c| {
+            self.admitted(c)?;
+            let execution = c.reserve_execution(issue, Kind::Gate, Some(wait))?;
+            c.check_lock_current(self.pid, hostname(), Some(issue), timeout)?;
+            Ok(execution)
+        })?);
+        Ok(())
+    }
+
+    fn execution(&self) -> &Execution {
+        self.execution.as_ref().expect("gate execution reserved")
+    }
+
     fn start_checked(
         &mut self,
         cmd: &mut Command,
-        (issue, wait_id): (&str, &str),
+        attempt: &str,
         deadline: Instant,
     ) -> std::io::Result<bool> {
         if Instant::now() >= deadline {
@@ -78,35 +110,38 @@ impl Lock<'_> {
         self.child = Some(cmd.spawn()?);
         let child = self.child.as_mut().unwrap();
         let pgid = i64::from(child.id());
+        let identity = trk_core::system::process_identity(pgid)
+            .ok_or_else(|| std::io::Error::other("cannot establish gate child birth"))?;
         // The shell waits on stdin. A crash before this commit closes the pipe
         // without authorizing any check side effects; afterwards recovery sees
         // the group even if this runner is killed before writing the token.
         self.env
             .store()
             .and_then(|mut s| {
+                s.conn().pragma_update(None, "synchronous", "FULL")?;
                 s.write(&self.actor, false, |c| {
-                    if c.accepted_wait(issue)?
-                        .is_none_or(|wait| wait.wait_id != wait_id)
-                    {
-                        return Err(Error::new(
-                            Code::InvalidState,
-                            "accepted gate changed before execution authorization",
-                        ));
-                    }
+                    self.admitted(c)?;
+                    self.execution().authorize(c, attempt, &identity)?;
                     c.check_lock_group(self.pid, Some(pgid))
                 })
             })
             .map_err(std::io::Error::other)?;
         #[cfg(test)]
         if let Some(hook) = self.after_authorization.take() {
-            hook(child.id());
+            hook(pgid as u32);
         }
         // Authorization may have waited on SQLite. Never release the barrier
         // using a budget sampled before that transaction.
         if Instant::now() >= deadline {
             return Ok(false);
         }
-        child.stdin.take().unwrap().write_all(b"run\n")?;
+        self.child
+            .as_mut()
+            .unwrap()
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"run\n")?;
         Ok(true)
     }
 
@@ -135,7 +170,13 @@ impl Lock<'_> {
         child.wait()?;
         self.env
             .store()
-            .and_then(|mut s| s.write(&self.actor, false, |c| c.check_lock_group(self.pid, None)))
+            .and_then(|mut s| {
+                s.write(&self.actor, false, |c| {
+                    self.admitted(c)?;
+                    self.execution().child_stopped(c, i64::from(pgid))?;
+                    c.check_lock_group(self.pid, None)
+                })
+            })
             .map_err(std::io::Error::other)?;
         self.child = None;
         Ok(())
@@ -148,6 +189,10 @@ impl Lock<'_> {
             let result = (|| {
                 self.finish()?;
                 self.env.store()?.write(&self.actor, false, |c| {
+                    self.admitted(c)?;
+                    if let Some(execution) = &self.execution {
+                        execution.release(c)?;
+                    }
                     c.check_lock_current(self.pid, hostname(), None, 0)?;
                     c.check_lock_release(self.pid)
                 })
@@ -185,6 +230,17 @@ impl Drop for Lock<'_> {
     }
 }
 
+/// A missing birth probe is not proof of death. The group is an independent
+/// witness: descendants can survive both the coordinator and their leader.
+fn stopped(execution: &Execution) -> bool {
+    use trk_core::system::{process_identity, process_liveness};
+    let owner = &execution.owner;
+    hostname() == Some(owner.host.as_str())
+        && (process_liveness(owner.pid) == Liveness::Gone
+            || process_identity(owner.pid).is_some_and(|p| p.birth != owner.birth))
+        && !execution.pgid.is_some_and(group_alive)
+}
+
 /// Take the lock only when the previous runner and its group are gone, or this
 /// serial runner owns an abandoned row with no surviving group.
 /// Unknown hosts or liveness failures conservatively retain ownership.
@@ -193,7 +249,8 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Lock<'a>, V
     let host = hostname();
     let mut store = env.store()?;
     loop {
-        let previous = store.read(None, |c| c.check_lock())?;
+        let (previous, executions) =
+            store.read(None, |c| Ok((c.check_lock()?, c.executions()?)))?;
         // Liveness probes may run ps. Never hold the SQLite writer while
         // waiting for an external command, even during stale-lock recovery.
         if let Some((p, h, started, pgid)) = &previous {
@@ -204,18 +261,33 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Lock<'a>, V
                 })));
             }
         }
+        let mut stale = Vec::new();
+        for execution in &executions {
+            if execution.phase == "reconcile" || execution.owner.kind == Kind::Send {
+                continue;
+            }
+            if execution.uncertain() || !stopped(execution) {
+                return Ok(Err(json!(execution)));
+            }
+            stale.push(execution);
+        }
         let taken = store.write(actor, false, |c| {
             if c.check_lock()? != previous {
-                return Ok(false);
+                return Ok(None);
+            }
+            for execution in &stale {
+                c.recover_execution(execution, false)?;
             }
             c.check_lock_take(pid, host)?;
-            Ok(true)
+            Ok(c.check_lock()?.map(|(_, _, started, _)| started))
         })?;
-        if taken {
+        if let Some(admitted_at) = taken {
             return Ok(Ok(Lock {
                 env,
                 actor: actor.to_string(),
                 pid,
+                admitted_at,
+                execution: None,
                 child: None,
                 release_attempted: false,
                 #[cfg(test)]
@@ -274,6 +346,9 @@ pub(crate) fn with_gc_lock<T>(
         }
         return f();
     }
+    let _guard = LOCAL_QUEUE
+        .try_lock()
+        .map_err(|_| busy(json!({"pid":std::process::id()})))?;
     let mut lock = lock(env, &actor)?.map_err(busy)?;
     let result = f();
     lock.release()?;
@@ -289,7 +364,7 @@ fn holder_alive(pid: i64, started: &str) -> bool {
     trk_core::system::process_started_before(pid, started)
 }
 
-fn group_alive(pgid: i64) -> bool {
+pub(crate) fn group_alive(pgid: i64) -> bool {
     match group_liveness(pgid) {
         Liveness::Gone => return false,
         Liveness::Unknown => return true,
@@ -303,11 +378,18 @@ fn group_alive(pgid: i64) -> bool {
     if !out.status.success() {
         return true;
     }
-    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+    let mut zombies = false;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
         let mut fields = line.split_whitespace();
-        fields.next().and_then(|s| s.parse::<i64>().ok()) == Some(pgid)
-            && !fields.next().is_some_and(|s| s.starts_with('Z'))
-    })
+        if fields.next().and_then(|s| s.parse::<i64>().ok()) == Some(pgid) {
+            if !fields.next().is_some_and(|s| s.starts_with('Z')) {
+                return true;
+            }
+            zombies = true;
+        }
+    }
+    // A truncated/empty process listing isn't evidence that the group exited.
+    !zombies && group_liveness(pgid) != Liveness::Gone
 }
 
 /// Signal handlers only set a flag; ordinary control flow owns all cleanup.
@@ -511,6 +593,8 @@ fn pass_locked(
 ) -> Result<std::result::Result<Pass, Value>> {
     let actor = env.actor()?.to_string();
     let mut store = env.store()?;
+    // Observations must be durable before applying a result or delivering it.
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
     let queue: Vec<Issue> = match &a.id {
         Some(id) => {
             let issue = store.read(None, |c| {
@@ -584,6 +668,7 @@ fn pass_locked(
     interrupt.check()?;
     let lock = queue_lock.as_mut().unwrap();
     let mut out = vec![];
+    let mut blocked = None;
     for i in &queue {
         interrupt.check()?;
         if executable
@@ -622,9 +707,18 @@ fn pass_locked(
         }
         let i = &current;
         let timeout_seconds = pinned.schedule.timeout_ms.div_ceil(1000) as i64;
-        store.write(&actor, false, |c| {
-            c.check_lock_current(lock.pid, hostname(), Some(&i.id), timeout_seconds)
-        })?;
+        if let Err(error) = lock.reserve(&mut store, &i.id, &accepted, timeout_seconds) {
+            if let Error::Coded(detail) = &error
+                && let Some(holder) = detail.detail.get("holder")
+            {
+                if a.id.is_some() {
+                    return Ok(Err(holder.clone()));
+                }
+                blocked.get_or_insert_with(|| holder.clone());
+                continue;
+            }
+            return Err(error);
+        }
         let started = Instant::now();
         let gate_record = gate::observe(
             gate::Observation {
@@ -664,9 +758,7 @@ fn pass_locked(
             },
         );
         let duration_ms = started.elapsed().as_millis() as u64;
-        store.write(&actor, false, |c| {
-            c.check_lock_current(lock.pid, hostname(), None, timeout_seconds)
-        })?;
+        let execution = lock.execution();
         interrupt.check()?;
         let pass_wake = gate_record.as_ref().is_some_and(|record| {
             matches!(&record.evidence, GateEvidence::Observation { observation }
@@ -712,6 +804,7 @@ fn pass_locked(
             && let Some(record) = &gate_record
         {
             let request = trk_core::ops::GateReplacement {
+                execution,
                 previous,
                 wait_id: &accepted.wait_id,
                 revision,
@@ -746,6 +839,10 @@ fn pass_locked(
         };
         let (mut result, mut recorded_revision) = store.write(journal_actor, false, |c| {
             let current_revision = c.issue_revision(&i.id)?;
+            execution.verify(c)?;
+            if replacement.is_none() && !execution.current(c)? {
+                return Ok((CheckResult::Skipped, current_revision));
+            }
             let result = match (replacement, &gate_record) {
                 (Some(result), Some(record)) => {
                     if c.record_gate_replacement(&record.result_id, result, &wake.detail)? {
@@ -763,6 +860,15 @@ fn pass_locked(
                 )?,
                 (_, None) => CheckResult::Skipped,
             };
+            match result {
+                CheckResult::PassWoken { claim } | CheckResult::Woken { claim } => {
+                    execution.phase(c, "delivering", Some(claim))?;
+                }
+                CheckResult::Passed if previous.is_some() => {
+                    execution.phase(c, "delivering", None)?
+                }
+                _ => execution.phase(c, "finished", None)?,
+            }
             Ok((result, c.issue_revision(&i.id)?))
         })?;
         if let CheckResult::PassWoken { claim } | CheckResult::Woken { claim } = result {
@@ -792,10 +898,19 @@ fn pass_locked(
                     ),
                 )
             };
-            match deliver_wake(&store, i, claim, session.as_ref(), &actor, source, &message) {
+            match deliver_wake(
+                &store,
+                execution,
+                claim,
+                session.as_ref(),
+                env,
+                source,
+                &message,
+            ) {
                 Err(problem) => {
                     wake = problem;
                     let reopened = store.write(&actor, false, |c| {
+                        execution.phase(c, "finished", Some(claim))?;
                         let reopened = c.check_wake_failed(&i.id, claim)?;
                         recorded_revision = c.issue_revision(&i.id)?;
                         Ok(reopened)
@@ -809,6 +924,7 @@ fn pass_locked(
                 Ok(()) => {
                     wake = delivered_wake();
                     store.write(&actor, false, |c| {
+                        execution.phase(c, "finished", Some(claim))?;
                         c.record_wait_delivery(
                             &i.id,
                             claim,
@@ -826,7 +942,8 @@ fn pass_locked(
                 i.id
             );
             if let Some(claim) = previous {
-                let _ = crate::run::notify_waiting_session(env, claim, &message);
+                store.read(None, |c| execution.verify(c))?;
+                let _ = crate::run::notify_waiting_session(env, execution, claim, &message);
             }
         }
         if result == CheckResult::Skipped {
@@ -843,6 +960,7 @@ fn pass_locked(
             };
         }
         store.write(journal_actor, false, |c| {
+            execution.phase(c, "finished", None)?;
             if !matches!(
                 result,
                 CheckResult::Replaced | CheckResult::PassReplaced | CheckResult::ReplacementFailed
@@ -856,8 +974,12 @@ fn pass_locked(
                     i.id
                 ));
             }
-            c.check_run_record(&i.id, result, &run, duration_ms, Some(&wake))
+            c.check_run_record(&i.id, result, &run, duration_ms, Some(&wake))?;
+            execution.release(c)?;
+            lock.admitted(c)?;
+            c.check_lock_current(lock.pid, hostname(), None, 0)
         })?;
+        lock.execution = None;
         let now = store.read(None, |c| c.issue(&i.id))?;
         out.push(CheckView {
             issue: i.id.clone(),
@@ -875,6 +997,11 @@ fn pass_locked(
                 },
             ),
         });
+    }
+    if out.is_empty()
+        && let Some(holder) = blocked
+    {
+        return Ok(Err(holder));
     }
     let gc = collect_gc.then(|| sweep(env, a)).flatten();
     Ok(Ok(Pass { results: out, gc }))
@@ -940,31 +1067,30 @@ fn delivered_wake() -> WakeDisposition {
 
 fn deliver_wake(
     store: &trk_core::Store,
-    issue: &Issue,
+    execution: &Execution,
     claim: i64,
     session: Option<&crate::run::WaitingSession>,
-    actor: &str,
+    env: &Env,
     source: &str,
     message: &str,
 ) -> std::result::Result<(), WakeDisposition> {
+    let issue = &execution.issue_id;
     let unchanged = store.read(None, |c| {
-        Ok(c.issue(&issue.id)?.state == State::Claimed
-            && c.active_claim(&issue.id)?
+        execution.verify(c)?;
+        Ok(c.issue(issue)?.state == State::Claimed
+            && c.active_claim(issue)?
                 .is_some_and(|active| active.id == claim))
     });
     if !matches!(unchanged, Ok(true)) {
         return Err(WakeDisposition {
             status: WakeStatus::Stale,
             detail: "The restored claim changed before delivery; no wake was sent.".into(),
-            next_action: Some(format!(
-                "Inspect `trk show {}` before further action.",
-                issue.id
-            )),
+            next_action: Some(format!("Inspect `trk show {issue}` before further action.")),
         });
     }
     session
         .expect("restoration requires selected session")
-        .deliver(&issue.id, source, actor, message)
+        .deliver(env, execution, source, message)
 }
 
 fn line(v: &CheckView, r: &Renderer) -> String {
@@ -1093,7 +1219,16 @@ pub fn unlock(env: &Env) -> Result<Out> {
         .with_hint("ask the human to inspect the holder and run `trk queue unlock`"));
     }
     let mut store = env.store()?;
-    let holder = store.read(None, |c| c.check_lock())?;
+    let (holder, executions) = store.read(None, |c| Ok((c.check_lock()?, c.executions()?)))?;
+    for execution in &executions {
+        if execution.phase != "reconcile" && !stopped(execution) {
+            return Err(Error::new(
+                Code::InvalidState,
+                "queue execution may still be running; unlock refused",
+            )
+            .with_detail("holder", json!(execution)));
+        }
+    }
     if let Some((pid, host, started, pgid)) = &holder
         && hostname().is_some_and(|here| host.as_deref() == Some(here))
         && (holder_alive(*pid, started) || pgid.is_some_and(group_alive))
@@ -1110,7 +1245,22 @@ pub fn unlock(env: &Env) -> Result<Out> {
         )
         .with_hint("stop the runner and its gate process group before unlocking"));
     }
-    let unlocked = store.write(actor, false, |c| c.check_lock_unlock(holder.as_ref()))?;
+    let unlocked = store.write(actor, false, |c| {
+        if c.executions()? != executions {
+            return Err(Error::new(
+                Code::InvalidState,
+                "queue executions changed; inspect again",
+            ));
+        }
+        let mut changed = c.check_lock_unlock(holder.as_ref())?;
+        for execution in &executions {
+            if execution.phase != "reconcile" {
+                c.recover_execution(execution, true)?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    })?;
     let holder = holder.map(|(pid, host, started, pgid)| {
         json!({
             "pid": pid, "host": host, "started_at": started, "pgid": pgid,
@@ -1121,22 +1271,26 @@ pub fn unlock(env: &Env) -> Result<Out> {
             "unlocked waiting queue (pid {}, host {}, since {}, pgid {})",
             h["pid"], h["host"], h["started_at"], h["pgid"],
         ),
+        None if unlocked => {
+            "recovered interrupted queue execution; inspect the issue before continuing".to_string()
+        }
         None => "waiting queue is not locked; nothing done".to_string(),
     };
     Ok(Out::Text(
         text,
-        json!({"unlocked": unlocked, "holder": holder}),
+        json!({"unlocked": unlocked, "holder": holder, "executions": executions}),
     ))
 }
 
 /// Read-only queue inspection, including human waits and independent lock status.
 pub fn list(env: &Env) -> Result<Out> {
     let store = env.store()?;
-    let (issues, queue, lock) = store.read(env.actor.as_deref(), |c| {
+    let (issues, queue, lock, executions) = store.read(env.actor.as_deref(), |c| {
         Ok((
             c.list("state=waiting", Some("next-run"), None)?,
             c.queue()?,
             c.check_lock()?,
+            c.executions()?,
         ))
     })?;
     let lock = lock.map(|(pid, host, started, pgid)| {
@@ -1158,6 +1312,20 @@ pub fn list(env: &Env) -> Result<Out> {
         ));
     } else {
         text.push_str("; unlocked\n");
+    }
+    for e in &executions {
+        text.push_str(&format!(
+            "{}  {:?} {} generation {} on {} pid {} pgid {:?} since {}: {:?}\n",
+            e.issue_id,
+            e.owner.kind,
+            e.phase,
+            e.generation,
+            e.owner.host,
+            e.owner.pid,
+            e.pgid,
+            e.owner.started_at,
+            e.owner.resources
+        ));
     }
     if issues.is_empty() {
         text.push_str("no waiting issues");
@@ -1185,7 +1353,7 @@ pub fn list(env: &Env) -> Result<Out> {
     }
     Ok(Out::Text(
         text,
-        json!({"issues": issues, "queue_runner": queue.runner, "queue": queue, "lock": lock}),
+        json!({"issues": issues, "queue_runner": queue.runner, "queue": queue, "lock": lock, "executions": executions}),
     ))
 }
 

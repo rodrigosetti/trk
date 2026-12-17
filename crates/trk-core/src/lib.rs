@@ -8,6 +8,7 @@ pub mod context;
 pub mod dashboard;
 pub mod epic;
 pub mod error;
+pub mod execution;
 pub mod gate;
 pub mod import_plan;
 pub mod import_snapshot;

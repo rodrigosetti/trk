@@ -176,6 +176,7 @@ impl Ctx<'_> {
                 SELECT 1 FROM issue i WHERE i.repository_id = ?1
                 AND (EXISTS (SELECT 1 FROM claim c WHERE c.issue_id = i.id AND c.released_at IS NULL)
                      OR EXISTS (SELECT 1 FROM check_lock l WHERE l.current_issue_id = i.id)
+                     OR EXISTS (SELECT 1 FROM queue_execution x WHERE x.issue_id = i.id)
                      OR (i.state = 'waiting' AND 'gated' = (
                          SELECT json_extract(w.snapshot, '$.kind') FROM accepted_wait w
                          WHERE w.issue_id = i.id ORDER BY w.revision DESC LIMIT 1
@@ -234,6 +235,7 @@ impl Ctx<'_> {
         let retained: bool = self.conn.query_row(
             "SELECT EXISTS (
                 SELECT 1 FROM check_lock WHERE current_issue_id = ?1
+                UNION ALL SELECT 1 FROM queue_execution WHERE issue_id = ?1
                 UNION ALL
                 SELECT 1 FROM run r LEFT JOIN run_session s ON s.run_id = r.id
                 WHERE r.issue_id = ?1 AND (r.ended_at IS NULL OR (s.revoked = 0 AND s.pid IS NOT NULL)

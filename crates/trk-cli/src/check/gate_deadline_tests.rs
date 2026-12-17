@@ -113,6 +113,7 @@ send = ["/usr/bin/true", "{name}", "{text}"]
     };
     let interrupt = Interrupt::new().unwrap();
     let mut lock = super::super::lock(&env, ACTOR).unwrap().unwrap();
+    lock.reserve(&mut store, &id, &accepted, 1).unwrap();
     let deadline = Instant::now() + Duration::from_secs(1);
     let pgid = Arc::new(AtomicUsize::new(0));
     let child_pgid = Arc::clone(&pgid);
@@ -157,6 +158,7 @@ send = ["/usr/bin/true", "{name}", "{text}"]
 
     // A fresh queue owner must be able to authorize and finish an in-budget check.
     let mut next = super::super::lock(&env, ACTOR).unwrap().unwrap();
+    next.reserve(&mut store, &id, &accepted, 2).unwrap();
     let output = invoke(
         &context,
         &mut next,

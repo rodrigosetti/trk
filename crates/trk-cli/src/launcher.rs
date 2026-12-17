@@ -575,7 +575,7 @@ pub struct Output {
     pub text: String,
 }
 
-fn template_command(
+pub(crate) fn template_command(
     tmpl: &[String],
     vars: &BTreeMap<&str, String>,
     cwd: Option<&Path>,
@@ -598,6 +598,10 @@ pub fn capture(
 ) -> Result<Output> {
     let mut command = template_command(tmpl, vars, cwd)?;
     let out = command.output().map_err(|e| command_error(&command, e))?;
+    Ok(captured(out))
+}
+
+pub(crate) fn captured(out: std::process::Output) -> Output {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut text = stdout.trim().to_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -607,11 +611,11 @@ pub fn capture(
         }
         text.push_str(stderr.trim());
     }
-    Ok(Output {
+    Output {
         success: out.status.success(),
         stdout,
         text,
-    })
+    }
 }
 
 fn command_error(command: &Command, error: std::io::Error) -> Error {

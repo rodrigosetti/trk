@@ -189,6 +189,7 @@ pub enum CheckResult {
 /// Admission fence for an exact queue wake. The caller holds the queue lock and
 /// has confirmed locally that the tracked original is gone.
 pub struct GateReplacement<'a> {
+    pub execution: &'a crate::execution::Execution,
     pub previous: &'a Claim,
     pub wait_id: &'a str,
     pub revision: i64,
@@ -914,7 +915,18 @@ impl Ctx<'_> {
     }
 
     pub fn claim(&self, id: &str, opts: ClaimOpts) -> Result<Claim> {
-        self.claim_with_lineage(id, opts, None)
+        let issue = self.resolve_id(id)?;
+        if self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM queue_execution WHERE issue_id=?1
+             AND phase IN ('delivering','replacing','cleanup'))",
+            [&issue],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(
+                Error::new(Code::Busy, "session delivery or cleanup is reserved").with_issue(issue),
+            );
+        }
+        self.claim_with_lineage(&issue, opts, None)
     }
 
     fn claim_with_lineage(
@@ -1184,6 +1196,7 @@ impl Ctx<'_> {
             .with_detail("allowed", json!(CLOSE_REASONS)));
         }
         let forced = self.claimant_check(&issue, &claim, force, "close")?;
+        self.guard_publication(&id)?;
         if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
             self.note(&id, n, None)?;
         }
@@ -1233,6 +1246,7 @@ impl Ctx<'_> {
         let mut issue = self.issue(&id)?;
         let claim = self.active_claim(&id)?;
         self.agent_gate(&id, &claim)?;
+        self.guard_publication(&id)?;
         // An imported wait has evidence, not a session. Replacing it in place
         // would let a new executable gate inherit the historical claim/worktree.
         if issue.state == State::Waiting
@@ -1427,8 +1441,10 @@ impl Ctx<'_> {
         if !matches!(issue.state, State::Waiting | State::Closed) {
             return Err(self.invalid_state(&issue, "only waiting or closed issues can be reopened"));
         }
+        self.guard_publication(&id)?;
         let reserved: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM gc_reservation WHERE issue_id = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM gc_reservation WHERE issue_id = ?1
+             UNION ALL SELECT 1 FROM queue_execution WHERE issue_id=?1 AND phase='cleanup')",
             [&id],
             |r| r.get(0),
         )?;
@@ -1463,6 +1479,7 @@ impl Ctx<'_> {
         allow_pass_wake: bool,
     ) -> Result<Claim> {
         self.resume_human_gate(id)?;
+        self.guard_publication(id)?;
         if message.trim().is_empty() {
             return Err(bad_args("resume needs a nonempty human message"));
         }
@@ -1571,7 +1588,7 @@ impl Ctx<'_> {
         };
         human.ensure_actor(&human.actor_str(), None)?;
         human.reopen(id, None)?;
-        let claim = self.claim(id, opts)?;
+        let claim = self.claim_with_lineage(id, opts, None)?;
         human.event(
             Some(id),
             "note",
@@ -1612,10 +1629,10 @@ impl Ctx<'_> {
             .with_issue(id)
         };
         let local = crate::system::hostname();
+        request.execution.require_current(self)?;
         if local.is_none()
-            || self.check_lock()?.is_none_or(|(pid, host, _, pgid)| {
-                pid != i64::from(std::process::id()) || host.as_deref() != local || pgid.is_some()
-            })
+            || request.execution.issue_id != *id
+            || request.execution.owner.wait_id.as_deref() != Some(request.wait_id)
         {
             return Err(Error::new(
                 Code::Busy,
@@ -1623,6 +1640,7 @@ impl Ctx<'_> {
             )
             .with_issue(id));
         }
+        request.execution.phase(self, "replacing", None)?;
         let (accepted, record) = self
             .current_gate_result(id, request.result_id)?
             .ok_or_else(refused)?;
