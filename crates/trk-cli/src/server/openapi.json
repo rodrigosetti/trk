@@ -64,7 +64,7 @@
     "/api/v1/automation": {
       "get": {
         "operationId": "automation", "summary": "Paired human only. Read installation-wide intent, liveness and selection without enabling or running anything.",
-        "responses": {"200": {"description": "Serial schedule and latest 20 gate attempts, including incomplete attempts. Revisions are opaque and target-specific.", "content": {"application/json": {"schema": {
+        "responses": {"200": {"description": "Gate schedule and latest 20 gate attempts, including incomplete attempts. Revisions are opaque and target-specific.", "content": {"application/json": {"schema": {
           "type": "object", "required": ["revision", "queue", "pause", "no_gc", "schedule", "attempts", "workers"], "properties": {
             "revision": {"type": "string"}, "pause": {"type": "string"}, "no_gc": {"type": "boolean"},
             "queue": {"allOf": [{"$ref": "#/components/schemas/AutomationState"}], "properties": {

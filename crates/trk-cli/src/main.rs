@@ -758,7 +758,7 @@ enum QueueCmd {
         #[arg(short = 'n', long, default_value_t = 20)]
         lines: usize,
     },
-    /// Observe due named gates serially
+    /// Observe due named gates within the installation's concurrency limits
     Run {
         /// Observe this issue's named gate, respecting its replay policy
         #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]

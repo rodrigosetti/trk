@@ -154,6 +154,9 @@ impl Default for WaitSection {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CheckSection {
+    /// Maximum simultaneous gates across the installation, separate from worker slots.
+    pub concurrency: usize,
+    pub pools: QueuePools,
     /// How often a waiting condition runs when it does not say, e.g. "5m".
     pub interval: String,
     /// How long one condition may run before it counts as an error, e.g. "10m".
@@ -174,12 +177,32 @@ pub struct CheckSection {
 impl Default for CheckSection {
     fn default() -> Self {
         CheckSection {
+            concurrency: 8,
+            pools: QueuePools::default(),
             interval: default_check_interval(),
             timeout: default_check_timeout(),
             max_wakes: default_max_wakes(),
             start_if_gone: true,
             gc: default_check_gc(),
             gc_grace: default_gc_grace(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(default)]
+pub struct QueuePools {
+    pub build: usize,
+    pub github: usize,
+    pub production: usize,
+}
+
+impl Default for QueuePools {
+    fn default() -> Self {
+        Self {
+            build: 2,
+            github: 4,
+            production: 2,
         }
     }
 }

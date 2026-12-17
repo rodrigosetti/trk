@@ -6,6 +6,7 @@
 //! replace whole lists. No arbitrary TOML/JSON merge participates in resolution.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use super::graph::{ImportGraph, SourceLocation};
 use super::{Name, settings};
@@ -77,6 +78,20 @@ impl EffectiveSettings {
             effective.capacity.slots = Some(slots);
             effective.record(installation, &["capacity", "slots"]);
         }
+        let queue = &installation.manifest(&installation.root).queue;
+        if let Some(limit) = queue.concurrency {
+            effective.queue.concurrency = Some(limit);
+            effective.record(installation, &["queue", "concurrency"]);
+        }
+        macro_rules! apply_pools {
+            ($($pool:ident),+) => {
+                $(if let Some(limit) = queue.pools.$pool {
+                    effective.queue.pools.$pool = Some(limit);
+                    effective.record(installation, &["queue", "pools", stringify!($pool)]);
+                })+
+            };
+        }
+        apply_pools!(build, github, production);
         for (name, worker) in &project.manifest(&project.root).workers {
             effective.workers.insert(name.clone(), worker.clone());
             effective.record(project, &["workers", name.as_str()]);
@@ -105,6 +120,12 @@ impl EffectiveSettings {
                 chat_resume: Some(wait.chat_resume),
             },
             queue: settings::Queue {
+                concurrency: NonZeroUsize::new(queue.concurrency),
+                pools: settings::QueuePools {
+                    build: NonZeroUsize::new(queue.pools.build),
+                    github: NonZeroUsize::new(queue.pools.github),
+                    production: NonZeroUsize::new(queue.pools.production),
+                },
                 interval: Some(queue.interval),
                 timeout: Some(queue.timeout),
                 max_wakes: Some(queue.max_wakes),
@@ -143,6 +164,13 @@ impl EffectiveSettings {
             };
         }
         fields!(mark_builtin);
+        mark_builtin!(queue, concurrency);
+        for pool in ["build", "github", "production"] {
+            effective.provenance.insert(
+                path(&["queue", "pools", pool]),
+                vec![SettingOrigin::Builtin],
+            );
+        }
         mark_builtin!(capacity, slots);
         effective
             .provenance

@@ -41,6 +41,10 @@ pub struct Wait {
 #[serde(default, deny_unknown_fields)]
 pub struct Queue {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<std::num::NonZeroUsize>,
+    #[serde(skip_serializing_if = "QueuePools::is_empty")]
+    pub pools: QueuePools,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub interval: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
@@ -52,6 +56,23 @@ pub struct Queue {
     pub gc: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gc_grace: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct QueuePools {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<std::num::NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<std::num::NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub production: Option<std::num::NonZeroUsize>,
+}
+
+impl QueuePools {
+    pub(super) fn is_empty(&self) -> bool {
+        self.build.is_none() && self.github.is_none() && self.production.is_none()
+    }
 }
 
 /// Installation-wide limit on outstanding worker attempts, across all scopes.

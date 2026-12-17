@@ -9,7 +9,7 @@ SQLite database**. `trk` is a Rust CLI for people and coding agents. No server,
 repository registration or agent harness is needed to file work.
 
 An issue can belong to one checkout or none. Both kinds share a dependency
-graph, a dashboard and a serialized waiting queue. `trk run` can claim ready
+graph, a dashboard and one waiting queue for concurrent gates. `trk run` can claim ready
 work and launch an agent in the workspace its workflow requires.
 
 `trk dashboard` opens the [live local web console](docs/install-upgrade.md#try-the-web-dashboard).

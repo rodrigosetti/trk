@@ -84,6 +84,11 @@ if e['recovery']:
     sys.exit(0)
 with open('executions', 'a') as f: f.write(e['attempt_id'] + '\n')
 mode = (p / 'mode').read_text()
+if mode == 'overlap':
+    deadline = time.monotonic() + 6
+    while len((p / 'executions').read_text().splitlines()) < 2:
+        if time.monotonic() >= deadline: sys.exit('second probe never entered')
+        time.sleep(0.02)
 if mode == 'timeout': time.sleep(5)
 if mode == 'overflow': print('x' * 17000); sys.exit(0)
 if mode == 'revoked': sys.exit(3)
@@ -298,6 +303,50 @@ fn opt_in_immutable_readonly_observation_wakes_once_without_credentials() {
 }
 
 #[test]
+fn isolated_probes_overlap_with_distinct_receipts_and_wakes() {
+    let mut f = Fixture::new();
+    f.write("mode", "overlap");
+    f.accept();
+    let first = f.wait_id();
+    f.id = f.ok(&["create", "Other probe"])["id"]
+        .as_str()
+        .unwrap()
+        .into();
+    f.store()
+        .write(ACTOR, false, |c| {
+            c.claim(
+                &f.id,
+                ClaimOpts {
+                    terminal: Some("other-probe".into()),
+                    host: trk_core::system::hostname().map(str::to_owned),
+                    launcher: Some("fixture".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    f.accept();
+    let second = f.wait_id();
+    let pass = f.ok(&["queue", "run", "--no-gc"]);
+    let results = pass["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "{pass}");
+    assert!(
+        results.iter().all(|r| r["result"] == "pass_woken"),
+        "{pass}"
+    );
+    let calls = f.executions();
+    assert_eq!(calls.lines().count(), 2);
+    for wait in [first, second] {
+        let attempt = f.result(&wait)["attempt_id"].as_str().unwrap().to_owned();
+        let receipt: Value =
+            serde_json::from_slice(&std::fs::read(f.path(&format!("{attempt}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(receipt["wait_id"], wait);
+        assert_eq!(receipt["attempt_id"], attempt);
+    }
+}
+
+#[test]
 fn pending_authorizes_only_scheduled_new_attempt_with_new_identity() {
     let f = Fixture::new();
     f.write("mode", "pending");
@@ -330,6 +379,12 @@ fn pending_authorizes_only_scheduled_new_attempt_with_new_identity() {
     }
     assert!(!text.contains("residual-secret-token"), "{text}");
     assert_eq!(f.run(NOW)["results"], json!([]));
+    for flag in [&*f.id, "--all"] {
+        assert_eq!(
+            f.ok(&["queue", "run", flag, "--dry-run", "--no-gc"])["results"],
+            json!([])
+        );
+    }
     assert_eq!(
         f.ok(&["queue", "run", "--all", "--no-gc"])["results"],
         json!([])

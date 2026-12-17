@@ -55,16 +55,19 @@ export interface Worker extends Intent {
   selection: { decision: string; issues: string[]; error: { message: string } | null };
   rex_profiles: string[]; destination: { profile: string | null; session_id: string } | null;
 }
+interface RunningCheck {
+  issue_id: string; wait_id: string | null; started_at: string | null;
+}
 export interface Automation {
   revision: string; pause: string; no_gc: boolean;
   queue: Intent & {
     runner: { pid: number; host: string | null; next_pass_at: string | null; last_pass_finished_at: string | null;
-      current_issue_id: string | null; current_started_at: string | null } | null;
+      running: RunningCheck[] } | null;
     supervisor: { pid: number; host: string } | null;
   };
   workers: Worker[];
-  schedule: { issue: string; title: string; wait_id: string; gate: string; phase: string; position: number | null;
-    next_run_at: string | null; started_at: string | null; eta_at: string | null; interval_seconds: number; timeout_ms: number }[];
+  schedule: { issue: string; title: string; wait_id: string; gate: string; phase: string;
+    next_run_at: string | null; started_at: string | null; interval_seconds: number; timeout_ms: number }[];
   attempts: { issue: string; gate: string; wait_id: string; attempt_id: string; started_at: string;
     result: { result_id: string; finished_at: string; evidence: Result['evidence'];
       disposition: { disposition: string; detail: string } | null; wake: { status: string; detail: string } | null } | null }[];
@@ -77,7 +80,7 @@ export interface Snapshot {
   epics_by_repository: Record<string, string[]>;
   queue: {
     status: string; enabled: boolean; last_failure: unknown;
-    runner: { busy: boolean; current_issue_id: string | null; next_pass_at: string | null } | null;
+    runner: { busy: boolean; running: RunningCheck[]; next_pass_at: string | null } | null;
   };
   workers: { worker: string; intent: string; status: string; occupied: number; slots: number | null; next_action: string }[];
   activity: Activity[];

@@ -80,7 +80,7 @@ impl EmbeddedBundle {
     }
 }
 
-pub trait ResourceProvider {
+pub trait ResourceProvider: Sync {
     fn bundle(&self, identifier: &str) -> Option<&EmbeddedBundle>;
 }
 

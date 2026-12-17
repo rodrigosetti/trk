@@ -24,7 +24,7 @@ A turn ends by closing the issue, releasing it back to **open** for another sess
 or leaving it **waiting** for a merge, review, decision or other prerequisite.
 Waiting ends the claim, not necessarily the session. Choose a manual wait for
 a human decision or an eligible named gate. One installation-wide queue runs
-due gates serially using each wait's accepted context; manual waits never
+compatible due gates concurrently in each wait's accepted context; manual waits never
 execute. See [waiting and queue](waiting-and-queue.md).
 
 The standard `local` and `github` compositions select `change` with a repository
@@ -122,7 +122,7 @@ reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a c
 managed session reacquire its old authority.
 
 For structured results, pass `--json` (or `--format pretty|json|jsonl` to choose
-a format). The [JSON API](json.md) uses `schema_version: 12`; command errors
+a format). The [JSON API](json.md) uses `schema_version: 13`; command errors
 include a stable `code`, an optional `hint`, and exit codes 1–5. Parser errors,
 help, SVG graphs, raw queue logs and watch progress are not JSON envelopes.
 

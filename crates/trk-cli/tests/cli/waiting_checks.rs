@@ -808,7 +808,7 @@ fn busy_watcher_picks_up_due_work_promptly_after_queue_is_released() {
             .unwrap()
     });
     let running = check_watch::snapshot(&e, holder.child.id(), true);
-    assert_eq!(running["current_issue_id"], owner);
+    assert_eq!(running["running"][0]["issue_id"], owner);
     e.waiting("Queued behind holder", "touch \"$TRK_REPO/queued-started\"");
     let marker = e.repo().join("queued-started");
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -843,8 +843,8 @@ fn schedule_without_runner_is_read_only_and_excludes_human_waits() {
     let e = Env::new();
     let empty = e.ok(&["queue", "schedule"]);
     assert_eq!(empty["at"], "2026-11-20T10:00:00Z");
-    assert!(empty["runner"].is_null() && empty["running"].is_null());
-    for field in ["queued", "scheduled", "stalled"] {
+    assert!(empty["runner"].is_null());
+    for field in ["running", "queued", "scheduled", "stalled"] {
         assert_eq!(empty[field], serde_json::json!([]));
     }
     assert!(schedule_text(&e).contains("no runner"));
@@ -868,7 +868,8 @@ fn schedule_without_runner_is_read_only_and_excludes_human_waits() {
     };
     let before = version();
     let schedule = e.ok(&["queue", "schedule"]);
-    assert!(schedule["runner"].is_null() && schedule["running"].is_null());
+    assert!(schedule["runner"].is_null());
+    assert_eq!(schedule["running"], serde_json::json!([]));
     assert_eq!(schedule["queued"], serde_json::json!([]));
     assert_eq!(schedule["stalled"].as_array().unwrap().len(), 1);
     assert_eq!(schedule["stalled"][0]["issue"], due);
@@ -911,7 +912,7 @@ fn schedule_without_runner_is_read_only_and_excludes_human_waits() {
 }
 
 #[test]
-fn schedule_idle_watcher_uses_shared_positions_and_deterministic_etas() {
+fn schedule_idle_watcher_displays_priority_order_without_promising_start_times() {
     let e = Env::new();
     let low = e.create(&["Low priority", "--priority", "p3"]);
     let high = e.create(&["High priority", "--priority", "p0"]);
@@ -938,19 +939,22 @@ fn schedule_idle_watcher_uses_shared_positions_and_deterministic_etas() {
     assert_eq!(schedule["runner"]["busy"], false);
     assert_eq!(schedule["runner"]["pause_seconds"], 60);
     assert_eq!(schedule["runner"]["next_pass_at"], next.to_string());
-    assert!(schedule["running"].is_null());
+    assert_eq!(schedule["running"], serde_json::json!([]));
     assert_eq!(schedule["queued"].as_array().unwrap().len(), 2);
     for (index, id) in [&high, &low].into_iter().enumerate() {
         let check = &schedule["queued"][index];
         assert_eq!(check["issue"], *id);
         assert_eq!(check["phase"], "queued");
-        assert_eq!(check["queue_position"], index + 1);
+        assert!(check["queue_position"].is_null());
+        assert!(check["eta_at"].is_null());
         assert!(check["elapsed_ms"].is_null());
         assert_schedule_waiting(&e, check);
     }
-    assert_eq!(schedule["queued"][0]["eta_at"], "2026-11-20T10:01:00Z");
-    assert_eq!(schedule["queued"][1]["eta_at"], "2026-11-20T10:01:30Z");
     let pretty = schedule_text(&e);
+    assert!(
+        !pretty.contains("POSITION") && !pretty.contains("ETA"),
+        "{pretty}"
+    );
     for text in [
         "Queued",
         &pid.to_string(),
@@ -988,28 +992,29 @@ fn schedule_busy_one_shot_reports_elapsed_and_leaves_queued_checks_alone() {
         "Queued check",
         "touch \"$TRK_REPO/queued-schedule-must-not-run\"",
     );
-    let store =
-        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
-    // Seed a physical start two seconds ago without sleeping. The frozen issue
-    // clock predates this runner and must not make its elapsed time zero.
-    let started = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(2)).to_string();
-    store
-        .conn()
-        .execute("UPDATE check_lock SET current_started_at = ?1", [&started])
-        .unwrap();
+    // Elapsed time must be physical, not relative to the frozen issue clock.
+    let before = jiff::Timestamp::now().as_millisecond();
     let schedule = e.ok(&["queue", "schedule"]);
+    let after = jiff::Timestamp::now().as_millisecond();
     assert_eq!(schedule["runner"]["pid"], runner.child.id());
     assert_eq!(schedule["runner"]["busy"], true);
-    assert_eq!(schedule["running"]["issue"], running);
-    assert_eq!(schedule["running"]["phase"], "running");
-    assert!(schedule["running"]["elapsed_ms"].as_u64().unwrap() >= 2000);
-    assert_eq!(schedule["running"]["started_at"], started);
+    assert_eq!(schedule["running"].as_array().unwrap().len(), 1);
+    let check = &schedule["running"][0];
+    assert_eq!(check["issue"], running);
+    assert_eq!(check["phase"], "running");
+    assert_eq!(
+        check["started_at"],
+        schedule["runner"]["running"][0]["started_at"]
+    );
+    let started: jiff::Timestamp = check["started_at"].as_str().unwrap().parse().unwrap();
+    let measured = started.as_millisecond() + check["elapsed_ms"].as_i64().unwrap();
+    assert!((before..=after).contains(&measured));
     assert_eq!(schedule["queued"][0]["issue"], queued);
-    assert_eq!(schedule["queued"][0]["queue_position"], 1);
-    assert!(schedule["queued"][0]["eta_at"].as_str().is_some());
+    assert!(schedule["queued"][0]["queue_position"].is_null());
+    assert!(schedule["queued"][0]["eta_at"].is_null());
     assert_eq!(schedule["scheduled"][0]["issue"], future);
-    assert!(schedule["scheduled"][0]["eta_at"].as_str().is_some());
-    assert_schedule_waiting(&e, &schedule["running"]);
+    assert!(schedule["scheduled"][0]["eta_at"].is_null());
+    assert_schedule_waiting(&e, check);
     assert_schedule_waiting(&e, &schedule["queued"][0]);
     assert_schedule_waiting(&e, &schedule["scheduled"][0]);
     let pretty = schedule_text(&e);

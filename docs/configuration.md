@@ -149,7 +149,7 @@ credential variables.
 The operator must separately enforce the credential-free guest boundary; see
 [waiting and queue](waiting-and-queue.md#opt-in-isolated-production-observations).
 
-`[queue]` controls one serialized queue for the whole installation, not a
+`[queue]` controls one concurrent queue for the whole installation, not a
 watcher per repository. `trk list`, `trk sessions` and `trk queue schedule`
 span associated and independent work. Use `trk list --repo PATH` to filter
 by checkout or `trk list repo=none` for independent issues. Filters do not
@@ -157,12 +157,21 @@ remove other issues from blocker evaluation.
 
 | Queue setting | Default, also when omitted | Meaning |
 | --- | --- | --- |
+| `[queue] concurrency` | `8` | Maximum simultaneous gates. Above one, reserve one slot for timers. Independent of worker slots. |
+| `[queue.pools] build` | `2` | Concurrent standard local landings; only one per Git common directory |
+| `[queue.pools] github` | `4` | Concurrent standard PR observations |
+| `[queue.pools] production` | `2` | Concurrent standard isolated production observations |
 | `[queue] interval` | `"5m"` | Default interval between repeating gate checks |
 | `[queue] timeout` | `"10m"` | Maximum gate-attempt duration; a gate or isolated executor may impose a lower limit |
 | `[queue] max_wakes` | `5` | Maximum failed-condition wakes across a session and its automatic replacements; `0` disables failure wakes, not successful continuations |
 | `[queue] start_if_gone` | `true` | When a gate requests a wake, start a tracked replacement only for a confirmed-gone local session. Set `false` to reopen instead. Does not affect `trk resume`. |
 | `[queue] gc` | `true` | Automatically clean up closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
 | `[queue] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
+
+All four concurrency limits are positive integers. Pools share the global
+limit; larger pools do not raise it. A global limit of `1` runs everything
+serially. Custom and unrecognized handlers run alone. See
+[admission order and isolation](waiting-and-queue.md#landing-and-running-the-queue).
 
 ### Project-approved tags
 

@@ -90,7 +90,7 @@ rendering; missing `dot` gives an install hint without clobbering an image.
 
 ## The issue object
 
-`trk show <ID> --json` returns the issue in `data` (`schema_version: 12`).
+`trk show <ID> --json` returns the issue in `data` (`schema_version: 13`).
 Multiple IDs return an array. Read `id` as a string, not a number or path.
 With `--mentions`, `mentions.description`, `mentions.answers` and
 `mentions.notes` identify references in the returned text. `start` and `end`
@@ -157,7 +157,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk queue status [--json]` | Read-only intent, observed status, runner and diagnostics; available to all actors |
 | `trk queue log [-f or --follow] [-n N or --lines N]` | Show the last 20 log lines by default, optionally following output |
 | `trk queue unlock` | Human-only audited stale-lock recovery; runs no conditions or GC |
-| `trk queue run [ID] [--all] [--watch [PAUSE]] [--dry-run] [--no-gc]` | Run gated waits serially across the installation, then optionally clean up closed-as-done resources. Watch is human-only. |
+| `trk queue run [ID] [--all] [--watch [PAUSE]] [--dry-run] [--no-gc]` | Run compatible gates concurrently across the installation, then optionally clean up closed-as-done resources. Watch is human-only. |
 | `trk note <ID> [TEXT or -] [--amends SEQ]` | Append a note |
 | `trk dep add <ID> --blocks <ID>`, `trk dep remove <ID> --blocks <ID>` | Add/remove blocker edges; use `--blocked-by` for the mirrored direction |
 | `trk link <ID> <URL> [-l LABEL]`, `trk unlink <ID> <URL>` | Attach or remove an http(s) address the dashboard opens (a pull request, a preview) |
@@ -347,7 +347,7 @@ bound PR without granting merge authority. Do not substitute shell recipes.
 Observations, wait/result identity, completion receipts and claim-bound delivery
 are distinct. Read-only views never rerun providers to reconstruct evidence.
 
-One queue runs gates serially across the installation; each wait retains its own
+One queue admits independent gates concurrently; each wait retains its own
 accepted execution context. Human-only `trk queue start` activates the local
 server's queue, starting the server if needed. It normally returns after
 watcher registration, but can succeed with only a live supervisor during startup
@@ -402,23 +402,20 @@ control files are local runtime state.
 `trk queue schedule` inspects the shared dashboard schedule without executing
 conditions or cleanup or acquiring the queue lock. Human waits are excluded.
 Pretty output shows runner PID/host, busy/idle state, next pass and pause, then
-Running with elapsed time, Queued with ordered one-based positions and ETAs,
-Scheduled with future `next_run_at` and ETAs, and Stalled for due conditions
+Running with individual elapsed times, Queued without serial positions or
+start predictions, Scheduled with future `next_run_at`, and Stalled for due conditions
 without a live runner. Scheduled entries sort by next-run time then ID; stalled
 entries retain queue priority order. No runner means no running/queued conditions
 or ETAs, but future conditions remain scheduled.
 
 `trk queue schedule --json` uses the normal envelope with
 `data: {at, runner, running, queued, scheduled, stalled}`: `at` is an RFC 3339
-snapshot timestamp, `runner` is the dashboard runner object or null, `running`
-is one condition object or null, and the remaining groups are arrays.
+snapshot timestamp, `runner` is the dashboard runner object or null, and all
+four groups, including `running`, are arrays.
 Gate objects contain `issue`, `title`, flattened accepted waiting fields,
 gate identity and stored result, plus live schedule fields and `elapsed_ms`
 (integer only when running, otherwise null). Manual waits are excluded.
-ETAs share the dashboards' median retained duration estimate, defaulting
-to 30 seconds without history, and account for current execution, pass timing
-and eligible work ahead; they are approximate, not reservations or timeout
-predictions. Plain `trk queue run --dry-run` instead previews only due conditions
+Plain `trk queue run --dry-run` instead previews only due conditions
 and eligible cleanup, not the full future schedule.
 
 `trk queue run --json` dispositions describe lifecycle and delivery, separately

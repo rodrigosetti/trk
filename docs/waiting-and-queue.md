@@ -7,8 +7,8 @@ starts automatic checks on the local server.
 
 One queue serves the entire installation (`~/.trk` unless `TRK_HOME` selects
 another). Configure `[queue]` and `[wait]` only in `TRK_HOME/config.toml`.
-Gates run one at a time across all repositories and independent work, so
-one slow verification can delay other waits. Starting the queue inside Git
+Independent gates can run together, including local landings in different
+repositories. Starting the queue inside Git
 does not select a repository, restrict the queue or enable workers.
 
 `trk gates --issue ID` and `trk wait ID` use the issue's stored association,
@@ -556,7 +556,7 @@ trk wait 04kq7 --reason "SQLite or Dolt?" --json
 
 trk queue                     # list accepted waits
 trk queue schedule --json     # read stored execution and schedule information
-trk queue run                 # execute due gates, serialized
+trk queue run                 # execute due gates within installation limits
 trk queue run 04kq7           # select this gate; isolated retry schedules still apply
 trk queue run --dry-run       # preview due gates and eligible cleanup
 trk queue run --no-gc         # execute without automatic cleanup
@@ -566,14 +566,44 @@ trk queue stop                # human-only: disable automatic execution
 trk queue unlock              # human-only: verified stale-lock recovery
 ```
 
+The installation defaults are:
+
+```toml
+[queue]
+concurrency = 8
+
+[queue.pools]
+build = 2
+github = 4
+production = 2
+```
+
+These positive limits apply to the server and manual runs, independently
+of worker slots. Standard local landings use `build`, PR observations use
+`github` and isolated production probes use `production`. They all count
+against the total. One slot stays available for deadlines, except that a
+single slot runs any eligible gate. Timers can use other free slots too.
+Only recognized packaged contracts qualify: naming a custom gate `timer`
+doesn't make it safe to overlap. Custom or unrecognized gates run alone.
+
+Each intake orders eligible waits by priority, then due instant and ID.
+Newly due waits join behind existing contenders. The queue skips blocked
+work without letting a later gate take a key an earlier one needs. An
+exclusive gate drains running work before it starts. Waiting for a slot
+or repository never starts a gate timeout or spends a retry or wake.
+One-shot runs process their selection once; the server continues admitting
+newly due work and refills each freed slot without waiting for a batch.
+
 `local-merged` integrates the accepted base branch's current tip into the
 accepted issue revision, runs the pinned verification in the issue worktree,
 then guardedly fast-forwards the clean primary checkout on that base. Its
 journal and receipt bind the delivered revision; interrupted publication is
 reconciled rather than blindly repeated. Empty `[run] verify` skips verification,
 not landing. A nonzero verification exit, including 75, needs attention.
-The gate requires an actual issue branch/worktree. Primary-checkout writers must
-honor the queue lock or stay idle throughout landing; the
+The gate requires an actual issue branch/worktree. All landings sharing one
+physical Git common directory serialize through verification and publication.
+The next landing integrates the first publication. Other primary-checkout
+writers must stay idle throughout landing; the
 [publication contract](config-schema-2.md#gate-contracts-and-issue-discovery)
 does not protect against noncooperating Git writers.
 
@@ -629,7 +659,7 @@ Previewed paths are not colored.
 `--watch` wakes for the earliest `next_run_at`, polling the store every 250ms
 to notice new or changed waits. On an idle watcher, due conditions normally start
 within about a second, including the immediately due first condition after `trk wait`.
-Conditions remain serialized: work becoming due during a running condition waits behind it.
+New waits are also checked while gates run, subject to capacity and conflicts.
 `--watch PAUSE` remains accepted (default `30s`, minimum `1s`): it bounds idle
 sleep and sets the automatic cleanup cadence, rather than delaying due conditions.
 Forced passes (`--all` or an explicit ID) and `--dry-run` repeat on that cadence,
@@ -653,7 +683,8 @@ Waits with conditions still require explicit human CLI authorization to resume e
 After each non-ID one-shot pass, `trk queue run` automatically cleans up all eligible
 closed-as-done issues, including manual closes, under the same queue lock and safety
 gates as `trk gc`. In watch mode it cleans up initially, then on its own `PAUSE` cadence;
-early condition wakes do not trigger extra cleanup passes, and an empty queue does not stop cleanup.
+early condition wakes do not trigger extra cleanup passes. Cleanup waits for
+running gates to drain; an empty queue does not stop cleanup.
 Abandoned issues are excluded. `[queue] gc = true` and `gc_grace = "1h"` are the defaults,
 also when those keys are missing. The grace is a minimum age since closure, not a cleanup
 deadline: cleanup waits for a later pass and may skip unsafe resources. `trk queue run ID`
@@ -668,8 +699,8 @@ skips and their reasons are shown once per issue per run, rather than on every w
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` to enable the
 installation queue on the local server, starting that server if necessary.
-Gates still run in separate process groups. A slow gate delays later gates,
-not HTTP requests or worker dispatch. A Tailscale dashboard uses the same
+Each execution owns a separate process group. A slow gate does not hold up
+compatible gates with capacity, HTTP requests or worker dispatch. A Tailscale dashboard uses the same
 local scheduler, never a second one.
 Pause defaults to `30s`; `--no-gc` disables that runner's automatic cleanup. Start
 normally returns after watcher registration, but can succeed with only a live
@@ -755,24 +786,23 @@ Queue logs and control files live in the installation, not a checkout.
 
 ### Inspecting the schedule
 
-`trk queue schedule` reads the same runner, executable-wait phases and ETA estimates
+`trk queue schedule` reads the same runner and executable-wait phases
 as the dashboards. It executes no gates or cleanup and does not acquire the
 queue lock, so it can be used while another process runs the queue.
 Manual waits are excluded.
 
 Pretty output shows the runner's PID and host, busy/idle status, next pass and
-pause, followed by Running (with elapsed time), Queued (one-based position and
-estimated start), Scheduled (future `next_run_at` and estimated start), and
-Stalled (due conditions with no runner). Queued conditions follow their shared
-queue positions; scheduled conditions sort by `next_run_at`, then issue ID;
-stalled conditions retain queue priority order. Without a live runner, the runner
+pause, followed by Running (with individual elapsed times), Queued (due),
+Scheduled (future `next_run_at`), and Stalled (due conditions with no
+runner). Scheduled conditions sort by `next_run_at`, then issue ID.
+Without a live runner, the runner
 is absent and due conditions are stalled; future conditions remain scheduled,
 but have no ETA.
 
 `trk queue schedule --json` returns the normal envelope with
 `data: {at, runner, running, queued, scheduled, stalled}`. `at` is the RFC 3339
-snapshot timestamp; `runner` is the dashboard runner object or null; `running`
-is one condition object or null; the other groups are arrays. Each condition
+snapshot timestamp; `runner` is the dashboard runner object or null. All
+four groups, including `running`, are arrays. Each condition
 contains `issue`, `title`, the flattened kind-specific waiting fields (not a nested
 `waiting` object), and `elapsed_ms`. Gates retain identity and evidence.
 Elapsed milliseconds are an integer only for the running check and null otherwise.
@@ -781,9 +811,7 @@ for the complete field contract.
 
 This is a schedule, not an execution preview: plain `trk queue run --dry-run`
 previews only conditions due for that pass, plus eligible cleanup; schedule also
-includes future conditions and the current execution. Its ETAs use the shared
-median-duration estimates described below, not reservations or timeout-based
-duration promises. Queue changes and long-running conditions can move them.
+includes future conditions and all current executions.
 
 ### Watcher presence
 
@@ -798,30 +826,25 @@ the start time when local process identity can be established.
 locally verified one-shot runner is present; otherwise it contains
 `pid`, `host`, `started_at`, `heartbeat_at` and
 `busy`, plus nullable `pause_seconds`, `last_pass_started_at`,
-`last_pass_finished_at`, `next_pass_at`, `current_issue_id`, `current_started_at`
-and `timeout_seconds`. The browser uses this snapshot: an idle watcher remains
-“on”; `busy` means the queue lock is held, including by another watcher, a one-shot
-condition, resume or cleanup. Press `W` in the browser to inspect the running
-issue, next pass, pause and PID, followed by the serial schedule and estimates.
+`last_pass_finished_at`, `next_pass_at` and a `running` array with issue,
+wait and start information. An idle watcher remains “on”; `busy` means
+the queue lock is held, including by another watcher, a one-shot command,
+resume or cleanup. Open **Queue** in the browser to inspect activity.
 `--watch --dry-run` still advertises its presence, but previews conditions and cleanup.
 
 Waiting rows and details in `trk list` and `trk show` distinguish
-`running 12s`, `queued #2 · ~40s`, a future check and `due · no runner`.
-A gate's due time is its earliest eligibility, not a promise
-that it starts then: checks run serially and a watcher may be paused between passes.
+running, queued, future and stalled gates. A gate's due time is its earliest
+eligibility, not a promise that it starts then.
 Manual waits have no queue phase, position, ETA or running timestamp.
 
 The waiting JSON adds nullable `phase` (`scheduled`, `queued`, `running` or
-`stalled`), `queue_position` (1-based, queued conditions only), `eta_at`, `started_at`
-(running conditions only) and `estimated_duration_ms`; the existing `due` flag is
-unchanged. ETAs are approximate: each issue uses the median duration of its
-retained condition runs, or 30 seconds with no history. Estimates account for the
-remaining expected duration of a running condition, the next pass, each condition's
-due time and preceding eligible conditions. A condition that takes longer than its estimate
-can push the queue back; the timeout is not the predicted duration.
+`stalled`), `queue_position`, `eta_at`, `started_at` and `estimated_duration_ms`.
+Independent gates can overtake blocked ones, so pending waits have no
+serial position or predicted start. A running gate reports its actual start.
+The existing `due` flag is unchanged.
 
 One-shot `trk queue run` never registers as a watcher, but a locally verified
-one-shot runner exposes its current condition and queued estimates while it runs.
+one-shot runner exposes its active gates while it runs.
 Without a live watcher, no automatic next pass is promised after it finishes.
 Humans can use `trk queue start` for automatic execution, or keep a foreground
 `trk queue run --watch` attached to a terminal.
@@ -847,18 +870,17 @@ A waiting condition moves to **Needs you** when it remains due without running:
 
 - **No live runner:** more than **60 seconds** past `next_run_at`. This grace
   avoids flagging a newly created wait while a watcher is starting.
-- **Idle runner:** more than **twice its watcher pause** past `next_run_at`
+- **Live runner:** more than **twice its watcher pause** past `next_run_at`
   (60 seconds with the default 30-second pause). An unreported pause uses 30
   seconds; a reported pause is bounded below at one second. This tolerates a
   normal watcher pause and one missed pass.
 
-The reason includes elapsed due time in seconds and whether the runner is absent
-or idle. Missing due timestamps, which mean immediately eligible, age from the
+The reason includes elapsed due time in seconds. Missing due timestamps,
+which mean immediately eligible, age from the
 issue's `updated_at`. Completing an empty pass does not reset the due age.
-Scheduled and currently running conditions are not overdue. A held queue lock
-also suppresses overdue attention: conditions legitimately wait behind serialized
-work, including a running condition within `[queue] timeout`, cleanup or resume.
-This signal detects absent/idle runners, not timeout overruns by a busy runner.
+Scheduled and currently running conditions are not overdue. Activity on
+another wait does not hide an overdue gate. Review execution reservations
+for contention; this warning is not a handler timeout.
 
 The dashboard snapshot adds the reason to the issue's `attention` list and counts
 the issue under attention. In the browser, enable **Desktop notifications**
@@ -1028,8 +1050,8 @@ failures never change the condition result. Failed and retrying conditions leave
 titles unchanged.
 
 `trk queue run` detects replacement of its executable, including same-version builds.
-It finishes the active condition, records the outcome and stops its remaining process
-group, then releases the queue lock and re-executes the installed binary with the
+It drains active gates, records their outcomes and stops remaining process
+groups, then releases the queue lock and re-executes the installed binary with the
 original arguments and environment. Replacement is checked before each queued
 issue and while idle in `--watch`; no manual watcher restart is needed. Before
 re-executing, it logs an executable-update notice and the binary path to stderr,
@@ -1044,9 +1066,8 @@ Three operating rules follow:
 - **Waiting is not done.** In the installation's single graph, a dependent with
   `--blocker-mode all` needs every blocker closed as done. With `--blocker-mode any`,
   another done blocker suffices even while this issue waits.
-- **The queue serializes gate execution.** Only one pass owns the installation
-  lock at a time. This orders queued merges even across different repositories;
-  it cannot serialize unrelated Git commands.
+- **Only one coordinator admits gates at a time.** It serializes landings
+  within a repository, not across repositories or with unrelated Git commands.
 - **Failures come back as work.** A failed gate may wake a live session, start
   an eligible replacement or reopen the issue with evidence. A missing or
   timed-out command is a runner error. Gate timeouts are capped at acceptance
@@ -1075,7 +1096,7 @@ interrupted issue waiting without recording a partial result. Handlers must not
 detach from their process group.
 
 After SIGKILL or a runner crash, a new runner reports busy while the previous
-runner or any live member of its recorded group survives. Zombie group members
+runner or any live member of its recorded groups survives. Zombie group members
 cannot execute effects. Local execution owners are identified by kernel birth,
 not just PID. Older pass locks use physical elapsed time from `ps`. Unknown
 hosts, uncertain identity and failed probes prevent automatic takeover.

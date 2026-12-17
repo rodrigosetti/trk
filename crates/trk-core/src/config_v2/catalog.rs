@@ -72,6 +72,13 @@ impl Catalog {
                 "capacity is user-only; configure it in TRK_HOME/config.toml",
             ));
         }
+        let queue = &project.manifest(&project.root).queue;
+        if user.is_some() && (queue.concurrency.is_some() || !queue.pools.is_empty()) {
+            return Err(error(
+                Some(project.location(&project.root, &["queue"])),
+                "queue is user-only; configure it in TRK_HOME/config.toml",
+            ));
+        }
         let mut builder = Builder::new(user, project);
         builder.activate(user, project)?;
         Ok(builder.catalog)

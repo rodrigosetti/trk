@@ -12,6 +12,48 @@ use crate::system::{hostname, process_identity};
 use crate::waits::{AcceptedWait, WaitPayload};
 use crate::{Code, Ctx, Error, Result};
 
+mod contract;
+pub use contract::GateClass;
+
+/// Read-only scheduling hint. Reservation derives the keys again from current
+/// state inside the write transaction; this is never an execution credential.
+pub struct GateRequest {
+    pub class: GateClass,
+    pub resources: BTreeSet<String>,
+}
+
+impl GateRequest {
+    pub fn new(id: &str, wait: &AcceptedWait) -> Self {
+        let mut resources = BTreeSet::from([format!("issue:{id}")]);
+        wait_keys(&mut resources, wait);
+        if landing(wait)
+            && let Some(repo) = &wait.repository
+        {
+            resources.insert(format!("repository:{}", repo.checkout.git_identity));
+        }
+        let class = contract::classify(wait);
+        if class == GateClass::Exclusive {
+            resources.insert("global".into());
+        }
+        Self { class, resources }
+    }
+}
+
+fn wait_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) {
+    keys.insert(format!("wait:{}", wait.wait_id));
+    if let Some(claim) = &wait.original_claim {
+        session(keys, claim);
+    }
+}
+
+fn landing(wait: &AcceptedWait) -> bool {
+    matches!(&wait.payload, WaitPayload::Gated { gate }
+        if gate.handler["brokers"].get("branch:land").is_some())
+        || wait.obligations["permissions"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|v| v == "branch:land"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -126,7 +168,7 @@ impl Ctx<'_> {
             ));
         }
         let mut resources = BTreeSet::from([format!("issue:{id}")]);
-        let mut landing = false;
+        let mut is_landing = false;
         let wait = self.accepted_wait(id)?;
         if let Some(expected) = expected
             && wait.as_ref().map(policy).transpose()? != Some(policy(expected)?)
@@ -134,10 +176,7 @@ impl Ctx<'_> {
             return Err(lost());
         }
         if let Some(wait) = &wait {
-            resources.insert(format!("wait:{}", wait.wait_id));
-            if let Some(claim) = &wait.original_claim {
-                session(&mut resources, claim);
-            }
+            wait_keys(&mut resources, wait);
         }
         if kind == Kind::Gc {
             for claim in self.claims(id)? {
@@ -148,31 +187,22 @@ impl Ctx<'_> {
         }
         if kind == Kind::Gate {
             let wait = expected.ok_or_else(lost)?;
-            let WaitPayload::Gated { gate } = &wait.payload else {
+            let WaitPayload::Gated { .. } = &wait.payload else {
                 return Err(lost());
             };
-            let permissions = wait.obligations["permissions"].as_array();
-            landing = gate.handler["brokers"].get("branch:land").is_some()
-                || permissions.is_some_and(|p| p.iter().any(|v| v == "branch:land"));
-            if landing && wait.repository.as_ref().map(|r| &r.id) != issue.repository_id.as_ref() {
+            is_landing = landing(wait);
+            if is_landing && wait.repository.as_ref().map(|r| &r.id) != issue.repository_id.as_ref()
+            {
                 return Err(lost());
             }
-            if !permissions.is_some_and(|p| {
-                !p.is_empty()
-                    && p.iter().all(|v| {
-                        matches!(
-                            v.as_str(),
-                            Some("branch:land" | "clock:read" | "provider:read" | "script:observe")
-                        )
-                    })
-            }) {
+            if contract::classify(wait) == GateClass::Exclusive {
                 resources.insert("global".into());
             }
         }
-        if landing || kind == Kind::Gc {
+        if is_landing || kind == Kind::Gc {
             if let Some(repo) = &issue.repository_id {
                 let checkout = self.repository(repo)?.checkout;
-                if landing
+                if is_landing
                     && expected
                         .and_then(|w| w.repository.as_ref())
                         .is_none_or(|r| r.checkout != checkout)
@@ -180,7 +210,7 @@ impl Ctx<'_> {
                     return Err(lost());
                 }
                 resources.insert(format!("repository:{}", checkout.git_identity));
-            } else if landing {
+            } else if is_landing {
                 return Err(lost());
             }
         }
@@ -198,7 +228,7 @@ impl Ctx<'_> {
             },
             policy: wait.as_ref().map(policy).transpose()?,
             resources,
-            landing,
+            landing: is_landing,
         };
         self.acquire_execution(id, owner)
     }
@@ -211,7 +241,9 @@ impl Ctx<'_> {
                 && owner.landing
                 && held.issue_id == id
                 && held.owner.policy == owner.policy
-                && held.owner.resources == owner.resources
+                // An older binary may not have fenced the same pinned
+                // landing globally. Recovery may strengthen, never drop, keys.
+                && held.owner.resources.is_subset(&owner.resources)
             {
                 handoff = Some(held);
             } else if held.owner.resources.contains("global")

@@ -31,7 +31,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 12,
+  "schema_version": 13,
   "data": [
     {"id": "00001", "state": "open", "type": "research", "repository": null}
   ]
@@ -40,7 +40,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 
 This example could be produced by
 `trk list 'repo=none' --fields id,state,type,repository --json`. The current output schema version is
-**12**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
+**13**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
 independent of the installed binary's version or SQLite migration version. Within
 an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
@@ -61,9 +61,12 @@ and `whoami` data and drops the `ambiguous_id` error: only exact, case-sensitive
 issue IDs resolve. Version 12 uses `whoami.data.home` in place of `dir` and
 `user_dir`, removes `whoami.data.root`, exposes repository context separately from issue IDs, and replaces
 qualified `show` with explicit [import lookup](issues.md#historical-issue-references).
+Version 13 replaces the runner's single current issue, start and timeout fields
+with `running[]`. `queue schedule` also returns an array for `running`, even
+when empty. Queued conditions no longer claim a serial position or start ETA.
 The public envelope version is independent of database schema and configuration
 grammar versions.
-The [machine-readable schema](schema/cli-v12.schema.json) validates the envelope.
+The [machine-readable schema](schema/cli-v13.schema.json) validates the envelope.
 Use its named `$defs` separately for command data: for example, `issue` for a
 full issue's identity and association, `dashboard` for a snapshot, `whoami`
 for installation context and `fields` for a filing contract. Projections can
@@ -710,7 +713,7 @@ for these endpoints, even over the private socket. Opening the panel, reading
 the log and previewing selections never start a supervisor or reserve work.
 
 - `GET /api/v1/automation` returns queue intent, runner and supervisor
-  liveness, saved pause and cleanup policy, the serial schedule, the latest
+  liveness, saved pause and cleanup policy, the gate schedule, the latest
   20 gate attempts (including unfinished reservations, observations, receipts,
   disposition and delivery), and workers across known checkouts. Owners retain
   capacity while waiting. The selection preview uses the current query, view
@@ -793,7 +796,7 @@ Long polling requires the literal `--json` flag: automatic JSON output,
 `TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
 `--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
 Both a change and a timeout return the latest complete snapshot in the ordinary
-`{"ok":true,"schema_version":12,"data":...}` success envelope and exit 0.
+`{"ok":true,"schema_version":13,"data":...}` success envelope and exit 0.
 On timeout the token may be unchanged; no separate timeout result is emitted.
 
 The command uses one read-only database connection, checks SQLite
@@ -965,33 +968,31 @@ live `next_run_at`; manual waits have no execution fields and `derived.due` is f
 
 | Waiting field | Meaning |
 | --- | --- |
-| `phase` | `"running"` for the runner's current condition, otherwise `"queued"` for due conditions with a live runner, `"scheduled"` for future conditions, or `"stalled"` for due conditions without a live runner. Omitted for a manual wait. |
-| `queue_position` | One-based position among due, non-running conditions, ordered by priority, `next_run_at` (unset first), then ID. Null outside the queued phase. |
-| `eta_at` | Estimated condition start, RFC 3339 UTC; an already-running condition uses its actual start. Null without a live runner; omitted for a manual wait. |
-| `started_at` | Actual current condition start, or null outside the running phase. |
+| `phase` | `"running"` for each wait being checked, otherwise `"queued"` for due gates with a live runner, `"scheduled"` for future gates, or `"stalled"` for due gates without a live runner. Omitted for a manual wait. |
+| `queue_position` | Null. A gate can start while earlier entries wait for capacity or a shared resource. |
+| `eta_at` | The actual `started_at` for a running gate, otherwise null. No predicted start times. |
+| `started_at` | Physical start time of this gate execution in RFC 3339 UTC, or null outside the running phase. |
 | `estimated_duration_ms` | Median of this issue's retained condition durations (the integer midpoint for an even sample count), or 30000 when no history exists. Omitted for a manual wait. |
 
-ETAs include the estimated remaining duration of the current condition, accounting
-for elapsed time and its timeout, and the watcher's announced next pass (or its
-last completed pass plus pause). Each pass selects only conditions eligible when
-it starts, ordered by priority, next-run time and ID. Future high-priority
-work cannot jump ahead before it is eligible. Deadline-aware polling can advance
-the next pass by up to one pause; the announced next pass follows those polls.
-Estimates are not reservations: retries, queue changes, and command-duration
-variation can move them.
+`next_run_at` is an eligibility time, not a reservation. An earlier gate waiting
+for a resource need not delay independent gates. A busy runner does not clear
+overdue warnings for other waits. A running gate is not itself overdue.
 
 `dashboard.queue_runner` is null without a live watcher or a locally verified
 one-shot runner executing a condition. Otherwise it contains `pid`, nullable `host`,
 `started_at`, `heartbeat_at`, and `busy` (the queue lock exists), plus nullable
 `pause_seconds`, `last_pass_started_at`, `last_pass_finished_at`, `next_pass_at`,
-`current_issue_id`, `current_started_at`, and `timeout_seconds` (integer seconds).
-Watcher and lock timing uses physical time, independently of the issue clock.
-For a one-shot runner the watch/pass fields are null; `heartbeat_at` is its
-current-condition start, not a periodic heartbeat. Among live watchers, the queue
-lock holder is preferred, then the oldest watcher, with stable host/PID ties.
-Only the live queue lock holder's current condition is reported. Expired watchers,
-dead/reused local PIDs and unverified remote one-shot locks never establish a
-running condition; reads do not remove their stored rows.
+and a `running` array. Each entry contains `issue_id`, `wait_id` and `started_at`,
+in admission order. A legacy lock can supply a single entry with null `wait_id`.
+Use the gate's accepted `schedule.timeout_ms` for its timeout.
+
+Watcher, lock and execution timing use physical time, independently of the issue
+clock. For a one-shot runner the watch/pass fields are null; `heartbeat_at` is
+the lock start, not a periodic heartbeat. Among live watchers, the queue lock
+holder is preferred, then the oldest watcher, with stable host/PID ties.
+Only the live lock holder's gates are reported. Expired watchers, dead/reused
+local PIDs and unverified remote one-shot locks never establish a running gate;
+reads do not remove their stored rows.
 
 <a id="project-queue-enablement"></a>
 
@@ -1063,7 +1064,7 @@ disabled queue merges.
 {
   "at": "2026-11-21T18:02:11Z",
   "runner": null,
-  "running": null,
+  "running": [],
   "queued": [],
   "scheduled": [],
   "stalled": []
@@ -1071,9 +1072,9 @@ disabled queue merges.
 ```
 
 `at` is the RFC 3339 snapshot timestamp. `runner` has the same shape and liveness
-rules as `dashboard.queue_runner` above, or is null. `running` is one executable
-wait object or null; `queued`, `scheduled`, and `stalled` are arrays of those
-objects. Manual waits are excluded.
+rules as `dashboard.queue_runner` above, or is null. `running`, `queued`,
+`scheduled` and `stalled` are arrays of executable wait objects.
+Manual waits are excluded.
 
 Each object contains `issue` (issue ID), `title` and the flattened
 [accepted-wait](#accepted-waits) payload, including `repository`, plus live schedule fields:
@@ -1085,19 +1086,17 @@ There is no nested `waiting` object. The additional `elapsed_ms` measures physic
 time since the running check started, independently of `TRK_NOW`; it is null for
 non-running checks.
 
-Queued entries are ordered by their one-based shared `queue_position`; scheduled
-entries by `next_run_at`, then issue ID; stalled entries by the shared queue
-priority order. Without a live runner, due conditions are stalled, `running` is
-null and `queued` is empty. Future conditions remain scheduled with null ETAs.
-ETAs use the same history-based estimates as the dashboards and can change with
-queue contents, retries or actual durations; they are not execution reservations.
+Scheduled entries sort by `next_run_at`, then issue ID. Other groups use queue
+priority order for display, not as a promise of execution order. Without a live
+runner, due gates are stalled and both `running` and `queued` are empty.
+Future gates remain scheduled.
 
 The command executes no conditions or cleanup and never acquires the queue lock.
 Unlike plain `trk queue run --dry-run`, which previews only conditions due for
 that pass and eligible cleanup, it includes future conditions and current
-execution. Pretty output groups Running (elapsed time), Queued (position and
-ETA), Scheduled (next-run time and ETA), and Stalled (no runner), with runner
-PID/host, busy/idle state, next pass and pause above them.
+executions. Pretty output groups Running (elapsed time), Queued, Scheduled
+(next-run time), and Stalled (no runner), with runner PID/host, busy/idle state,
+next pass and pause above them.
 
 ## Queue run results
 
@@ -1208,7 +1207,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 12,
+  "schema_version": 13,
   "error": {
     "code": "blocked",
     "message": "9xaj2 is blocked by 04kq7",

@@ -838,10 +838,17 @@ fn assert_check_busy(e: &Env, pid: u32, pgid: i64) {
     assert_eq!(second["busy"], true, "{second:#}");
     assert!(second["results"].as_array().unwrap().is_empty());
     assert_eq!(second["holder"]["pid"], pid);
-    assert_eq!(second["holder"]["pgid"], pgid);
-    let holder = &e.ok(&["whoami"])["queue_running"];
-    assert_eq!(holder["pid"], pid);
-    assert_eq!(holder["pgid"], pgid);
+    let status = e.ok(&["whoami"]);
+    assert_eq!(status["queue_running"]["pid"], pid);
+    for executions in [&second["holder"]["executions"], &status["queue_executions"]] {
+        assert!(
+            executions
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|execution| execution["pid"] == pid && execution["pgid"] == pgid)
+        );
+    }
 }
 
 /// The descendant handles TERM without terminating, forcing group-wide

@@ -89,7 +89,7 @@ fn historical_lookup_uses_exact_source_tokens_and_ignores_cwd() {
             assert_eq!(out.status.code(), Some(exit), "{out:?}");
             assert!(out.stderr.is_empty(), "{out:?}");
             let value: Value = serde_json::from_slice(&out.stdout).unwrap();
-            assert_eq!(value["schema_version"], 12);
+            assert_eq!(value["schema_version"], trk_core::SCHEMA_VERSION);
             value
         };
         for (source, id) in [("source-a", "004kq"), ("source-b", "004kr")] {

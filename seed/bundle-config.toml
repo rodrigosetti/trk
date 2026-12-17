@@ -18,12 +18,19 @@ agent_lease = "30m"
 chat_resume = true
 
 [queue]
+# Maximum simultaneous gates across all repositories, separate from worker slots.
+concurrency = 8
 interval = "5m"
 timeout = "10m"
 max_wakes = 5
 start_if_gone = true
 gc = true
 gc_grace = "1h"
+
+[queue.pools]
+build = 2
+github = 4
+production = 2
 
 [run]
 # Empty skips verification, not the local merge. Include dependency setup here.

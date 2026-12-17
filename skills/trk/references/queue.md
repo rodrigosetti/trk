@@ -4,17 +4,26 @@ Read only for this task. The [common safeguards](../SKILL.md) still apply; this 
 
 ## Run the waiting queue
 
-One queue runs gates serially across the installation. Starting in a checkout
+One queue runs compatible gates concurrently across the installation. Starting in a checkout
 does **not** restrict a pass to that repository. Each wait uses its own accepted
-repository (or none), workspace, handler and gate settings. A slow check can
-delay other repositories. Manual waits never execute; independent timers need
+repository (or none), workspace, handler and gate settings.
+Manual waits never execute; independent timers need
 no Git. A real pass can publish changes, wake or replace sessions, close issues
 and clean up resources. Check authorization and scope first.
+
+In the installation only, `[queue] concurrency` defaults to 8 and
+`[queue.pools]` defaults to `build = 2`, `github = 4`, `production = 2`.
+All limits are positive and independent of worker slots. One slot is kept for
+timers unless concurrency is 1. Standard local landings on one Git repository
+serialize through publication. Custom or unrecognized gates run alone. The
+server refills as work finishes and new gates become due. Waiting for capacity
+does not start a timeout or spend retries or wakes. Inspect `running[]` in
+`queue schedule --json`; queued work has no guaranteed position or start time.
 
 ```bash
 trk queue list --json             # manual and gated waits
 trk queue schedule --json         # read-only, including future and stalled checks
-trk queue run --json              # run due named gates, one at a time
+trk queue run --json              # run due named gates within the same limits
 trk queue run <ID> --json         # select one named gate; isolated retry schedules still apply
 trk queue run --all --json        # include not-yet-due gates, except isolated script retries
 trk queue run --dry-run --json    # preview gates and eligible cleanup without changing anything
@@ -46,7 +55,7 @@ handler exit, including 75, is a runner error. Historical journal entries remain
 unchanged. Only one pass owns the queue at a time. `"busy": true` means the
 pass could not acquire ownership; inspect `holder` and any already completed
 results. The holder may be another pass, GC or restoration. For a stale
-holder, ask a human to check the runner and gate process group on the recorded
+holder, ask a human to check the runner and all execution process groups on the recorded
 host before using `trk queue unlock`. Never remove locks manually.
 
 `[queue] start_if_gone` defaults to `true`, including when omitted. It applies

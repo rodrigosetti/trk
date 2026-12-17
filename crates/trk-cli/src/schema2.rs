@@ -158,6 +158,12 @@ impl Schema2 {
                 chat_resume: effective(&settings.wait.chat_resume),
             },
             check: config::CheckSection {
+                concurrency: effective(&settings.queue.concurrency).get(),
+                pools: config::QueuePools {
+                    build: effective(&settings.queue.pools.build).get(),
+                    github: effective(&settings.queue.pools.github).get(),
+                    production: effective(&settings.queue.pools.production).get(),
+                },
                 interval: effective(&settings.queue.interval),
                 timeout: effective(&settings.queue.timeout),
                 max_wakes: effective(&settings.queue.max_wakes),

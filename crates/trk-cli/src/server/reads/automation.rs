@@ -156,15 +156,10 @@ fn queue_revision(env: &Env, c: &Ctx, queue: &QueueState) -> Result<String> {
         .supervisor
         .as_ref()
         .map(|s| (s.pid, &s.host, &s.started_at));
-    let runner = queue.runner.as_ref().map(|r| {
-        (
-            r.pid,
-            &r.host,
-            &r.started_at,
-            &r.current_issue_id,
-            &r.current_started_at,
-        )
-    });
+    let runner = queue
+        .runner
+        .as_ref()
+        .map(|r| (r.pid, &r.host, &r.started_at, &r.running));
     workers::revision(
         Some(env),
         &(

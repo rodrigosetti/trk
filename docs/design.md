@@ -285,7 +285,7 @@ is not a reason to substitute another one. After a physical move, use
 `trk repo list` is an inventory, not an admission list. Cleanup verifies recorded
 ownership rather than guessing from a path or today's settings.
 
-One human-controlled queue serializes gate execution across all repositories
+One human-controlled queue runs compatible gates concurrently across repositories
 and independent work. Each attempt uses its accepted context, not the queue
 starter's checkout, verification command or launcher. User workers can select
 global ready work; a repository worker is limited to that checkout. Workers
@@ -300,7 +300,7 @@ and launcher destinations retain their scope even when names coincide.
   events, then commit. Failure rolls it back; core dry-run writes also roll back.
 - Gate handlers execute outside database transactions. Queue locking, durable
   process-group registration and result recording are separate transactions.
-- The queue serializes gate executions and guarded landing. Timeout and runner
+- Queue admission bounds concurrency and serializes conflicting landings. Timeout and runner
   interruption stop owned process-group members before releasing ownership.
   Uncertain ownership retains the lock; interrupted work remains recoverable.
 - Results validate the accepted wait identity, revision and attempt before
@@ -344,7 +344,8 @@ not populate the inventory. Missing checkouts do not prevent historical reads.
 | `claim` | All claims, including ended claims and pinned launcher identity |
 | `event` | Append-only attributed history, including protected references to previous and new repositories |
 | `accepted_wait`, `gate_result`, `wait_delivery` | Immutable wait and observation snapshots, plus delivery tied to the exact claim and cause |
-| `check_lock` | Serialized queue lock holder and active process group |
+| `check_lock` | Exclusive coordinator, resume or cleanup ownership |
+| `queue_execution` | Durable per-execution resource ownership, phase and child group |
 | `search` | FTS5 index of titles, descriptions and notes |
 
 Views expose `note`, `active_claim`, `issue_view` (with claimant/lease) and `ready`.

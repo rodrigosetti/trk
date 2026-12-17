@@ -44,8 +44,6 @@ pub(crate) struct CheckWatch {
     pub last_pass_started_at: Option<String>,
     pub last_pass_finished_at: Option<String>,
     pub next_pass_at: Option<String>,
-    pub current_issue_id: Option<String>,
-    pub current_started_at: Option<String>,
 }
 
 impl CheckWatch {
@@ -59,8 +57,6 @@ impl CheckWatch {
             last_pass_started_at: r.get(5)?,
             last_pass_finished_at: r.get(6)?,
             next_pass_at: r.get(7)?,
-            current_issue_id: r.get(8)?,
-            current_started_at: r.get(9)?,
         })
     }
 
@@ -2208,7 +2204,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// Register a watcher independently of the serialized waiting queue.
+    /// Register a watcher independently of the queue coordinator lock.
     /// Preserve its start time across exec, but not across proven PID reuse.
     pub fn check_watch_register(&self, pid: i64, host: Option<&str>) -> Result<()> {
         let host = host.unwrap_or("");
@@ -2217,8 +2213,7 @@ impl Ctx<'_> {
             .conn
             .query_row(
                 "SELECT pid, host, started_at, heartbeat_at, pause_seconds,
-                        last_pass_started_at, last_pass_finished_at, next_pass_at,
-                        current_issue_id, current_started_at
+                        last_pass_started_at, last_pass_finished_at, next_pass_at
                  FROM check_watch WHERE pid = ?1 AND host = ?2",
                 params![pid, host],
                 CheckWatch::from_row,
@@ -2347,8 +2342,7 @@ impl Ctx<'_> {
     fn check_watches(&self) -> Result<Vec<CheckWatch>> {
         let mut st = self.conn.prepare(
             "SELECT pid, host, started_at, heartbeat_at, pause_seconds,
-                        last_pass_started_at, last_pass_finished_at, next_pass_at,
-                        current_issue_id, current_started_at FROM check_watch",
+                        last_pass_started_at, last_pass_finished_at, next_pass_at FROM check_watch",
         )?;
         Ok(st
             .query_map([], CheckWatch::from_row)?

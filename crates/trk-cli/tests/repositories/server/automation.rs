@@ -315,6 +315,7 @@ fn automation_reports_serial_execution_backoff_and_waiting_ownership() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     assert_eq!(state["queue"]["status"], "working");
+    assert_eq!(state["queue"]["runner"]["running"][0]["issue_id"], "00002");
     assert_eq!(state["schedule"].as_array().unwrap().len(), 1);
     assert_eq!(state["schedule"][0]["phase"], "running");
     assert_eq!(

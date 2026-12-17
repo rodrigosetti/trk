@@ -262,7 +262,7 @@ impl<'a> ImportGraph<'a> {
         Self::load_root(BundleId::File(canonical), Some(text), provider)
     }
 
-    fn load_root(
+    pub(crate) fn load_root(
         root: BundleId,
         text: Option<&str>,
         provider: &'a dyn ResourceProvider,

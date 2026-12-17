@@ -23,15 +23,7 @@ impl Fixture {
             id: String::new(),
             worktree: PathBuf::new(),
         };
-        f.git(f.dir.path(), &["init", "-b", "main"]);
-        f.git(f.dir.path(), &["config", "user.name", "Branch fixture"]);
-        f.git(
-            f.dir.path(),
-            &["config", "user.email", "fixture@example.invalid"],
-        );
-        std::fs::write(f.dir.path().join("base"), "initial").unwrap();
-        f.git(f.dir.path(), &["add", "base"]);
-        f.git(f.dir.path(), &["commit", "-m", "initial"]);
+        f.init_repo(f.dir.path());
         f.git(
             f.dir.path(),
             &[
@@ -43,10 +35,23 @@ impl Fixture {
         );
         f.ok(&["install", "--minimal"]);
         std::fs::write(f.dir.path().join(".trk/config.toml"), format!("schema = 2\nuse = 'std.compositions.{composition}'\n[imports]\nstd = 'builtin:standard@1'\n[skill]\npath = ''\n[run]\nbase = 'main'\nverify = {}\n", toml::Value::String(verify.into()))).unwrap();
-        f.id = f.ok(&[
+        (f.id, f.worktree) = f.claim_branch(f.dir.path(), "issue");
+        f
+    }
+    fn init_repo(&self, repo: &Path) {
+        std::fs::create_dir_all(repo).unwrap();
+        self.git(repo, &["init", "-b", "main"]);
+        self.git(repo, &["config", "user.name", "Branch fixture"]);
+        self.git(repo, &["config", "user.email", "fixture@example.invalid"]);
+        std::fs::write(repo.join("base"), "initial").unwrap();
+        self.git(repo, &["add", "base"]);
+        self.git(repo, &["commit", "-m", "initial"]);
+    }
+    fn claim_branch(&self, repo: &Path, file: &str) -> (String, PathBuf) {
+        let id = self.ok(&[
             "create",
             "--repo",
-            ".",
+            repo.to_str().unwrap(),
             "Land branch",
             "--type",
             "change",
@@ -57,34 +62,34 @@ impl Fixture {
         ])["id"]
             .as_str()
             .unwrap()
-            .into();
-        f.worktree = f.dir.path().join(".trk/worktrees").join(&f.id);
-        f.git(
-            f.dir.path(),
+            .to_owned();
+        let worktree = self.dir.path().join(".trk/worktrees").join(&id);
+        self.git(
+            repo,
             &[
                 "worktree",
                 "add",
                 "-b",
-                &format!("trk/{}", f.id),
-                f.worktree.to_str().unwrap(),
+                &format!("trk/{id}"),
+                worktree.to_str().unwrap(),
             ],
         );
-        std::fs::write(f.worktree.join("issue"), "bound change").unwrap();
-        f.git(&f.worktree, &["add", "issue"]);
-        f.git(&f.worktree, &["commit", "-m", "issue change"]);
-        let mut store = f.store();
+        std::fs::write(worktree.join(file), "bound change").unwrap();
+        self.git(&worktree, &["add", file]);
+        self.git(&worktree, &["commit", "-m", "issue change"]);
+        let mut store = self.store();
         store
             .write(ACTOR, false, |c| {
                 c.claim(
-                    &f.id,
+                    &id,
                     ClaimOpts {
-                        worktree: Some(f.worktree.to_string_lossy().into_owned()),
+                        worktree: Some(worktree.to_string_lossy().into_owned()),
                         ..Default::default()
                     },
                 )
             })
             .unwrap();
-        f
+        (id, worktree)
     }
     fn store(&self) -> Store {
         Store::open(&self.dir.path().join(".trk/trk.db"), StoreOpts::default()).unwrap()
@@ -140,9 +145,12 @@ impl Fixture {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"].clone()
     }
     fn accept(&self) -> Value {
+        self.accept_for(&self.id)
+    }
+    fn accept_for(&self, id: &str) -> Value {
         self.ok(&[
             "wait",
-            &self.id,
+            id,
             "--gate",
             "local-merged",
             "--reason",
@@ -198,6 +206,14 @@ import json, pathlib, sys
 assert sys.argv[1:] == ['api', 'graphql', '--hostname', (pathlib.Path(__file__).resolve().parent / 'hostname').read_text(), '--input', '-']
 p = pathlib.Path(__file__).resolve().parent
 r = json.load(sys.stdin)
+if r['variables'].get('number') == 43:
+    import time
+    with (p / 'slow-read').open('a') as f:
+        f.write('entered\n')
+    deadline = time.monotonic() + 25
+    while not (p / 'release').exists():
+        if time.monotonic() >= deadline: sys.exit('provider barrier timed out')
+        time.sleep(0.02)
 s = json.loads((p / 'snapshot.json').read_text())
 expected = s['repository']['pullRequest']['headRepository']['nameWithOwner'] if 'GateHeadChecks(' in r['query'] else s['repository']['nameWithOwner']
 assert r['variables']['owner'] + '/' + r['variables']['name'] == expected
@@ -310,6 +326,325 @@ fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt(
         store.read(None, |c| c.issue_revision(&f.id)).unwrap()
             > record["accepted"]["revision"].as_i64().unwrap()
     );
+}
+
+#[test]
+fn queue_run_overlaps_repositories_and_refills_while_one_verify_is_still_running() {
+    use std::io::Write;
+
+    let f = Fixture::new("local", r#"python3 "$HOME/verify.py""#);
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(f.dir.path().join(".trk/config.toml"))
+            .unwrap(),
+        "\n[queue]\nconcurrency = 4\n[queue.pools]\nbuild = 2"
+    )
+    .unwrap();
+    // Skip the blocked sibling to start the slow repo alongside the first
+    // landing. Only refilling the other build slot can release the slow verify.
+    std::fs::write(
+        f.home.path().join("verify.py"),
+        r#"from pathlib import Path
+import sys, time
+
+home = Path.home()
+# Only a deadlock watchdog. Progress depends entirely on the other verifiers.
+deadline = time.monotonic() + 30
+def wait_for(marker):
+    while not (home / marker).exists():
+        if time.monotonic() >= deadline:
+            sys.exit("verification timed out waiting for " + marker)
+        time.sleep(0.02)
+
+if Path("slow").exists():
+    (home / "slow-started").touch()
+    wait_for("first-started")
+    wait_for("combined")
+    wait_for("broken-started")
+elif Path("broken").exists():
+    (home / "broken-started").touch()
+    sys.exit("isolated broken verification")
+elif Path("second").exists():
+    if Path("issue").read_text() != "bound change":
+        sys.exit("missing first publication")
+    (home / "combined").touch()
+else:
+    (home / "first-started").touch()
+    wait_for("slow-started")
+"#,
+    )
+    .unwrap();
+    let slow_repo = f.home.path().join("slow-repo");
+    let broken_repo = f.home.path().join("broken-repo");
+    f.init_repo(&slow_repo);
+    f.init_repo(&broken_repo);
+    let (second, second_tree) = f.claim_branch(f.dir.path(), "second");
+    let (slow, slow_tree) = f.claim_branch(&slow_repo, "slow");
+    let (broken, _) = f.claim_branch(&broken_repo, "broken");
+    let broken_base = f.git(&broken_repo, &["rev-parse", "HEAD"]);
+    let first_head = f.git(&f.worktree, &["rev-parse", "HEAD"]);
+    let second_head = f.git(&second_tree, &["rev-parse", "HEAD"]);
+    let slow_head = f.git(&slow_tree, &["rev-parse", "HEAD"]);
+
+    let store = f.store();
+    let order = [
+        (&f.id, "P0"),
+        (&second, "P1"),
+        (&slow, "P2"),
+        (&broken, "P3"),
+    ];
+    let waits = order.map(|(id, priority)| {
+        f.ok(&["edit", id, "-p", priority]);
+        f.accept_for(id);
+        store
+            .read(None, |c| Ok(c.accepted_wait(id)?.unwrap().wait_id))
+            .unwrap()
+    });
+    let pass = assert_cmd::Command::from_std(f.command())
+        .args(["queue", "run", "--no-gc", "--json"])
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .success();
+    let json: Value = serde_json::from_slice(&pass.get_output().stdout).unwrap();
+    let results = json["data"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 4, "{json:#}");
+    for id in [&f.id, &second, &slow, &broken] {
+        let result = results.iter().find(|r| r["issue"] == *id).unwrap();
+        if id == &broken {
+            assert_eq!(result["result"], "failed", "{json:#}");
+            assert!(
+                result["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains("isolated broken verification"),
+                "{json:#}"
+            );
+        } else {
+            assert_eq!(result["result"], "passed", "{json:#}");
+            assert!(result["output"].is_null(), "{json:#}");
+        }
+    }
+    assert_eq!(f.git(&broken_repo, &["rev-parse", "HEAD"]), broken_base);
+    let combined = f.git(f.dir.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(combined, f.git(&second_tree, &["rev-parse", "HEAD"]));
+    assert_eq!(f.git(&slow_repo, &["rev-parse", "HEAD"]), slow_head);
+    for (wait, accepted, published) in [
+        (&waits[0], &first_head, &first_head),
+        (&waits[1], &second_head, &combined),
+        (&waits[2], &slow_head, &slow_head),
+    ] {
+        let record = store
+            .read(None, |c| c.latest_gate_result(wait))
+            .unwrap()
+            .unwrap();
+        let record = serde_json::to_value(record).unwrap();
+        let receipt = &record["evidence"]["observation"]["receipt"];
+        assert_eq!(receipt["bindings"]["wait_id"], *wait);
+        let proof = &receipt["evidence"];
+        assert_eq!(proof["accepted_oid"]["value"], *accepted);
+        assert_eq!(proof["verified_oid"]["value"], *published);
+        assert_eq!(proof["published_oid"]["value"], *published);
+        if wait == &waits[1] {
+            assert_eq!(proof["base_oid"]["value"], first_head);
+        }
+    }
+    assert_eq!(f.ok(&["queue", "list"])["executions"], json!([]));
+}
+
+#[test]
+fn sole_global_or_build_slot_defers_the_attempt_and_its_timeout() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    for (global, builds) in [(1, 2), (4, 1)] {
+        let f = Fixture::new("local", r#"python3 "$HOME/verify.py""#);
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(f.dir.path().join(".trk/config.toml"))
+            .unwrap();
+        writeln!(config, "\n[queue]\nconcurrency = {global}").unwrap();
+        let repo = f.home.path().join("other-repo");
+        f.init_repo(&repo);
+        let (other, _) = f.claim_branch(&repo, "other");
+        f.ok(&["edit", &f.id, "-p", "P0"]);
+        f.accept_for(&f.id);
+        // The first wait keeps its long timeout. The contender will spend
+        // more than its entire budget in the queue before we open the barrier.
+        writeln!(config, "timeout = \"3s\"\n[queue.pools]\nbuild = {builds}").unwrap();
+        f.accept_for(&other);
+        std::fs::write(
+            f.home.path().join("verify.py"),
+            r#"from pathlib import Path
+import time
+release = Path.home() / 'release'
+if Path('other').exists():
+    assert release.exists(), 'contender started before release'
+else:
+    (Path.home() / 'entered').touch()
+    deadline = time.monotonic() + 30
+    while not release.exists():
+        assert time.monotonic() < deadline, 'release timed out'
+        time.sleep(0.02)
+"#,
+        )
+        .unwrap();
+        std::thread::scope(|s| {
+            let run = s.spawn(|| f.ok(&["queue", "run", "--all", "--no-gc"]));
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !f.home.path().join("entered").exists() {
+                assert!(
+                    Instant::now() < deadline && !run.is_finished(),
+                    "sole slot not used"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_secs(3));
+            let executions = f.store().read(None, |c| c.executions()).unwrap();
+            let pending = f.ok(&["show", &other]);
+            std::fs::write(f.home.path().join("release"), "").unwrap();
+            assert_eq!(executions.len(), 1);
+            assert_eq!(executions[0].issue_id, f.id);
+            assert_eq!(pending["state"], "waiting");
+            assert!(pending["waiting"]["result"].is_null());
+            assert!(pending["wake_count"].is_null());
+            let pass = run.join().unwrap();
+            let results = pass["results"].as_array().unwrap();
+            assert_eq!(results.len(), 2, "{pass}");
+            assert!(results.iter().all(|r| r["result"] == "passed"), "{pass}");
+        });
+    }
+}
+
+#[test]
+fn server_admits_later_pr_and_timer_while_a_provider_is_blocked() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let f = Fixture::new("github", "");
+    struct Shutdown<'a>(&'a Fixture);
+    impl Drop for Shutdown<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.command().args(["server", "stop"]).output();
+        }
+    }
+    let _shutdown = Shutdown(&f);
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(f.dir.path().join(".trk/config.toml"))
+            .unwrap(),
+        r#"
+[queue]
+concurrency = 3
+[queue.pools]
+github = 2
+[launcher.profiles.fixture]
+start = ["/usr/bin/true"]
+exists = ["/usr/bin/true", "{{name}}"]
+send = ["/usr/bin/true", "{{name}}", "{{text}}"]
+send_delay = 0"#
+    )
+    .unwrap();
+    let (slow, _) = f.claim_branch(f.dir.path(), "slow");
+    let (another, _) = f.claim_branch(f.dir.path(), "another");
+    let timer = f.ok(&[
+        "create",
+        "Deadline",
+        "--type",
+        "research",
+        "--field",
+        "question=when",
+        "--field",
+        "scope=deadline",
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.store()
+        .write(ACTOR, false, |c| {
+            c.claim(
+                &timer,
+                ClaimOpts {
+                    terminal: Some("deadline".into()),
+                    launcher: Some("fixture".into()),
+                    host: trk_core::system::hostname().map(str::to_owned),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    f.github_snapshot("OPEN", "UNKNOWN", None);
+    let block = |id: &str| {
+        f.ok(&[
+            "wait",
+            id,
+            "--gate",
+            "pr-merged",
+            "--param",
+            "pr=43",
+            "--reason",
+            "Blocked provider",
+        ])
+    };
+    let until = |ready: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready() {
+            assert!(Instant::now() < deadline, "{}", f.ok(&["queue", "list"]));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    block(&slow);
+    f.ok(&["queue", "start", "--no-gc"]);
+    until(&|| f.dir.path().join("bin/slow-read").exists());
+    f.accept_github();
+    until(&|| {
+        f.ok(&["show", &f.id])["waiting"]["result"]["evidence"]["observation"]["outcome"]
+            == "pending"
+    });
+    block(&another);
+    until(&|| {
+        std::fs::read_to_string(f.dir.path().join("bin/slow-read"))
+            .unwrap()
+            .lines()
+            .count()
+            == 2
+    });
+    f.ok(&[
+        "wait",
+        &timer,
+        "--gate",
+        "timer",
+        "--param",
+        "after=\"1ms\"",
+        "--reason",
+        "Deadline",
+    ]);
+    until(&|| f.ok(&["show", &timer])["state"] == "claimed");
+    until(&|| {
+        std::fs::read_to_string(f.dir.path().join(".trk/queue.log"))
+            .unwrap()
+            .contains(&timer)
+    });
+    let schedule = f.ok(&["queue", "schedule"]);
+    let running = schedule["running"].as_array().unwrap();
+    assert_eq!(running.len(), 2, "{schedule}");
+    for id in [&slow, &another] {
+        assert!(running.iter().any(|r| r["issue"] == *id));
+    }
+    let log = std::fs::read_to_string(f.dir.path().join(".trk/queue.log")).unwrap();
+    assert!(log.contains(&timer) && log.contains(&f.id), "{log}");
+    let groups = f.store().read(None, |c| c.executions()).unwrap();
+    assert_ne!(groups[0].pgid, groups[1].pgid);
+    assert_eq!(f.ok(&["queue", "run", "--all"])["busy"], true);
+    f.ok(&["queue", "stop"]);
+    for e in groups {
+        assert_eq!(
+            trk_core::system::group_liveness(e.pgid.unwrap()),
+            trk_core::system::Liveness::Gone
+        );
+        assert!(f.ok(&["show", &e.issue_id])["waiting"]["result"].is_null());
+    }
+    assert_eq!(f.ok(&["queue", "list"])["executions"], json!([]));
 }
 
 #[test]

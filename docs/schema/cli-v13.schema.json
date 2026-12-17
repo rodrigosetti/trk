@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "trk CLI JSON v12",
+  "title": "trk CLI JSON v13",
   "description": "The --json envelope. Validate command data separately against the relevant named definitions. JSONL successes and raw output do not use this envelope.",
   "type": "object",
   "required": ["ok", "schema_version"],
   "properties": {
-    "schema_version": { "const": 12 },
+    "schema_version": { "const": 13 },
     "ok": { "type": "boolean" }
   },
   "oneOf": [

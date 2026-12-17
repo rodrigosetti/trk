@@ -958,28 +958,19 @@ fn waiting_status(w: &Value) -> String {
     match w["phase"].as_str() {
         Some("running") => w["started_at"]
             .as_str()
-            .map(|t| format!("running {}", age(t)))
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+            .map(|t| {
+                let elapsed = (jiff::Timestamp::now() - t).as_secs().max(0);
+                format!("running {}", span(elapsed))
+            })
             .unwrap_or_else(|| "running".into()),
-        Some("queued") => {
-            let mut status = match w["queue_position"].as_u64() {
-                Some(n) => format!("queued #{n}"),
-                None => "queued".into(),
-            };
-            if let Some(t) = w["eta_at"]
-                .as_str()
-                .and_then(|t| t.parse::<jiff::Timestamp>().ok())
-            {
-                status.push_str(&format!(" · ~{}", span((t - now()).as_secs().max(0))));
-            }
-            status
-        }
+        Some("queued") => "queued".into(),
         Some("stalled") => "due · no runner".into(),
-        _ => match w["eta_at"]
+        _ => match w["next_run_at"]
             .as_str()
-            .or_else(|| w["next_run_at"].as_str())
             .or_else(|| w["schedule"]["next_check_at"].as_str())
         {
-            Some(t) if !w["due"].as_bool().unwrap_or(false) || w["eta_at"].is_string() => {
+            Some(t) if !w["due"].as_bool().unwrap_or(false) => {
                 format!("gate {}", until(t))
             }
             _ => "due · no runner".into(),

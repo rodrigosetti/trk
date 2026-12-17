@@ -22,7 +22,7 @@ struct ScheduleCheck {
 struct Schedule {
     at: String,
     runner: Option<CheckRunner>,
-    running: Option<ScheduleCheck>,
+    running: Vec<ScheduleCheck>,
     queued: Vec<ScheduleCheck>,
     scheduled: Vec<ScheduleCheck>,
     stalled: Vec<ScheduleCheck>,
@@ -35,13 +35,14 @@ pub(crate) fn schedule(env: &Env, renderer: &Renderer) -> Result<Out> {
         let mut snapshot = Schedule {
             at: c.ts(),
             runner: shared.runner,
-            running: None,
+            running: Vec::new(),
             queued: Vec::new(),
             scheduled: Vec::new(),
             stalled: Vec::new(),
         };
-        // Reuse execution order, not HashMap iteration order. Manual waits are
-        // deliberately absent: they never execute.
+        // Queue order is for display, not a prediction of admission order.
+        // Manual waits never execute.
+        let observed = jiff::Timestamp::now().as_millisecond();
         for issue in c.check_queue(true)? {
             let waiting = shared
                 .waiting
@@ -53,7 +54,7 @@ pub(crate) fn schedule(env: &Env, renderer: &Renderer) -> Result<Out> {
                 .and_then(|start| start.parse::<jiff::Timestamp>().ok())
                 .map(|start| {
                     // Runner execution timestamps use physical time, not TRK_NOW.
-                    let elapsed = jiff::Timestamp::now().as_millisecond() - start.as_millisecond();
+                    let elapsed = observed - start.as_millisecond();
                     elapsed.max(0) as u64
                 });
             let check = ScheduleCheck {
@@ -67,7 +68,7 @@ pub(crate) fn schedule(env: &Env, renderer: &Renderer) -> Result<Out> {
                 .phase
                 .expect("named gate has a schedule phase")
             {
-                CheckPhase::Running => snapshot.running = Some(check),
+                CheckPhase::Running => snapshot.running.push(check),
                 CheckPhase::Queued => snapshot.queued.push(check),
                 CheckPhase::Scheduled => snapshot.scheduled.push(check),
                 CheckPhase::Stalled => snapshot.stalled.push(check),
@@ -111,12 +112,7 @@ fn pretty(snapshot: &Schedule) -> String {
     } else {
         text.push_str("no runner\n");
     }
-    section(
-        &mut text,
-        "Running",
-        snapshot.running.as_slice(),
-        CheckPhase::Running,
-    );
+    section(&mut text, "Running", &snapshot.running, CheckPhase::Running);
     section(&mut text, "Queued", &snapshot.queued, CheckPhase::Queued);
     section(
         &mut text,
@@ -144,9 +140,8 @@ fn section(text: &mut String, label: &str, checks: &[ScheduleCheck], phase: Chec
     let mut header = vec!["ISSUE", "TITLE", "GATE"];
     match phase {
         CheckPhase::Running => header.push("ELAPSED"),
-        CheckPhase::Queued => header.extend(["POSITION", "ETA"]),
-        CheckPhase::Scheduled => header.extend(["NEXT RUN", "ETA"]),
-        CheckPhase::Stalled => {}
+        CheckPhase::Scheduled => header.push("NEXT RUN"),
+        CheckPhase::Queued | CheckPhase::Stalled => {}
     }
     table.set_header(header);
     for check in checks {
@@ -164,19 +159,10 @@ fn section(text: &mut String, label: &str, checks: &[ScheduleCheck], phase: Chec
                 || "unknown".to_owned(),
                 |ms| format!("{}.{:03}s", ms / 1000, ms % 1000),
             ))),
-            CheckPhase::Queued => row.extend([
-                comfy_table::Cell::new(
-                    wait.queue_position
-                        .map(|p| p.to_string())
-                        .unwrap_or_default(),
-                ),
-                comfy_table::Cell::new(wait.eta_at.as_deref().unwrap_or("unknown")),
-            ]),
-            CheckPhase::Scheduled => row.extend([
-                comfy_table::Cell::new(wait.next_check_at.as_deref().unwrap_or("unknown")),
-                comfy_table::Cell::new(wait.eta_at.as_deref().unwrap_or("unknown (no runner)")),
-            ]),
-            CheckPhase::Stalled => {}
+            CheckPhase::Scheduled => row.push(comfy_table::Cell::new(
+                wait.next_check_at.as_deref().unwrap_or("unknown"),
+            )),
+            CheckPhase::Queued | CheckPhase::Stalled => {}
         }
         table.add_row(row);
     }

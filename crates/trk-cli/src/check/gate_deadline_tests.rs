@@ -112,8 +112,15 @@ send = ["/usr/bin/true", "{name}", "{text}"]
         recovery: false,
     };
     let interrupt = Interrupt::new().unwrap();
-    let mut lock = super::super::lock(&env, ACTOR).unwrap().unwrap();
-    lock.reserve(&mut store, &id, &accepted, 1).unwrap();
+    let reserve = |store: &mut trk_core::Store| {
+        store
+            .write(ACTOR, false, |c| {
+                c.reserve_execution(&id, Kind::Gate, Some(&accepted))
+            })
+            .unwrap()
+    };
+    let mut owner = super::super::lock(&env, ACTOR).unwrap().unwrap();
+    let mut lock = Lock::new(&owner, reserve(&mut store));
     let deadline = Instant::now() + Duration::from_secs(1);
     let pgid = Arc::new(AtomicUsize::new(0));
     let child_pgid = Arc::clone(&pgid);
@@ -155,10 +162,12 @@ send = ["/usr/bin/true", "{name}", "{text}"]
             .is_none()
     );
     lock.release().unwrap();
+    drop(lock);
+    owner.release().unwrap();
 
     // A fresh queue owner must be able to authorize and finish an in-budget check.
-    let mut next = super::super::lock(&env, ACTOR).unwrap().unwrap();
-    next.reserve(&mut store, &id, &accepted, 2).unwrap();
+    let mut owner = super::super::lock(&env, ACTOR).unwrap().unwrap();
+    let mut next = Lock::new(&owner, reserve(&mut store));
     let output = invoke(
         &context,
         &mut next,
@@ -173,5 +182,7 @@ send = ["/usr/bin/true", "{name}", "{text}"]
     assert_eq!(output, b"handler succeeded");
     assert!(temp.path().join("handler-marker").exists());
     next.release().unwrap();
+    drop(next);
+    owner.release().unwrap();
     assert!(store.read(None, |c| c.check_lock()).unwrap().is_none());
 }

@@ -2250,6 +2250,17 @@
     "Queue": {
       "type": "object",
       "properties": {
+        "concurrency": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        },
+        "pools": {
+          "$ref": "#/$defs/QueuePools"
+        },
         "interval": {
           "type": [
             "string",
@@ -2287,6 +2298,36 @@
             "string",
             "null"
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "QueuePools": {
+      "type": "object",
+      "properties": {
+        "build": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        },
+        "github": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        },
+        "production": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
         }
       },
       "additionalProperties": false

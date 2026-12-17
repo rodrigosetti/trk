@@ -140,15 +140,19 @@ fn one_shot_lock_holder_publishes_current_check_without_registering_a_watcher() 
     let pgid = runner.ready();
     assert_check_busy(&e, runner.child.id(), pgid);
     let current = snapshot(&e, runner.child.id(), true);
-    assert_eq!(current["current_issue_id"], id);
+    assert_eq!(current["running"][0]["issue_id"], id);
     assert!(current["pause_seconds"].is_null());
     assert!(current["next_pass_at"].is_null());
-    assert!(current["timeout_seconds"].as_i64().unwrap() > 0);
     let shown = e.ok(&["show", &id]);
+    assert!(shown["waiting"]["schedule"]["timeout_ms"].as_u64().unwrap() > 0);
+    assert_eq!(
+        current["running"][0]["wait_id"],
+        shown["waiting"]["wait_id"]
+    );
     assert_eq!(shown["waiting"]["phase"], "running");
     assert_eq!(
         shown["waiting"]["started_at"],
-        current["current_started_at"]
+        current["running"][0]["started_at"]
     );
     assert!(rows(&e).is_empty());
     std::fs::write(e.repo().join("release"), "").unwrap();
@@ -167,10 +171,10 @@ fn watcher_reports_busy_and_refreshes_heartbeat_during_a_long_check() {
     let mut runner = spawn(&e);
     runner.ready();
     let first = snapshot(&e, runner.child.id(), true);
-    assert_eq!(first["current_issue_id"], id);
+    assert_eq!(first["running"][0]["issue_id"], id);
     assert_eq!(first["pause_seconds"], 3600);
     assert!(first["last_pass_started_at"].is_string());
-    assert!(first["current_started_at"].is_string());
+    assert!(first["running"][0]["started_at"].is_string());
     assert!(first["next_pass_at"].is_null());
     check_wait_until("a heartbeat while the check owns the queue lock", || {
         snapshot(&e, runner.child.id(), true)["heartbeat_at"] != first["heartbeat_at"]
@@ -178,7 +182,7 @@ fn watcher_reports_busy_and_refreshes_heartbeat_during_a_long_check() {
     std::fs::write(e.repo().join("release"), "").unwrap();
     let idle = snapshot(&e, runner.child.id(), false);
     assert_eq!(idle["started_at"], first["started_at"]);
-    assert!(idle["current_issue_id"].is_null());
+    assert_eq!(idle["running"], serde_json::json!([]));
     let mut scheduled = Value::Null;
     check_wait_until("the watcher to publish its next pass", || {
         scheduled = snapshot(&e, runner.child.id(), false);

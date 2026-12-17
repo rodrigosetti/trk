@@ -944,7 +944,7 @@ fn lifecycle_stop_interrupts_condition_without_publishing_partial_outcome() {
         pgid.is_some()
     });
     let working = queue_state(&e, "working");
-    assert_eq!(working["runner"]["current_issue_id"], id);
+    assert_eq!(working["runner"]["running"][0]["issue_id"], id);
     assert_check_busy(
         &e,
         working["runner"]["pid"].as_u64().unwrap() as u32,

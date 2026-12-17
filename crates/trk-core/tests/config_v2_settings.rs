@@ -627,6 +627,54 @@ fn installation_capacity_applies_to_distinct_global_and_repository_workers() {
 }
 
 #[test]
+fn queue_limits_are_installation_only_and_preserve_per_pool_origins() {
+    use trk_core::config_v2::catalog::Catalog;
+
+    let fixture = Fixture::new();
+    fixture.write("bundle.toml", "schema = 2\n[queue.pools]\ngithub = 99\n");
+    let user = fixture.graph(
+        "home.toml",
+        "schema = 2\n[imports]\nteam = 'bundle.toml'\n[queue]\nconcurrency = 1\n[queue.pools]\nbuild = 1\nproduction = 3\n",
+    );
+    let repository = fixture.graph("repository.toml", "schema = 2\n");
+    for catalog in [
+        Catalog::resolve(None, &user).unwrap(),
+        Catalog::for_repository(&user, &repository).unwrap(),
+    ] {
+        let settings = &catalog.settings;
+        let queue = &settings.queue;
+        assert_eq!(queue.concurrency.unwrap().get(), 1);
+        assert_eq!(queue.pools.build.unwrap().get(), 1);
+        assert_eq!(queue.pools.production.unwrap().get(), 3);
+        assert_eq!(queue.pools.github.unwrap().get(), 4);
+        assert_eq!(
+            settings.provenance[&key(&["queue", "pools", "github"])],
+            [SettingOrigin::Builtin]
+        );
+        for field in [
+            &["queue", "concurrency"][..],
+            &["queue", "pools", "build"],
+            &["queue", "pools", "production"],
+        ] {
+            assert_eq!(
+                settings.provenance[&key(field)],
+                [SettingOrigin::Builtin, source(&user, field)]
+            );
+        }
+    }
+    for field in [
+        "concurrency",
+        "pools.build",
+        "pools.github",
+        "pools.production",
+    ] {
+        let overlay = fixture.graph("override.toml", &format!("schema = 2\nqueue.{field} = 9\n"));
+        let error = Catalog::for_repository(&user, &overlay).unwrap_err();
+        assert!(error.to_string().contains("queue is user-only"));
+    }
+}
+
+#[test]
 fn workers_resolve_only_complete_project_root_definitions() {
     let fixture = Fixture::new();
     fixture.write(

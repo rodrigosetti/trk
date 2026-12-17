@@ -562,7 +562,7 @@ pub fn discover(
     })
 }
 
-fn fingerprint(gate: &EffectiveGate) -> String {
+pub(crate) fn fingerprint(gate: &EffectiveGate) -> String {
     // Source spans and diagnostic provenance are not execution authority:
     // unrelated config edits must not revoke an accepted gate.
     let value = serde_json::json!({

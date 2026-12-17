@@ -582,7 +582,9 @@
           <Automation {tab} {token} {actor} {snapshot} route={boardRoute} {expire} />
         {:else if tab === 'queue'}
           <p>Queue {snapshot.queue.enabled ? 'enabled' : 'disabled'} · {snapshot.queue.status}
-            {#if snapshot.queue.runner?.current_issue_id}· checking <a href={issueLink(boardRoute, snapshot.queue.runner.current_issue_id)}>#{snapshot.queue.runner.current_issue_id}</a>{/if}
+            {#each snapshot.queue.runner?.running ?? [] as check (check.issue_id)}
+              · checking <a href={issueLink(boardRoute, check.issue_id)}>#{check.issue_id}</a>
+            {/each}
             {#if snapshot.queue.runner?.next_pass_at}· next pass {timestamp(snapshot.queue.runner.next_pass_at)}{/if}
           </p>
           {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}

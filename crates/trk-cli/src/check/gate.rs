@@ -325,7 +325,7 @@ fn invoke(
         crate::env::clear_git_context(&mut command).env("TRK_HOME", &env.loc.home.dir);
     }
     interrupt.check()?;
-    let authorized = lock.start_checked(&mut command, attempt, deadline)?;
+    let authorized = lock.start_checked(&mut command, attempt, deadline, interrupt)?;
     drop(command);
     let mut timed_out = !authorized;
     let status = loop {

@@ -108,7 +108,9 @@
       {#if q.set_at}<small>{q.set_by} · {timestamp(q.set_at)}</small>{/if}
       <p>Runner: {q.runner ? `${q.runner.host ?? 'unknown'} · PID ${q.runner.pid}` : 'none'}<br>Supervisor: {q.supervisor ? `${q.supervisor.host} · PID ${q.supervisor.pid}` : 'none'}</p>
       {#if q.status === 'down'}<p class="warning">Enabled but down. The local server resumes checks on startup. Check server status and the supervisor log.</p>{/if}
-      {#if q.runner?.current_issue_id}<p>Checking <a href={issueLink(route, q.runner.current_issue_id)}>#{q.runner.current_issue_id}</a>{q.runner.current_started_at ? ` since ${timestamp(q.runner.current_started_at)}` : ''}</p>{/if}
+      {#each q.runner?.running ?? [] as check (check.issue_id)}
+        <p>Checking <a href={issueLink(route, check.issue_id)}>#{check.issue_id}</a>{check.started_at ? ` since ${timestamp(check.started_at)}` : ''}</p>
+      {/each}
       <p>Pause {data.pause} · automatic cleanup {data.no_gc ? 'off' : 'on'}
         {#if q.runner?.last_pass_finished_at}<br>Last pass {timestamp(q.runner.last_pass_finished_at)}{/if}
         {#if q.runner?.next_pass_at}<br>Next pass {timestamp(q.runner.next_pass_at)}{/if}
@@ -118,13 +120,12 @@
         {#if !q.enabled || q.status === 'down'}<button onclick={() => open('start_queue')}>Start queue</button>{/if}
         {#if q.enabled || q.runner}<button class="secondary" onclick={() => open('stop_queue')}>Stop queue</button>{/if}
       </div>
-      <h3>Serial schedule</h3>
+      <h3>Gate schedule</h3>
       {#each data.schedule as check (check.wait_id)}
         <div class="module">
           <a href={issueLink(route, check.issue)}>#{check.issue} {check.title}</a>
-          <div>{check.gate} · <b>{check.phase}</b>{check.position ? ` #${check.position}` : ''}</div>
+          <div>{check.gate} · <b>{check.phase}</b></div>
           {#if check.started_at}Started {timestamp(check.started_at)}{:else if check.next_run_at}Due {timestamp(check.next_run_at)}{/if}
-          {#if check.eta_at && !check.started_at} · ETA {timestamp(check.eta_at)}{/if}
           <small>Interval {check.interval_seconds}s · timeout {check.timeout_ms / 1000}s</small>
         </div>
       {:else}<p class="hint">No named gates waiting. Manual waits never run here.</p>{/each}
