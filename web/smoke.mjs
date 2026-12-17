@@ -9,7 +9,7 @@ import { createServer } from 'node:https';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, webkit } from 'playwright-core';
-import { exerciseNavigation } from './navigation-smoke.mjs';
+import { exerciseEpicTab, exerciseNavigation } from './navigation-smoke.mjs';
 
 const binary = resolve(process.argv[2]);
 const engine = process.argv.includes('--webkit') ? webkit : chromium;
@@ -231,11 +231,11 @@ limit = 1
     if (request.method() === 'POST' && request.url() === url + 'api/v1/session/activity') renewals++;
   });
   page.on('dialog', dialog => { errors.push(dialog.message()); void dialog.dismiss(); });
-  const pair = async value => {
+  const pair = async (value, origin = url) => {
     await page.getByLabel('Pairing code').fill(value);
     const [response] = await Promise.all([
       page.waitForResponse(response =>
-        response.request().method() === 'POST' && response.url() === url + 'api/v1/session'),
+        response.request().method() === 'POST' && response.url() === origin + 'api/v1/session'),
       page.getByRole('button', { name: 'Open dashboard' }).click(),
     ]);
     assert.equal(response.status(), 200, `${engine.name()} pairing POST failed`);
@@ -259,9 +259,29 @@ limit = 1
   }
   if (navigationOnly) {
     await exerciseNavigation({ page, context, target, cli, create, scoped, close, email, url, bearer, repository: blocked.repository });
+    await exerciseEpicTab({ page, target, cli, create, scoped, close, url, repository: blocked.repository });
     assert.deepEqual(errors, []);
     assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
-    console.log(`PASS ${engine.name()} ${browser.version()}: keyboard navigation, scoped epics, saved views, exact IDs, bidirectional shared-blocker graph, responsive layouts, permission and reconnect-safe attention links`);
+    if (!tailnet) {
+      // Pair against a real reader session after restarting this disposable home
+      // without a configured human. The catalog and issue history stay intact.
+      assert.equal(cli('server', 'stop').running, false);
+      writeFileSync(tracker + '/config.toml', 'schema = 2\nuse = "std.compositions.local"\n[imports]\nstd = "builtin:standard@1"\n');
+      server = spawn(binary, ['dashboard', '--no-open'], { env, cwd: root });
+      const readerUrl = await line(server.stdout);
+      assert.match(readerUrl, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+      await page.goto(readerUrl + '#tab=epics');
+      await pair(bootstrap().code, readerUrl);
+      await page.getByRole('link', { name: 'all-crossings', exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'New epic', exact: true }).count(), 0);
+      await page.getByRole('checkbox', { name: 'Show archived' }).check();
+      await page.getByRole('link', { name: 'old-crossings', exact: true }).click();
+      await page.locator('.closed .row').getByText('Retired crossing', { exact: true }).waitFor();
+      await page.getByText('Read only · no human identity configured', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'New issue', exact: true }).count(), 0);
+    }
+    assert.deepEqual(errors, []);
+    console.log(`PASS ${engine.name()} ${browser.version()}: keyboard navigation, scoped epics, saved views, exact IDs, bidirectional shared-blocker graph, responsive layouts, permission and reconnect-safe attention links, Epics catalog/history/live counts${tailnet ? '' : ' and read-only browsing'}`);
     break smoke;
   }
   for (let i = 0; i < 2; i++) {
@@ -637,11 +657,18 @@ async function exerciseWrites(page, repository) {
   await page.getByRole('link', { name: /Back to work/ }).click();
   await page.setViewportSize({ width: 1200, height: 840 });
 
+  const tabs = page.getByRole('navigation', { name: 'Dashboard' });
+  await tabs.getByRole('link', { name: 'Epics', exact: true }).click();
   await click('New epic');
   await field('Name').fill('departures');
   await field('Description').fill('Reliable sailing times');
   await confirm();
   assert.equal(cli('epic', 'list').find(epic => epic.name === 'departures').created_by, human);
+  await page.getByText('Created epic “departures”.', { exact: true }).waitFor();
+  const departures = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'departures', exact: true }) });
+  await departures.getByText('Reliable sailing times', { exact: true }).waitFor();
+  await departures.getByText('0 total · 0 active', { exact: true }).waitFor();
+  await tabs.getByRole('link', { name: 'Issues', exact: true }).click();
 
   await click('New issue');
   const title = 'Publish ferry times';

@@ -104,8 +104,12 @@ configured [launcher and harness](launchers.md).
    Press `?` for shortcuts. In issue detail, open **Dependency graph** to
    explore prerequisites, dependents and unresolved blocker paths without
    losing your work filters. `Esc` backs out of the graph or issue, and browser
-   Back retraces followed links. **Epics** includes archived and empty epics;
-   progress counts issues done, with abandoned work shown separately.
+   Back retraces followed links. Open the **Epics** tab for installation-wide
+   descriptions and issue counts, including empty epics. Active counts include
+   open, claimed and waiting work, but not closed issues. **Show archived**
+   reveals archived epics. An epic link opens **Issues** with only that epic
+   selected, including closed history. Press `E` for the quick picker; the
+   filtered board shows progress and reports abandoned work separately.
    **Saved views** runs your configured `@view` queries. Save a named set of
    work filters in the browser to reopen it without changing trk configuration.
    Filters narrow the work list without hiding graph edges. Issue URLs include the selection,
@@ -120,6 +124,7 @@ configured [launcher and harness](launchers.md).
    `"$candidate" server stop` and reopen. The launching shell's actor is
    not the browser user. Changes are real and can make work eligible for
    existing automation.
+   On **Epics**, use **New epic** to create a group for issues across checkouts.
 6. Use **New issue** with a repository filter active. Leave the checkout
    blank to file independent work. For checkout work, review the primary
    checkout's `.trk/config.toml` first: selecting a path trusts that file,

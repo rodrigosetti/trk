@@ -292,3 +292,109 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   assert.equal(await unpaired.getByRole('button', { name: 'Desktop notifications' }).count(), 0);
   await unpaired.close();
 }
+
+export async function exerciseEpicTab({ page, target, cli, create, scoped, close, url, repository }) {
+  const epic = 'all-crossings';
+  cli('epic', 'create', epic, '-d', 'Work across both shores');
+  cli('epic', 'create', 'old-crossings');
+  const archived = create('Retired crossing', '--epic', 'old-crossings');
+  close(archived);
+  cli('epic', 'archive', 'old-crossings');
+  const open = scoped('Open crossing', 'harbor', '--epic', epic).id;
+  const claimed = scoped('Claimed crossing', 'inland', '--epic', epic).id;
+  cli('claim', claimed);
+  const waiting = create('Waiting crossing', '--epic', epic);
+  cli('claim', waiting);
+  cli('wait', waiting, '--reason', 'Review the crossing');
+  const done = create('Finished crossing', '--epic', epic);
+  close(done);
+  const abandoned = create('Abandoned crossing', '--epic', epic);
+  cli('claim', abandoned);
+  cli('close', abandoned, '--abandoned');
+
+  const tabs = page.getByRole('navigation', { name: 'Dashboard' });
+  const epics = tabs.getByRole('link', { name: 'Epics', exact: true });
+  const catalog = page.getByRole('list', { name: 'Epics', exact: true });
+  const link = name => catalog.getByRole('link', { name, exact: true });
+  const entry = name => catalog.getByRole('listitem').filter({ has: page.getByRole('link', { name, exact: true }) });
+  const search = page.getByRole('searchbox', { name: 'Find issue' });
+  const issueRows = page.locator('.board .row');
+  const assertMembers = async (...ids) => {
+    await page.locator('.board .heading').getByText(`${ids.length} issues`, { exact: true }).waitFor();
+    assert.deepEqual((await issueRows.evaluateAll(rows => rows.map(row => row.dataset.id))).sort(), ids.sort());
+  };
+  const expectCounts = (name, counts) => entry(name).getByText(counts, { exact: true }).waitFor();
+  const stale = new URLSearchParams({ repo: repository.id, view: 'keyboard-work', tag: ':timetable',
+    status: 'active', epic: ':keyboard-work', issue: open, graph: 'incoming' });
+  await page.setViewportSize({ width: 1200, height: 840 });
+  await page.goto(url + '#' + stale);
+  await page.getByText(`Dependency graph · #${open}`, { exact: true }).waitFor();
+  await search.fill('stale search');
+  assert.deepEqual(await tabs.getByRole('link').evaluateAll(links => links.map(link => link.id)),
+    ['tab-issues', 'tab-epics', 'tab-queue', 'tab-workers']);
+  assert.equal(await page.getByRole('button', { name: 'New epic', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Epics', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'New issue', exact: true }).waitFor();
+  await page.locator('#work-epic').waitFor();
+  // Discover the new tab through the command palette, then follow its native
+  // anchor with the keyboard starting from the focused tab.
+  await search.blur();
+  await page.keyboard.press('Control+k');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Search issues and commands').fill('open epics');
+  await dialog.getByRole('button', { name: 'Open Epics', exact: true }).waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.id === 'tab-epics');
+  await entry(epic).getByText('Work across both shores', { exact: true }).waitFor();
+  await expectCounts(epic, '5 total · 3 active');
+  await expectCounts('empty-navigation', '0 total · 0 active');
+  assert.equal(await link('old-crossings').count(), 0);
+  for (let i = 0; i < 24 && !(await link(epic).evaluate(el => el === document.activeElement)); i++) {
+    await page.keyboard.press('Tab');
+  }
+  assert(await link(epic).evaluate(el => el === document.activeElement));
+  const href = await link(epic).getAttribute('href');
+  assert.deepEqual([...new URLSearchParams(href.slice(1))], [['epic', ':' + epic]]);
+  await page.keyboard.press('Enter');
+  await assertMembers(open, claimed, waiting, done, abandoned);
+  assert.equal(await search.inputValue(), '');
+  assert.equal(new URL(page.url()).hash, href);
+  assert.equal(await page.locator(':focus').getAttribute('id'), 'work-heading');
+  assert.equal(await page.locator('aside #back').count(), 0);
+  await page.reload();
+  await assertMembers(open, claimed, waiting, done, abandoned);
+
+  await page.goBack();
+  await epics.and(page.locator('[aria-current=page]')).waitFor();
+  await expectCounts(epic, '5 total · 3 active');
+  await page.goForward();
+  await assertMembers(open, claimed, waiting, done, abandoned);
+  await page.goBack();
+  await link(epic).waitFor();
+  cli('close', claimed);
+  await expectCounts(epic, '5 total · 2 active');
+  const arrival = create('New crossing', '--epic', epic);
+  await expectCounts(epic, '6 total · 3 active');
+  await link(epic).click();
+  await assertMembers(open, claimed, waiting, done, abandoned, arrival);
+
+  await page.goBack();
+  const showArchived = page.getByRole('checkbox', { name: 'Show archived' });
+  await showArchived.check();
+  await entry('old-crossings').getByText('Archived', { exact: true }).waitFor();
+  await expectCounts('old-crossings', '1 total · 0 active');
+  await page.screenshot({ path: target + '/console-epics-wide.png' });
+  await page.setViewportSize({ width: 340, height: 680 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: target + '/console-epics-small.png' });
+  await link('old-crossings').click();
+  await assertMembers(archived);
+  await page.goBack();
+  await link('old-crossings').waitFor();
+  assert(await showArchived.isChecked());
+  await showArchived.uncheck();
+  await link('old-crossings').waitFor({ state: 'hidden' });
+  await link('empty-navigation').click();
+  await page.getByText('No matching issues.').waitFor();
+  await assertMembers();
+}

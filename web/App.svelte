@@ -20,7 +20,7 @@
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
   const sessionKey = 'trk.dashboard.bearer';
-  const tabs = [['issues', 'Issues'], ['queue', 'Queue'], ['workers', 'Workers']] as const;
+  const tabs = [['issues', 'Issues'], ['epics', 'Epics'], ['queue', 'Queue'], ['workers', 'Workers']] as const;
   type Tab = typeof tabs[number][0];
   let token = $state(rememberedBearer());
   let identityVerified = false;
@@ -54,6 +54,7 @@
   let route = $state.raw(new URLSearchParams(location.hash.slice(1)));
   let mode = $state<Mode>();
   let index = $state.raw<Navigation>();
+  let showArchived = $state(false);
   let navError = $state('');
   let navRetry = $state(0);
   let viewSelection = $state.raw<{ name: string; ids: string[] }>();
@@ -65,7 +66,7 @@
   let browserFilters = $state.raw<SavedFilters[]>([]);
   const tab = $derived.by((): Tab => {
     const value = route.get('tab');
-    return value === 'queue' || value === 'workers' ? value : 'issues';
+    return value === 'epics' || value === 'queue' || value === 'workers' ? value : 'issues';
   });
   const selected = $derived(tab === 'issues' ? route.get('issue') : null);
   let expanded = $state<Facet>();
@@ -84,7 +85,15 @@
     params.delete('graph');
     return params;
   });
-  const needsIndex = $derived(Boolean((mode && mode !== 'shortcuts') || graph || filters.epic.length || view || needHistory));
+  const needsIndex = $derived(Boolean(tab === 'epics' || (mode && mode !== 'shortcuts') || graph || filters.epic.length || view || needHistory));
+  const activeByEpic = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const issue of index?.issues ?? []) {
+      if (issue.epic && issue.state !== 'closed') counts.set(issue.epic, (counts.get(issue.epic) ?? 0) + 1);
+    }
+    return counts;
+  });
+  const visibleEpics = $derived(showArchived ? index?.epics : index?.epics.filter(epic => !epic.archived_at));
   const nodes = $derived(index ? new Map(index.issues.map(issue => [issue.id, issue])) : undefined);
   const viewIds = $derived(viewSelection?.name === view ? viewSelection.ids : undefined);
   const viewSet = $derived(viewIds ? new Set(viewIds) : undefined);
@@ -142,6 +151,7 @@
       { label: 'Choose tag', key: 'T', run: () => showBoard('work-tag') },
       { label: 'Browse epics', key: 'E', run: () => mode = 'epics' },
       { label: 'Open saved views', key: 'V', run: () => mode = 'views' },
+      { label: 'Open Epics', run: () => openTab('epics') },
       { label: 'Open Queue', run: () => openTab('queue') },
       { label: 'Open Workers', key: 'W', run: () => openTab('workers') },
       { label: 'Keyboard shortcuts', key: '?', run: () => mode = 'shortcuts' },
@@ -419,6 +429,19 @@
     return '#' + params;
   }
 
+  function epicLink(name: string) {
+    return '#' + new URLSearchParams({ epic: ':' + name });
+  }
+
+  function followEpic(event: MouseEvent) {
+    // Leave modifier-clicks and the link's native history behavior intact.
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    search = '';
+    expanded = undefined;
+    filteredFolds.clear();
+    returnFocus = 'work-heading';
+  }
+
   async function openTab(next: Tab) {
     mode = undefined;
     if (next !== tab) {
@@ -577,8 +600,8 @@
     <nav class="dashboard-tabs" aria-label="Dashboard">
       {#each tabs as [id, label]}
         <a id={`tab-${id}`} href={tabLink(id)} aria-current={tab === id ? 'page' : undefined}
-          aria-label={id === 'issues' ? undefined : label}
-          aria-describedby={id === 'issues' ? undefined : `tab-${id}-status`}>
+          aria-label={id === 'queue' || id === 'workers' ? label : undefined}
+          aria-describedby={id === 'queue' || id === 'workers' ? `tab-${id}-status` : undefined}>
           {label}
           {#if id === 'queue'}
             <span class="tab-badge">{snapshot.queue.status}</span>
@@ -593,7 +616,40 @@
     {#if tailnet}
       <div class="identity">{actor ? `Tailnet · Full dashboard access as ${actor}` : 'Tailnet · Read only · no human identity configured'}</div>
     {/if}
-    {#if tab !== 'issues'}
+    {#if tab === 'epics'}
+      <div class="heading">
+        <h1>Epics</h1>
+        <div class="actions">
+          <label class="show-archived"><input type="checkbox" bind:checked={showArchived} /> Show archived</label>
+          {#if actor}<button onclick={() => start({ kind: 'create_epic' })}>New epic</button>{/if}
+        </div>
+      </div>
+      <p class="hint">Across all repositories and independent work. Active counts exclude closed issues.</p>
+      {#if notice}<p role="status">{notice}</p>{/if}
+      {#if navError}
+        <p role="alert">{navError} <button class="inline" onclick={() => navRetry++}>Retry</button></p>
+      {/if}
+      {#if visibleEpics}
+        {#if visibleEpics.length}
+          <ul class="epic-list" aria-label="Epics">
+            {#each visibleEpics as epic (epic.name)}
+              <li>
+                <div class="actions">
+                  <a href={epicLink(epic.name)} onclick={followEpic}>{epic.name}</a>
+                  {#if epic.archived_at}<span class="epic-archived">Archived</span>{/if}
+                </div>
+                <div class="epic-counts">{epic.issue_count} total · {activeByEpic.get(epic.name) ?? 0} active</div>
+                {#if epic.description}<p class="hint">{epic.description}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p role="status">{showArchived ? 'No epics.' : 'No unarchived epics.'}</p>
+        {/if}
+      {:else if !navError}
+        <p role="status">Loading epics…</p>
+      {/if}
+    {:else if tab !== 'issues'}
       <h1>{tab === 'queue' ? 'Queue' : 'Workers'}</h1>
       <div class="automation">
         {#if actor}
@@ -614,10 +670,9 @@
     <div class="workspace" class:inspecting={selected}>
       <div class="board">
         <div class="heading">
-          <h1>Work</h1><span aria-live="polite">{rows.length + closed.length} issues</span>
+          <h1 id="work-heading" tabindex="-1">Work</h1><span aria-live="polite">{rows.length + closed.length} issues</span>
           {#if actor}
             <div class="actions">
-              <button class="secondary" onclick={() => start({ kind: 'create_epic' })}>New epic</button>
               <button onclick={() => start({ kind: 'create' })}>New issue</button>
             </div>
           {/if}
@@ -625,7 +680,6 @@
         {#if !tailnet}
           <div class="identity">{actor ? `Writing as ${actor}` : 'Read only · no human identity configured'}</div>
         {/if}
-        {#if notice}<p role="status">{notice}</p>{/if}
         <div class="filters">
           <input id="work-search" type="search" aria-label="Find issue" placeholder="Find issue  /" bind:this={filter} bind:value={search} />
           <select aria-label="Sort active issues" bind:value={sort} onchange={() => reverse = false}>
@@ -640,7 +694,6 @@
         <Filters {snapshot} rows={candidates} {history} {filters} {search} {view} bind:expanded {change} {reset} />
         <nav class="actions work-navigation" aria-label="Work navigation">
           <button class="secondary" onclick={() => mode = 'commands'}>Commands <kbd>Ctrl/⌘ K</kbd></button>
-          <button class="secondary" onclick={() => mode = 'epics'}>Epics</button>
           <button class="secondary" onclick={() => mode = 'views'}>Saved views</button>
           <button class="secondary" onclick={() => mode = 'shortcuts'}>Shortcuts</button>
           <button class="secondary" aria-pressed={grouped} onclick={() => grouped = !grouped}>Group by epic</button>

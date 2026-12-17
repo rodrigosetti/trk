@@ -290,6 +290,14 @@ dialog .pair { margin: auto; border: none; }
 .attention-settings { font-size: .85rem; color: var(--muted); }
 .active-view, .epic-progress { margin-top: .85rem; border: 1px solid var(--line); border-radius: 8px; background: white; padding: .65rem .85rem; }
 .epic-progress progress { width: 100%; height: .6rem; accent-color: var(--teal); }
+.show-archived { display: inline-flex; gap: .4rem; align-items: center; cursor: pointer; }
+.epic-list { list-style: none; margin: 1rem 0; padding: 0; background: white; border: 1px solid var(--line); border-radius: 10px; }
+.epic-list li { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; padding: .75rem 1rem; }
+.epic-list li + li { border-top: 1px solid var(--line); }
+.epic-list a { font-weight: 650; scroll-margin-top: 75px; }
+.epic-list p { flex-basis: 100%; margin: 0; }
+.epic-counts { margin-left: auto; color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
+.epic-archived { color: var(--amber); font-size: .85rem; font-weight: 600; }
 kbd { border: 1px solid var(--line); border-radius: 4px; padding: .1em .35em; font-size: .82em; white-space: nowrap; }
 .navigator .editor-title { justify-content: space-between; }
 .navigator-search { padding: .75rem var(--inset); }
