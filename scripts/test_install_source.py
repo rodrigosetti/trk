@@ -204,16 +204,64 @@ cp "$HOME/candidate" "$6/bin/trk"
 
     def test_cutover_order_backup_and_exact_restoration(self):
         self.existing()
-        self.install()
+        worktree = self.tracker / 'worktrees/project/issue'
+        worktree.parent.mkdir(parents=True)
+        (self.repo / 'tracked').write_text('committed')
+        self.git('add', 'tracked')
+        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'init')
+        self.git('worktree', 'add', '-q', str(worktree))
+        (worktree / 'tracked').write_text('uncommitted')
+        build = worktree / 'target/output'
+        build.parent.mkdir()
+        build.write_text('build output')
+        kept = ['worktree contents', 'worktrees-old/data', 'sessions/private tracker/worktrees/data']
+        for name in kept:
+            path = self.tracker / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+
+        # Entering this directory during backup would fail for an unprivileged installer.
+        blocked = build.parent / 'unreadable'
+        blocked.mkdir(mode=0)
+        try:
+            self.install()
+        finally:
+            blocked.chmod(0o700)
         archive, = self.home.glob('trk-before-upgrade.*')
+        self.assertIn(f'leaving {self.tracker / "worktrees"} in place (not backed up)',
+                      self.output.getvalue())
         before = json.loads((archive / 'intent.json').read_text())
         self.assertTrue(before['running'])
         self.assertEqual(before['automation']['workers_enabled'], 2)
         self.assertIn('trk old', (archive / 'trk').read_text())
         self.assertIn('trk new', self.binary.read_text())
         self.assertFalse(self.pending.exists())
-        with tarfile.open(archive / 'home.tar.gz') as tar:
-            self.assertIn('private tracker/worktree contents', tar.getnames())
+        artifacts = ['trk', 'intent.json', 'tracker.sqlite', 'home.tar.gz']
+        self.assertEqual((archive / 'SHA256SUMS').read_text().splitlines(),
+                         [f'{hashlib.sha256((archive / name).read_bytes()).hexdigest()}  {name}'
+                          for name in artifacts])
+        database = (archive / 'tracker.sqlite').read_bytes()
+        self.assertEqual(database, (self.tracker / 'trk.db').read_bytes())
+        tar_path = archive / 'home.tar.gz'
+        with tarfile.open(tar_path) as tar:
+            names = [Path(name).parts for name in tar.getnames()]
+            self.assertFalse(any(parts[:2] == (self.tracker.name, 'worktrees') for parts in names))
+            for name in ['home-version', 'config.toml', 'trk.db', *kept]:
+                self.assertEqual(tar.extractfile(f'{self.tracker.name}/{name}').read(),
+                                 (self.tracker / name).read_bytes())
+        self.assertEqual((worktree / 'tracked').read_text(), 'uncommitted')
+        self.assertEqual(build.read_text(), 'build output')
+
+        # Rehearse offline source rollback without overlaying the current home.
+        preserved = self.tracker.with_suffix('.after-upgrade')
+        self.tracker.rename(preserved)
+        RUN(['tar', '-xzf', tar_path, '-C', self.tracker.parent], check=True)
+        (preserved / 'worktrees').rename(self.tracker / 'worktrees')
+        self.assertEqual((self.tracker / 'trk.db').read_bytes(), database)
+        self.assertEqual((worktree / 'tracked').read_text(), 'uncommitted')
+        self.assertEqual(build.read_text(), 'build output')
+        status = subprocess.check_output(['git', '-C', worktree, 'status', '--porcelain'], text=True)
+        self.assertEqual(status.splitlines(), [' M tracked', '?? target/'])
         expected = ['old worker list', 'old server stop', 'new upgrade', 'new install', 'new server start',
                     'new worker list']
         self.assertEqual(self.commands.count('new server start'), 1)
@@ -226,6 +274,10 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.queue = self.server = False
         self.workers = dict.fromkeys(self.workers, False)
         self.install(answers=['upgrade'])
+        self.assertFalse((self.tracker / 'worktrees').exists())
+        archive, = self.home.glob('trk-before-upgrade.*')
+        with tarfile.open(archive / 'home.tar.gz') as tar:
+            self.assertEqual(tar.extractfile(f'{self.tracker.name}/config.toml').read(), b'original')
         self.assertFalse(any(' start' in c or ' stop' in c for c in self.commands))
 
     def test_stopped_server_with_enabled_work_stays_offline(self):
