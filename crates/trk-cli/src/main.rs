@@ -41,6 +41,7 @@ use crate::render::{Format, Renderer};
     Creation defaults to no repository, even inside Git. No registration is needed.\n\
     --repo PATH selects and trusts the primary checkout's .trk/config.toml, including executable instructions.\n\
     Lists span one graph; a repository filter never changes readiness. Runs use the issue's stored association.\n\
+    With automation enabled, list, ready, show, whoami and dashboard can start the local server and resume checks (including merges) and workers.\n\
     Issue IDs are exact strings such as 04kq7; use #04kq7 only in prose.\n\
     Shell completions: `eval \"$(COMPLETE=bash trk)\"` (or use zsh).\n\
     Manual: https://rodrigosetti.github.io/trk/",
@@ -567,6 +568,7 @@ enum Cmd {
     #[command(
         visible_alias = "dash",
         after_help = "Paste the one-use code in the browser. Local starts on demand; stop with trk server stop.\n\
+        Local startup resumes enabled workers and queue gates, including automatic merges.\n\
         Use --no-open to print the URL without launching a browser.\n\
         --tailscale pairs trusted devices with the same access as local. Repeat it to pair another device.\n\
         WARNING: With [user] email configured, pairing can authorize code execution on this host.\n\
@@ -584,7 +586,7 @@ enum Cmd {
         /// Print the URL without opening a browser; show the code on a terminal only
         #[arg(long, conflicts_with = "json")]
         no_open: bool,
-        /// Revive an enabled queue with no live runner or supervisor (human only)
+        /// Retry an enabled, down queue (human only; local startup already resumes it)
         #[arg(long)]
         revive_queue: bool,
         /// Wait until the snapshot differs from this token (requires --json)
@@ -668,11 +670,11 @@ enum ServerCmd {
     /// Private request-scoped owner for a stopped home.
     #[command(hide = true)]
     Request,
-    /// Run in the foreground. Pair a browser via POST /api/v1/bootstrap on the private socket.
+    /// Run in the foreground and resume enabled workers and queue gates, including merges
     Run,
-    /// Start or reuse this home's server; resume already enabled workers
+    /// Start or reuse the local server; resume enabled workers and queue gates, including merges
     Start,
-    /// Drain and stop only the compatible local server for this home
+    /// Stop the local server without disabling automation or ending sessions
     Stop,
     /// Inspect availability and automation without starting anything
     Status,
@@ -736,7 +738,7 @@ enum QueueCmd {
     List,
     /// Show the whole check schedule without acquiring the queue or running anything
     Schedule,
-    /// Enable queue scheduling on the local server or adopt a watcher (human only)
+    /// Enable checks on every local server start, including automatic merges (human only)
     Start {
         /// Maximum idle interval and cleanup cadence
         #[arg(long, default_value = "30s")]
@@ -745,7 +747,7 @@ enum QueueCmd {
         #[arg(long)]
         no_gc: bool,
     },
-    /// Disable the queue and gracefully stop local watchers (human only)
+    /// Disable automatic checks across restarts and stop local watchers (human only)
     Stop,
     /// Inspect desired enablement, runner identity, timing, log and last failure
     Status,

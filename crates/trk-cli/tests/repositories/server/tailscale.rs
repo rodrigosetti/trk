@@ -102,6 +102,32 @@ fn stopped(e: &Fixture) {
 }
 
 #[test]
+fn only_the_local_listener_resumes_the_enabled_queue() {
+    let e = writes::setup();
+    install(&e);
+    e.trk(&e.root, &["queue", "start", "--no-gc"]);
+    e.trk(&e.root, &["server", "stop"]);
+    let (remote, _) = start_remote(&e);
+    let status = || e.trk(&e.root, &["queue", "status"]);
+    assert_eq!(status()["status"], "down");
+    let (local, _) = serve(&e);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let state = status();
+        if state["runner"]["pid"] == local.0.id() {
+            assert_eq!(state["supervisor"]["pid"], local.0.id());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{state}");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    stop(&e, remote);
+    assert_eq!(status()["runner"]["pid"], local.0.id());
+    e.trk(&e.root, &["queue", "stop"]);
+    assert_eq!(status()["status"], "stopped");
+}
+
+#[test]
 fn same_operator_separate_origins_and_credentials() {
     let e = writes::setup();
     install(&e);

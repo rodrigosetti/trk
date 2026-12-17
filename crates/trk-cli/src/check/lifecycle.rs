@@ -1,4 +1,4 @@
-//! Human queue controls. Only explicit start/revive activates this server instance.
+//! Human controls persist intent. Local server startup only reconciles it.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -59,20 +59,20 @@ pub(crate) fn control(env: &Env) -> Result<File> {
     // A disconnected CLI no longer owns this process. Bound admission so a
     // competing lock holder cannot pin the server's shutdown drain forever.
     // Once admitted, the operation keeps its lock through completion.
-    control_lock(env, Some(Instant::now() + START_TIMEOUT))?
+    control_lock(&env.loc.home.dir, Some(Instant::now() + START_TIMEOUT))?
         .ok_or_else(|| Error::new(Code::Busy, "another queue or worker control is pending"))
 }
 
-pub(crate) fn try_control(env: &Env) -> Result<Option<File>> {
-    control_lock(env, None)
+pub(crate) fn try_control(home: &Path) -> Result<Option<File>> {
+    control_lock(home, None)
 }
 
-fn control_lock(env: &Env, deadline: Option<Instant>) -> Result<Option<File>> {
+fn control_lock(home: &Path, deadline: Option<Instant>) -> Result<Option<File>> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(env.loc.home.dir.join("queue-control.lock"))?;
+        .open(home.join("queue-control.lock"))?;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
@@ -184,6 +184,11 @@ pub(crate) fn status(env: &Env) -> Result<Out> {
         data["status"].as_str().unwrap(),
         queue.setting.enabled
     );
+    if data["status"] == "down" {
+        text.push_str(
+            "\nCheck `trk server status` and `trk server logs`. Local server startup resumes enabled checks, including merges.",
+        );
+    }
     if let Some(supervisor) = &queue.supervisor {
         text.push_str(&format!(
             "\nsupervisor pid: {}\nhost: {}",
@@ -235,7 +240,7 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     start_runner(env, &mut store, actor, false)
 }
 
-/// Explicit dashboard opt-in: never enable intent or replace a live remote runner.
+/// Optional human recovery on an already running server; never change intent.
 pub(crate) fn revive(env: &Env) -> Result<()> {
     let actor = human(env)?;
     let _control = control(env)?;
@@ -289,7 +294,12 @@ pub(crate) fn start_runner(
     };
     // A pre-cutover queue-only supervisor used this second fence. Never
     // overwrite its registration, even with a stale heartbeat.
-    let fence = runner_lock(home)?;
+    let fence = runner_lock(home)?.ok_or_else(|| {
+        Error::new(
+            Code::Busy,
+            "queue coordinator already active; inspect queue status before starting",
+        )
+    })?;
     owner.heartbeat_at = jiff::Timestamp::now().to_string();
     store.write(actor, false, |c| c.set_queue_supervisor(Some(&owner)))?;
     drop(fence);
@@ -324,18 +334,15 @@ pub(crate) fn start_runner(
     }
 }
 
-pub(super) fn runner_lock(home: &Path) -> Result<File> {
+pub(super) fn runner_lock(home: &Path) -> Result<Option<File>> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(home.join("queue-runner.lock"))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(Error::new(
-            Code::Busy,
-            "queue coordinator already active; inspect queue status before starting",
-        )),
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
@@ -407,7 +414,7 @@ pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str)
         let releasing = supervisor
             .as_ref()
             .is_some_and(|s| Some(s.pid) == server_pid)
-            && runner_lock(&env.loc.home.dir).is_err();
+            && runner_lock(&env.loc.home.dir)?.is_none();
         if !supervisor_alive
             && !releasing
             && !remaining.iter().any(|watch| {

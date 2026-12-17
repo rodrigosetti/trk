@@ -1208,6 +1208,7 @@ fn worker_admission_uses_saved_scope_and_isolates_missing_checkout_backoff() {
     assert_eq!(list["queue"]["enabled"], false);
     assert_eq!(e.trk(&web, &["worker", "admit", &broken])["skipped"], true);
     let result = e.trk(&e.root, &["worker", "admit", &healthy]);
+    e.trk(&e.root, &["worker", "stop", "--all"]);
     assert_eq!(result["results"][0]["issue"], b["id"]);
     assert_eq!(result["attempts"][0]["worker"], healthy);
     assert_eq!(

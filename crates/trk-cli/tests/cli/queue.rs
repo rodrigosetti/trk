@@ -113,6 +113,11 @@ fn assert_queue_surfaces(e: &Env, expected: &Value) {
 #[test]
 fn queue_settings_round_trip_through_all_read_only_json_surfaces() {
     let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    // Another queue owner holds the migration-era runner fence. Cold
+    // tracking reads may start the server, but it must wait for ownership.
+    let fence = std::fs::File::create(e.trk_dir().join("queue-runner.lock")).unwrap();
+    fence.try_lock().unwrap();
     assert_queue_surfaces(
         &e,
         &json!({
@@ -154,6 +159,12 @@ fn queue_settings_round_trip_through_all_read_only_json_surfaces() {
             "last_failure": null,
             "status": "down",
         }),
+    );
+    assert_eq!(e.ok(&["server", "status"])["running"], true);
+    drop(fence);
+    assert_eq!(
+        queue_state(&e, "running")["set_by"],
+        "human:alice@example.com"
     );
 }
 
@@ -334,7 +345,7 @@ fn manual_queue(e: &Env) -> CheckRunner {
 }
 
 #[test]
-fn dashboard_revival_preserves_intent_and_requires_explicit_opt_in() {
+fn dashboard_snapshot_resumes_enabled_queue_past_stale_owners() {
     let e = Env::new();
     let _cleanup = DetachedQueue::new(&e);
     let stopped = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
@@ -342,6 +353,7 @@ fn dashboard_revival_preserves_intent_and_requires_explicit_opt_in() {
     assert_eq!(stopped["runner"], Value::Null);
     assert_eq!(stopped["supervisor"], Value::Null);
 
+    let id = e.waiting("recover after reboot", "touch \"$TRK_REPO/revived\"");
     queue_enabled(&e, true);
     let mut store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
@@ -364,10 +376,10 @@ fn dashboard_revival_preserves_intent_and_requires_explicit_opt_in() {
         )
         .unwrap();
     drop(store);
-    let down = e.ok(&["dashboard"])["queue"].clone();
+    let down = e.ok(&["queue", "status"]);
     assert_eq!(down["status"], "down");
-    let id = e.waiting("recover after reboot", "touch \"$TRK_REPO/revived\"");
-    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    e.ok(&["dashboard"]);
+    let revived = queue_state(&e, "running");
     assert_eq!(revived["enabled"], true);
     assert!(revived["supervisor"]["pid"].is_i64());
     assert!(revived["runner"]["pid"].is_i64());
@@ -503,13 +515,15 @@ fn dashboard_revival_leaves_local_and_remote_live_processes_alone() {
     let mut manual = manual_queue(&e);
     queue_state(&e, "unmanaged");
     queue_enabled(&e, true);
-    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    e.ok(&["server", "start"]);
+    let revived = e.ok(&["dashboard"])["queue"].clone();
     assert_eq!(revived["runner"]["pid"], manual.child.id());
     assert_eq!(revived["supervisor"], Value::Null);
     assert_eq!(revived["runner"]["pause_seconds"], 3600);
     e.ok(&["queue", "stop"]);
     manual.wait();
 
+    e.ok(&["server", "stop"]);
     queue_enabled(&e, true);
     let mut store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
@@ -525,12 +539,14 @@ fn dashboard_revival_leaves_local_and_remote_live_processes_alone() {
             c.set_queue_supervisor(Some(&remote))
         })
         .unwrap();
-    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    e.ok(&["server", "start"]);
+    let revived = e.ok(&["dashboard"])["queue"].clone();
     assert_eq!(
         revived["supervisor"],
         serde_json::to_value(&remote).unwrap()
     );
     assert_eq!(revived["runner"], Value::Null);
+    e.ok(&["server", "stop"]);
     store
         .write("human:alice@example.com", false, |c| {
             c.set_queue_supervisor(None)
@@ -543,7 +559,8 @@ fn dashboard_revival_leaves_local_and_remote_live_processes_alone() {
             [&now],
         )
         .unwrap();
-    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    e.ok(&["server", "start"]);
+    let revived = e.ok(&["dashboard"])["queue"].clone();
     assert_eq!(revived["runner"]["host"], "remote.invalid");
     assert_eq!(revived["runner"]["pid"], 42);
     assert_eq!(revived["supervisor"], Value::Null);
@@ -612,6 +629,9 @@ fn lifecycle_start_uses_local_server_and_keeps_its_log_separate() {
     assert_eq!(stopped["supervisor"], Value::Null);
     assert_eq!(stopped["last_failure"], Value::Null);
     assert_eq!(e.ok(&["server", "status"])["running"], true);
+    e.ok(&["server", "stop"]);
+    e.ok(&["server", "start"]);
+    assert_eq!(e.ok(&["queue", "status"])["status"], "stopped");
 }
 
 #[test]
@@ -1181,42 +1201,78 @@ fn server_watch_registers_behind_a_one_shot_without_replaying_its_gate() {
 }
 
 #[test]
-fn server_loss_does_not_delegate_queue_revival_to_the_next_client() {
-    let e = Env::new();
-    let cleanup = DetachedQueue::new(&e);
-    let started = cleanup.start(&["queue", "start", "--pause", "1h", "--no-gc"]);
-    let pid = started["pid"].as_i64().unwrap();
-    assert!(check_signal(pid, "-KILL"));
-    queue_state(&e, "down");
-    let id = e.waiting("down until revived", "echo ran >> \"$TRK_REPO/calls\"");
-    let manual = e.create(&["human decision"]);
-    e.claim_gate(&manual);
-    e.ok(&["wait", &manual, "--reason", "manual"]);
-    assert_eq!(
-        e.ok(&["server", "start"])["automation"]["queue"]["status"],
-        "down"
-    );
-    let mut agent = e.std_cmd();
-    let denied = agent
-        .env("TRK_ACTOR", "agent:omp:reader")
-        .args(["dashboard", "--revive-queue", "--json"])
-        .output()
-        .unwrap();
-    assert!(!denied.status.success());
-    assert_eq!(e.ok(&["queue", "status"])["status"], "down");
-    assert!(!e.repo().join("calls").exists());
-    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
-    assert_ne!(revived["runner"]["pid"], pid);
-    assert_eq!(revived["runner"]["pause_seconds"], 3600);
-    check_wait_until("only the due gate to finish", || {
-        e.ok(&["show", &id])["state"] == "open"
-    });
-    assert_eq!(
-        std::fs::read_to_string(e.repo().join("calls")).unwrap(),
-        "ran\n"
-    );
-    assert_eq!(e.ok(&["show", &manual])["waiting"]["kind"], "manual");
-    assert_eq!(e.ok(&["queue", "run", "--all"])["results"], json!([]));
+fn local_start_resumes_due_gate_without_delegating_control() {
+    for (crash, args) in [
+        (false, &["server", "start", "--json"][..]),
+        (true, &["list", "--json"]),
+        (false, &["dashboard", "--no-open", "--format", "pretty"]),
+    ] {
+        let e = Env::new();
+        let cleanup = DetachedQueue::new(&e);
+        let id = e.create(&["Due while offline"]);
+        e.claim_gate(&id);
+        let gate = e.gate(&id, "echo ran >> \"$TRK_REPO/calls\"");
+        let manual = e.create(&["human decision"]);
+        e.claim_gate(&manual);
+        e.ok(&["wait", &manual, "--reason", "manual"]);
+        let started = cleanup.start(&["queue", "start", "--pause", "1h", "--no-gc"]);
+        let pid = started["pid"].as_i64().unwrap();
+        let before = queue_state(&e, "running");
+        if crash {
+            assert!(check_signal(pid, "-KILL"));
+            check_wait_until("crashed server to exit", || !check_group_alive(pid));
+        } else {
+            e.ok(&["server", "stop"]);
+        }
+        e.ok(&["wait", &id, "--gate", &gate, "--reason", "while offline"]);
+        assert_eq!(queue_state(&e, "down")["enabled"], true);
+        assert_eq!(e.ok(&["server", "status"])["running"], false);
+        assert!(!e.repo().join("calls").exists());
+
+        let mut agent = e.std_cmd();
+        agent.env("TRK_ACTOR", "agent:omp:reader").args(args);
+        let result = queue_output(&mut agent, QUEUE_COMMAND_TIMEOUT).unwrap();
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        // Don't let a subsequent tracking read cause the restart under test.
+        check_wait_until("automatic gate execution", || {
+            e.repo().join("calls").exists()
+        });
+        let live = queue_state(&e, "running");
+        assert_ne!(live["runner"]["pid"], pid);
+        assert_eq!(live["runner"]["pid"], live["supervisor"]["pid"]);
+        assert_eq!(live["runner"]["pause_seconds"], 3600);
+        for field in ["enabled", "set_by", "set_at"] {
+            assert_eq!(live[field], before[field]);
+        }
+        let log = e.ok(&["log", &id]);
+        let attempts: Vec<_> = log
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["payload"]["gate_attempt"].is_object())
+            .collect();
+        assert_eq!(attempts.len(), 1, "{log}");
+        assert_eq!(attempts[0]["actor"], before["set_by"]);
+        for control in [["dashboard", "--revive-queue"], ["queue", "stop"]] {
+            let denied = e
+                .cmd()
+                .env("TRK_ACTOR", "agent:omp:reader")
+                .arg("--json")
+                .args(control)
+                .output()
+                .unwrap();
+            assert!(!denied.status.success());
+            let error: Value = serde_json::from_slice(&denied.stdout).unwrap();
+            assert_eq!(error["error"]["code"], "not_permitted");
+        }
+        assert_eq!(e.ok(&["show", &id])["state"], "open");
+        assert_eq!(e.ok(&["show", &manual])["waiting"]["kind"], "manual");
+        assert_eq!(
+            std::fs::read_to_string(e.repo().join("calls")).unwrap(),
+            "ran\n"
+        );
+        assert_eq!(e.ok(&["queue", "run", "--all"])["results"], json!([]));
+    }
 }
 
 fn fail_watch(e: &Env, cleanup: &DetachedQueue<'_>) -> Value {
@@ -1276,8 +1332,10 @@ fn lifecycle_server_stop_cleans_up_the_verified_group_and_leaves_intent_down() {
     assert!(!check_group_alive(pgid));
     let down = queue_state(&e, "down");
     assert_eq!(down["last_failure"], Value::Null);
-    assert_eq!(e.ok(&["show", &id])["state"], "waiting");
-    assert!(e.ok(&["queue", "list"])["lock"].is_null());
+    let queue = e.ok(&["queue", "list"]);
+    assert_eq!(queue["issues"][0]["id"], id);
+    assert!(queue["lock"].is_null());
+    assert_eq!(e.ok(&["server", "status"])["running"], false);
 }
 
 #[test]
@@ -1322,6 +1380,12 @@ fn lifecycle_failed_watch_restarts_and_retains_durable_failure() {
     assert!(text.contains("supervisor pid:"), "{text}");
     assert!(text.contains("restarting in "), "{text}");
     assert!(text.contains("after 1 failures"), "{text}");
+    e.ok(&["server", "stop"]);
+    e.ok(&["server", "start"]);
+    let resumed = queue_state(&e, "restarting");
+    assert_eq!(resumed["last_failure"], *failure);
+    assert_ne!(resumed["supervisor"]["pid"], *pid);
+    let pid = &resumed["supervisor"]["pid"];
     // The shared helper's ten-second deadline is too tight for production backoff.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let replacement = loop {

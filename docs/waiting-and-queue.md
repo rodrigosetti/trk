@@ -688,8 +688,8 @@ cancelling queue retries. Enabled workers continue under the local server,
 but disabled waiting checks never run implicitly.
 It reports remote runners rather than signaling remote PIDs; a remote watcher that
 has observed enablement exits when it next observes disabled intent at a safe boundary.
-Stop does not bypass the queue lock or stale-lock recovery. Starting the server
-resumes already enabled workers but never enables a worker. Both queue controls are human-only.
+Stop does not bypass the queue lock or stale-lock recovery. Both queue controls
+are human-only and persist across restarts, independently of worker settings.
 
 Manual one-shot runs remain available regardless of intent. Only humans can start
 a foreground watcher. A watcher started with the flag off is **unmanaged**. Once it
@@ -702,21 +702,23 @@ worker scheduling continues independently. An active condition can
 finish at the watcher's safe boundary.
 Stop interrupts local work instead. Neither stop nor disable counts as a failure.
 An enabled queue without a live runner or supervisor is **down**.
-`trk server stop` interrupts the server's watch without changing queue intent.
-After a reboot, crash or server restart a human must explicitly start or revive
-the queue. Starting a server or opening a dashboard alone never revives it.
+`trk server stop` interrupts the server's watch without disabling checks,
+pausing workers or ending sessions. **Every local server start resumes enabled
+automation**, including after an upgrade, crash or reboot. No boot service is
+installed. `trk server start`, `trk server run` and opening the local web dashboard
+start the scheduler. With automation enabled, even `list`, `ready`, `show`,
+`whoami` or a dashboard snapshot can start it. **Due gates can merge changes,
+wake sessions and run cleanup before you inspect the result.** To inspect a
+stopped installation without starting it, use `trk server status --json`,
+`trk queue status --json` or `trk worker list --json`.
 
-For opt-in recovery when opening a dashboard, use `trk dashboard --revive-queue`
-(also supported with `--json` and `--wait-change`). Before reading the dashboard,
-it revives an enabled queue only if no live runner or supervisor exists, local or
-remote. It is human-only, never enables a disabled queue, and serializes with
-start/stop and other revivals to avoid duplicate runners. A newly revived
-runner uses the persisted pause and cleanup options from the last queue start.
-Existing runners and pending supervisor retries
-are left alone. Recovery runs once at dashboard startup, not on every refresh;
-stop remains effective while the dashboard stays open. Ordinary dashboard reads
-remain read-only. No launchd/systemd service is installed, so unattended boot-time
-recovery still requires an external human-configured launcher.
+The server uses the saved human operator, pause and cleanup policy and honors
+pending retries. It does not grant control to the reader, replace a live local
+or remote watcher or supervisor, or enable a stopped queue. A Tailscale listener
+alone does not schedule. If checks stay down, inspect server status, the queue
+log and any other owner. Never remove locks. `trk dashboard --revive-queue`
+remains an optional human-only request to retry a down queue without changing
+intent; it is not a restart step.
 
 `trk queue status [--json]` is read-only and available to all actors. It separates
 persisted intent (`enabled`, `set_by`, `set_at`) from observed `status` and
@@ -747,7 +749,8 @@ Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 optionally following new output. The log is truncated in place when over 1 MiB
 at start, watch-pass boundaries, idle polls and heartbeats. Output can temporarily
 exceed that threshold between checks. Foreground watches can re-exec at safe
-boundaries; upgrade a server with an explicit server restart and queue revival.
+boundaries. For a compatible upgrade, restart the server once safe; do not
+toggle the queue or workers to restore them.
 Queue logs and control files live in the installation, not a checkout.
 
 ### Inspecting the schedule

@@ -376,7 +376,7 @@ esac
     assert_eq!(f.ok(&["queue", "run", "--no-gc"])["busy"], true);
     f.ok(&["server", "stop"]);
     assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), head);
-    assert_eq!(f.ok(&["show", &f.id])["state"], "waiting");
+    assert_eq!(f.ok(&["queue", "list"])["issues"][0]["id"], f.id);
     assert!(
         f.store()
             .read(None, |c| c.latest_gate_result(&wait))
@@ -387,7 +387,7 @@ esac
         &f.worktree,
         &["commit", "--allow-empty", "-m", "not accepted"],
     );
-    f.ok(&["queue", "start", "--no-gc"]);
+    f.ok(&["server", "start"]);
     until(&|| f.ok(&["show", &f.id])["state"] == "closed");
     let record = f
         .store()

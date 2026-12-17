@@ -31,6 +31,10 @@ try {
   if (state === 'down') {
     await queue.getByText(/Enabled but down/).waitFor();
     await queue.getByText('stalled', { exact: true }).waitFor();
+    await queue.getByRole('button', { name: 'Start queue' }).click();
+    const review = page.getByRole('dialog', { name: 'Start queue' });
+    await review.getByText(/every local server start.*merge work/).waitFor();
+    await review.getByRole('button', { name: 'Cancel' }).click();
   } else {
     await queue.getByText('running', { exact: true }).waitFor();
   }

@@ -366,18 +366,18 @@ background process for the selected `TRK_HOME`. `trk server run` instead
 owns it in the foreground until Ctrl-C or `trk server stop`; a second
 foreground owner is refused. Start and status print the loopback origin
 and private socket path in JSON, never credentials. There is no login or
-boot service: after reboot start again or open the dashboard.
+boot service. The next local server start resumes enabled automation.
 
 `trk server status --json` reports `running` separately from
 `automation.queue.enabled`, observed `automation.queue.status` and
 `automation.workers_enabled` (persisted intent, not a liveness count).
 `trk server logs --json` shows lifecycle events from the last 32 KiB of
 `server/server.log`, not request bodies, headers or process stderr. Neither
-starts a service. Starting the local server resumes already enabled workers.
-Stopping it halts new scheduling and interrupts the server's queue watch. Neither
-changes intent, stops launched sessions, upgrades storage or installs anything.
-A human must explicitly start or revive an enabled-down queue. Stop closes live streams and drains
-requests. If interrupted during a write, check its outcome before retrying.
+starts a service. Starting the local server resumes enabled workers and queue
+checks, including automatic merges. Stopping it halts new scheduling,
+interrupts the server's watch, closes live streams and drains requests.
+Neither changes intent, stops launched sessions, upgrades storage or installs
+anything. If interrupted during a write, check its outcome before retrying.
 
 Before pairing, the CLI checks the private server's binary version, protocol,
 console generation, installation and database identities and versions, and
@@ -419,11 +419,14 @@ Use separate OS accounts and storage for mutually untrusted clients.
 
 ### CLI tracking client
 
-Online commands use the local API without a new flag or pairing step. A
-stopped home starts a private service for one typed request; it exits without
-leaving a dashboard or automation running. A running home uses its negotiated
-private socket. An incompatible or unresponsive owner is an error, not
-permission to open the database directly. [Try it in isolation](install-upgrade.md#try-the-tracking-cli).
+Online commands use the local API without a new flag or pairing step. With
+queue or worker automation enabled, `list`, `ready`, `show`, `whoami` and
+dashboard snapshots can start the local server **even for agent readers**.
+The server schedules under the saved operators, not the reader. Other cold
+requests use a private service that exits after one request unless explicitly
+starting a service. A running home uses its negotiated private socket.
+An incompatible or unresponsive owner is an error, not permission to open the
+database directly. [Try it in isolation](install-upgrade.md#try-the-tracking-cli).
 
 Native release archives include `api/openapi.json` (OpenAPI 3.1, document
 1.11.0), `api/client.mjs`, its TypeScript declarations and generated route

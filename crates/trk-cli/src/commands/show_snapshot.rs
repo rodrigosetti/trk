@@ -193,6 +193,11 @@ fn admission_guard(
 /// Existing writable connections in this process can bypass readonly_shm by
 /// sharing their WAL index; closing probe descriptors also releases their locks.
 pub(crate) fn check_upgrade(source: &Path) -> Result<()> {
+    inspect(source, |_| Ok(()))
+}
+
+/// Read admission-time decisions from the same validated, sidecar-safe view.
+pub(crate) fn inspect<T>(source: &Path, read: impl Fn(&Connection) -> Result<T>) -> Result<T> {
     let physical = std::fs::canonicalize(source)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -221,7 +226,7 @@ pub(crate) fn check_upgrade(source: &Path) -> Result<()> {
                             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                     )?;
                     conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
-                    let result = Store::validate_upgrade(&conn, source);
+                    let result = Store::validate_upgrade(&conn, source).and_then(|()| read(&conn));
                     let changed = parameter == "immutable=1"
                         && (sidecar(&physical, "-wal").try_exists()?
                             || sidecar(&physical, "-shm").try_exists()?
@@ -251,6 +256,7 @@ pub(crate) fn check_upgrade(source: &Path) -> Result<()> {
         guard.copy_to(&physical, &database)?;
         drop(guard);
         let conn = Connection::open(&database)?;
-        return Store::validate_upgrade(&conn, source);
+        Store::validate_upgrade(&conn, source)?;
+        return read(&conn);
     }
 }

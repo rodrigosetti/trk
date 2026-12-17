@@ -388,8 +388,10 @@ it observes enabled intent, then exits at a disabled boundary (including idle po
 One-shot runs are independent of enablement. Unexpected queue loop failures
 retry after 10s, doubling to a 5m cap; 5m stable running resets the streak.
 Disabling queue intent lets active work reach a safe boundary without restarting
-the watcher; stop interrupts local work. Neither counts as a failure. Reboot or loss
-of the server leaves an enabled queue down until a human starts it again.
+the watcher; stop interrupts local work. Neither counts as a failure. After
+server loss the next local startup resumes enabled workers and checks with
+the saved operator and options. Even tracking reads or dashboards can trigger
+automatic merges. `trk server status` inspects without starting the server.
 For server-managed checks both PIDs identify the same local server.
 
 `queue log` reads the tracker home's `queue.log`; `--follow` is long-running. Logs exceeding

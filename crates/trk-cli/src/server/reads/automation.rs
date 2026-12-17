@@ -321,7 +321,7 @@ async fn action(
         if !op.confirmed { return Err(Error::new(Code::BadArgs, "confirmation required")); }
         let local = reader.local;
         let (store, base) = reader.writer()?;
-        let _lock = lifecycle::try_control(base)?.ok_or_else(|| Error::new(Code::Busy, "another control is pending"))?;
+        let _lock = lifecycle::try_control(&base.loc.home.dir)?.ok_or_else(|| Error::new(Code::Busy, "another control is pending"))?;
         let mut env = base.reload()?;
         if !matches!(Principal::paired(env.user.user.email.as_deref()), Principal::Human { actor: current } if current == actor) {
             return Err(Error::new(Code::NotPermitted, "configured operator changed"));

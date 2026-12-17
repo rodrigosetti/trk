@@ -114,8 +114,21 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
     serde_json::from_slice::<Reply<T>>(&response.stdout)?.map_err(Error::Coded)
 }
 
-/// Stopped installations keep their offline semantics: the child has its own
-/// maintenance guard, private pipes and no listener, and exits after one call.
+// Only ordinary tracking and dashboard reads demand a persistent listener.
+// Diagnostics, completion, previews and offline maintenance must stay usable
+// without running gates or admitting work, even with enabled intent.
+fn demand_start(request: &Request) -> bool {
+    use trk_app::tracking::{queries, runtime};
+
+    match request {
+        Request::Read(Read::Queries(
+            queries::Read::List { .. } | queries::Read::Show { .. } | queries::Read::Whoami { .. },
+        )) => true,
+        Request::Read(Read::Runtime(query)) => matches!(**query, runtime::Query::Dashboard { .. }),
+        _ => false,
+    }
+}
+
 pub(crate) fn serve_request() {
     let result = (|| {
         let (protocol, version, owner, caller, request): (
@@ -135,11 +148,28 @@ pub(crate) fn serve_request() {
             if unsafe { libc::getppid() } as u32 != pid {
                 return Err(super::client::incompatible("executor owner changed"));
             }
-        } else if super::Client::status(&env)?.is_some() {
+        } else if let Some(client) = super::Client::status(&env)? {
             // Another process may have started the listener after discovery.
-            return super::client::tracking::send(&env, &mut { caller }, &request);
+            return super::client::tracking::send_to(client, &mut { caller }, &request);
         }
-        crate::commands::show_snapshot::check_upgrade(&env.loc.home.db)?;
+        let demand = owner.is_none() && demand_start(&request);
+        let start = crate::commands::show_snapshot::inspect(&env.loc.home.db, |conn| {
+            if !demand {
+                return Ok(false);
+            }
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM queue_setting WHERE enabled)
+                     OR EXISTS(SELECT 1 FROM worker_setting WHERE enabled)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })?;
+        if start {
+            // The listener independently checks current intent. No caller
+            // credential, clock or pane is inherited by its schedulers.
+            let client = super::Client::ensure(&env, super::Mode::Local)?;
+            return super::client::tracking::send_to(client, &mut { caller }, &request);
+        }
         execute(env, caller, request, true)
     })();
     let _ = serde_json::to_writer(std::io::stdout().lock(), &reply(result));

@@ -178,8 +178,9 @@ Worker stop preserves active sessions, checks and other workers. Queue stop
 preserves enabled workers but stops automatic conditions. Slow conditions do not
 block dispatch, and full worker slots do not block checks or eligible wakes.
 Worker failures back off from 10s to a 5m cap, independently; diagnostics and retry
-timing survive restart. Restarting the local server resumes already enabled workers,
-not waiting checks. If `status` is `conflict`, ask a human to stop the old
+timing survive restart. The local server resumes enabled workers and queue gates
+on startup, even from a tracking read or dashboard. Due gates can merge work.
+If `status` is `conflict`, ask a human to stop the old
 supervisor's workers and queue with the old binary before restarting them with
 the new one. Never remove locks.
 

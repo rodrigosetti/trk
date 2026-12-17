@@ -57,8 +57,9 @@ notes,runs,claims` and the launcher before attempting another start. Set
 `start_if_gone = false` to reopen rather than replace; human resume is unchanged.
 
 `[queue]` settings belong to the user installation, not repository overlays.
-One-shot passes do not enable the watcher. Only a human may revive a down
-queue, including with `trk dashboard --revive-queue`.
+One-shot passes do not enable the watcher. Human start/stop decisions persist
+across server lifetimes. `dashboard --revive-queue` is an optional human-only
+retry, not required after restart.
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
 to activate the queue on the local server (starting it if needed), or adopt an
@@ -91,9 +92,13 @@ for a non-null `runner`; `restarting` means no runner, and
 `last_failure.next_retry_at` identifies a pending retry. Due conditions remain
 stalled with no ETA until a runner is live; a live runner does not mean conditions
 have finished.
-Server shutdown interrupts its watch without clearing intent. Restarting the
-server resumes enabled workers but does not revive a down queue; ask a human
-to start or revive it.
+Server shutdown interrupts its watch without changing intent or ending sessions.
+Every local server start resumes enabled workers and checks using saved operators,
+pause, cleanup policy and pending retries. Even tracking reads and dashboards can
+start the server and trigger automatic merges. They grant no control to the reader.
+To inspect without starting it, use `trk server status --json`, `trk queue status
+--json` and `trk server logs`. If checks stay down, report any other owner or
+failure to the human; never remove locks.
 
 A manual watcher started while disabled stays unmanaged until it observes enabled
 intent; after that it exits at a disabled boundary, including idle polling.

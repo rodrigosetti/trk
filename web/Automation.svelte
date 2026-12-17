@@ -107,7 +107,7 @@
       <div class="relation"><h2>Waiting queue</h2><span class="pill">{q.enabled ? 'enabled' : 'disabled'} · {q.status}</span></div>
       {#if q.set_at}<small>{q.set_by} · {timestamp(q.set_at)}</small>{/if}
       <p>Runner: {q.runner ? `${q.runner.host ?? 'unknown'} · PID ${q.runner.pid}` : 'none'}<br>Supervisor: {q.supervisor ? `${q.supervisor.host} · PID ${q.supervisor.pid}` : 'none'}</p>
-      {#if q.status === 'down'}<p class="warning">Enabled but down. Start the queue to restore automatic checks.</p>{/if}
+      {#if q.status === 'down'}<p class="warning">Enabled but down. The local server resumes checks on startup. Check server status and the supervisor log.</p>{/if}
       {#if q.runner?.current_issue_id}<p>Checking <a href={issueLink(route, q.runner.current_issue_id)}>#{q.runner.current_issue_id}</a>{q.runner.current_started_at ? ` since ${timestamp(q.runner.current_started_at)}` : ''}</p>{/if}
       <p>Pause {data.pause} · automatic cleanup {data.no_gc ? 'off' : 'on'}
         {#if q.runner?.last_pass_finished_at}<br>Last pass {timestamp(q.runner.last_pass_finished_at)}{/if}
@@ -191,8 +191,8 @@
       <div class="editor-title"><div class="eyebrow">{actor}</div><h1 id="automation-title">{titles[review.kind]}</h1></div>
       <div class="edit-scroll">
         {#if worker}<b>{worker.worker}</b><p>{worker.repository ?? 'Installation'} · {worker.query ?? 'Missing definition'}</p>{/if}
-        {#if review.kind === 'start_queue'}<p>Enable serialized checks across all repositories. Gates may publish work, wake sessions and close issues. Configured cleanup may remove eligible resources. Worker intent stays unchanged.</p>
-        {:else if review.kind === 'stop_queue'}<p>Disable automatic checks and stop local watchers. Remote runners stop at their next boundary. Workers and sessions stay enabled independently.</p>
+        {#if review.kind === 'start_queue'}<p>Enable checks across all repositories now and on every local server start, even from a CLI read or dashboard. Gates may merge work, wake sessions and close issues. Cleanup may remove eligible resources. Worker intent stays unchanged.</p>
+        {:else if review.kind === 'stop_queue'}<p>Disable automatic checks across restarts and stop local watchers. Remote runners stop at their next boundary. Workers and sessions are unaffected.</p>
         {:else if review.kind === 'start_worker'}<p>Allow automatic launches using trusted checkout and launcher settings. Future selections may differ from the preview. Queue intent stays unchanged.</p>
           {#if worker?.destination}<code>{worker.destination.profile} · {worker.destination.session_id}</code>{/if}
         {:else if review.kind === 'pause_worker'}<p>Stop new admissions. Keep existing sessions, occupied slots and the waiting queue unchanged.</p>

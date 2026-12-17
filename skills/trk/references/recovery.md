@@ -2,6 +2,10 @@
 
 Read only for this task. The [common safeguards](../SKILL.md) still apply; this reference grants no additional authority.
 
+During offline maintenance leave the home stopped. `trk server status --json`
+does not start it. Once safe, ordinary reads can start the local server and
+resume enabled workers and queue gates, including automatic merges.
+
 First run `trk whoami --json` and `trk show <ID> --with notes,runs,claims --json`
 in the original managed environment. Match `home`, `db`, the exact run,
 actor, current claim and generation. Bare `whoami` reports the user catalog;

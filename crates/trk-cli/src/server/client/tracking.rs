@@ -1,5 +1,5 @@
-//! A stopped home starts a private request-scoped service. Once a listener
-//! answers, never switch transports or owners, even after a lost response.
+//! A cold request bootstraps the service. Once a listener answers, never
+//! switch transports or owners, even after a lost response.
 use std::io::ErrorKind;
 
 use serde::de::DeserializeOwned;
@@ -119,14 +119,20 @@ pub(crate) fn complete(prefix: &str) -> Result<Vec<String>> {
     )
 }
 
-pub(in crate::server) fn send<T: DeserializeOwned>(
-    env: &Env,
-    caller: &mut Caller,
-    request: &Request,
-) -> Result<T> {
+fn send<T: DeserializeOwned>(env: &Env, caller: &mut Caller, request: &Request) -> Result<T> {
     let Some(client) = Client::status(env)? else {
         return crate::server::tracking::isolated(&env.loc.home, caller, request, None);
     };
+    send_to(client, caller, request)
+}
+
+pub(in crate::server) fn send_to<T: DeserializeOwned>(
+    mut client: Client,
+    caller: &mut Caller,
+    request: &Request,
+) -> Result<T> {
+    // Keep the negotiated instance, not the start lock, through long polls.
+    client._transition = None;
     let (route, key, body) = match request {
         Request::Read(read) => ("tracking/read", None, serde_json::to_vec(&read)?),
         Request::Write {

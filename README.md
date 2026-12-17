@@ -123,6 +123,11 @@ trk dashboard                          # local browser; starts the server on dem
 trk server stop                        # stop this home's local server
 ```
 
+`server stop` preserves sessions and automation settings. If a human enabled
+the queue or workers, even `list`, `ready`, `show`, `whoami` or a dashboard
+can restart the local server and resume work, **including automatic merges**.
+Use `trk server status` to inspect without starting it.
+
 A filter never hides a blocker from readiness checks. `trk edit ID` preserves
 the association unless you explicitly use `--repo PATH` or `--clear-repo` on
 eligible open work. `trk repo list` inventories referenced checkouts.

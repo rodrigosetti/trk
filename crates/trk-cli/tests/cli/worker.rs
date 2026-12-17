@@ -1334,7 +1334,12 @@ fn worker_stop_all_preserves_sessions_and_queue_and_includes_removed_definitions
         let active = e.create(&["Active bug", "--type", "bug"]);
         let waiting = e.create(&["Waiting bug", "--type", "bug"]);
         let gate = e.gate(&waiting, "exit 75");
-        e.ok(&["worker", "tick", "bugs"]);
+        // The settings transaction and resumed server use wall time. Keep
+        // the active session's lease live across both, not already expired.
+        e.at(
+            &jiff::Timestamp::now().to_string(),
+            &["worker", "tick", "bugs"],
+        );
         as_actor(
             &e,
             &actor(&e, &waiting),
@@ -1347,6 +1352,16 @@ fn worker_stop_all_preserves_sessions_and_queue_and_includes_removed_definitions
                 &gate,
             ],
         );
+        let _cleanup = SupervisedWorkers {
+            env: &e,
+            names: &["bugs"],
+        };
+        let active_before = e.ok(&["show", &active, "--with", "runs,claims"]);
+        let waiting_before = e.ok(&["show", &waiting, "--with", "runs,claims"]);
+        // Keep the pending gate untouched when the post-stop reads bring
+        // the local listener up. Only worker stop is under test here.
+        let fence = std::fs::File::create(e.trk_dir().join("queue-runner.lock")).unwrap();
+        fence.try_lock().unwrap();
         let mut store =
             trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
         store
@@ -1361,8 +1376,6 @@ fn worker_stop_all_preserves_sessions_and_queue_and_includes_removed_definitions
             .unwrap();
         drop(store);
         let queue = e.ok(&["queue", "status"]);
-        let active_before = e.ok(&["show", &active, "--with", "runs,claims"]);
-        let waiting_before = e.ok(&["show", &waiting, "--with", "runs,claims"]);
         let attempts = worker_status(&e, "bugs")["attempts"].clone();
         let paused = worker_status(&e, "paused");
         let definitions = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
@@ -1537,6 +1550,13 @@ fn worker_supervision_lifecycle_is_human_only_idempotent_and_independent() {
     e.ok(&["worker", "stop", "b"]);
     assert_eq!(e.ok(&["server", "status"])["running"], true);
     assert!(e.ok(&["queue", "status"])["supervisor"].is_null());
+    e.ok(&["server", "stop"]);
+    e.ok(&["server", "start"]);
+    for name in ["a", "b"] {
+        assert_eq!(worker_status(&e, name)["intent"], "paused");
+        assert_eq!(worker_status(&e, name)["status"], "disabled");
+    }
+    assert_eq!(e.ok(&["queue", "status"])["status"], "stopped");
 }
 
 #[test]
@@ -1959,7 +1979,7 @@ fn external_launch_failure_retains_uncertain_slot_and_retry_across_supervisor_re
 }
 
 #[test]
-fn worker_first_queue_start_preserves_options_across_explicit_revival() {
+fn server_only_upgrade_restart_preserves_enabled_workers_and_queue_options() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let _cleanup = SupervisedWorkers {
@@ -1969,13 +1989,18 @@ fn worker_first_queue_start_preserves_options_across_explicit_revival() {
     let worker = e.ok(&["worker", "start", "bugs"]);
     let queue = e.ok(&["queue", "start", "--pause", "2s", "--no-gc"]);
     assert_eq!(queue["supervisor_pid"], worker["supervisor_pid"]);
+    let before = worker_status(&e, "bugs");
     e.ok(&["server", "stop"]);
     assert_eq!(worker_status(&e, "bugs")["status"], "down");
     assert_eq!(e.ok(&["queue", "status"])["status"], "down");
     e.ok(&["server", "start"]);
     assert_eq!(worker_status(&e, "bugs")["status"], "running");
-    assert_eq!(e.ok(&["queue", "status"])["status"], "down");
-    let live = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(worker_status(&e, "bugs")["set_at"], before["set_at"]);
+    let mut live = Value::Null;
+    check_wait_until("queue to resume with worker", || {
+        live = e.ok(&["queue", "status"]);
+        live["runner"]["pid"].is_i64()
+    });
     assert_eq!(
         live["runner"]["pid"],
         worker_status(&e, "bugs")["supervisor"]["pid"]
@@ -2002,6 +2027,12 @@ fn worker_first_queue_start_preserves_options_across_explicit_revival() {
     let bug = e.create(&["Worker remains live", "--type", "bug"]);
     await_launches(&e, 1);
     assert_eq!(e.ok(&["show", &bug])["state"], "claimed");
+    let claim = e.ok(&["show", &bug])["claim"].clone();
+    e.ok(&["server", "stop"]);
+    assert_eq!(worker_status(&e, "bugs")["occupied"], 1);
+    e.ok(&["server", "start"]);
+    assert_eq!(e.ok(&["show", &bug])["claim"], claim);
+    assert_eq!(launches(&e), [format!("trk-{bug}")]);
 }
 
 #[test]
@@ -2232,7 +2263,11 @@ fn worker_read_models_empty_invalid_paused_and_enabled_down_states() {
         })
         .unwrap();
     drop(store);
-    let list = assert_worker_read_models(&e);
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["down"],
+    };
+    let list = e.ok(&["worker", "list"]);
     let workers = list["workers"].as_array().unwrap();
     let invalid = workers.iter().find(|w| w["worker"] == "invalid").unwrap();
     assert_eq!(invalid["selection"]["decision"], "invalid_query");
@@ -2251,6 +2286,16 @@ fn worker_read_models_empty_invalid_paused_and_enabled_down_states() {
     );
     assert_eq!(list["queue"]["enabled"], false);
     assert!(launches(&e).is_empty());
+    let dashboard = e.ok(&["dashboard"]);
+    let resumed = dashboard["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["worker"] == "down")
+        .unwrap();
+    assert_eq!(resumed["status"], "running");
+    assert_eq!(resumed["set_by"], down["set_by"]);
+    assert_eq!(dashboard["queue"]["status"], "stopped");
 }
 
 #[test]

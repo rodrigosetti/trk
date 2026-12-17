@@ -195,7 +195,7 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: ServerCmd) -> Result<O
     let queue = &automation["queue"];
     let enabled = &automation["workers_enabled"];
     let origin = client.as_ref().map(|c| c.hello.origin.as_str());
-    let text = format!(
+    let mut text = format!(
         "Server: {}\nQueue: {} ({})\nWorkers enabled: {enabled}",
         origin.unwrap_or("stopped"),
         queue["status"].as_str().unwrap(),
@@ -205,6 +205,11 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: ServerCmd) -> Result<O
             "disabled"
         }
     );
+    if client.is_none() && (queue["enabled"] == true || enabled.as_u64().is_some_and(|n| n > 0)) {
+        text.push_str(
+            "\nLocal startup, even from a read or dashboard, resumes enabled workers and queue gates, including merges.",
+        );
+    }
     Ok(Out::Text(
         text,
         json!({

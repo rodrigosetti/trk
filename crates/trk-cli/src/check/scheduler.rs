@@ -1,6 +1,5 @@
-//! Local server only. Persisted enabled intent is insufficient: human start
-//! or revival must have selected this exact listener lifetime. In particular,
-//! an ordinary API read that starts a server cannot revive an enabled-down queue.
+//! Each local listener resumes human-enabled checks. Registration identifies
+//! the current coordinator for stop and heartbeat, not permission to enable.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -55,6 +54,68 @@ fn matches(owner: &QueueSupervisor, started: &str) -> bool {
         && owner.started_at == started
 }
 
+fn activation(
+    loc: &Location,
+    reader: &Store,
+    started: &str,
+    current: impl Fn() -> bool,
+) -> Result<Option<(QueueSupervisor, File, Store)>> {
+    use crate::server::workers;
+
+    let home = &loc.home.dir;
+    let setting = reader.read(None, |c| c.queue_setting())?;
+    if !setting.enabled {
+        return Ok(None);
+    }
+    // Explicit start holds control while waiting for our watch to register.
+    // Consume its handoff without waiting on the very same lock.
+    if let Some(owner) = reader.read(None, |c| c.queue_registration())?
+        && matches(&owner, started)
+    {
+        let Some(lock) = lifecycle::runner_lock(home)? else {
+            return Ok(None);
+        };
+        let store = Store::open(&loc.home.db, Default::default())?;
+        return Ok(Some((owner, lock, store)));
+    }
+
+    // Reconcile only under the local listener's migration fence. Don't wait
+    // for a competing control: a worker or queue start may be starting us.
+    let Some(_control) = lifecycle::try_control(home)? else {
+        return Ok(None);
+    };
+    let workers::Health::Running(mut owner) = workers::health(home)? else {
+        return Ok(None);
+    };
+    if !matches(&owner, started) {
+        return Ok(None);
+    }
+    let Some(lock) = lifecycle::runner_lock(home)? else {
+        return Ok(None);
+    };
+    // A one-shot pass owns the gate lock, not the watch. Never replace a
+    // live local or remote watch or supervisor, including a retrying one.
+    if reader.read(None, |c| {
+        Ok(c.queue_supervisor()?.is_some() || !c.queue_watchers()?.is_empty())
+    })? {
+        return Ok(None);
+    }
+    let actor = setting
+        .set_by
+        .as_deref()
+        .ok_or_else(|| Error::new(Code::InvalidState, "queue has no operator"))?;
+    owner.heartbeat_at = jiff::Timestamp::now().to_string();
+    let mut store = Store::open(&loc.home.db, Default::default())?;
+    let registered = store.write(actor, false, |c| {
+        if !current() || c.queue_setting()? != setting {
+            return Ok(false);
+        }
+        c.set_queue_supervisor(Some(&owner))?;
+        Ok(true)
+    })?;
+    Ok(registered.then_some((owner, lock, store)))
+}
+
 pub(crate) fn serve(
     loc: Location,
     database: (u64, u64),
@@ -65,15 +126,12 @@ pub(crate) fn serve(
     while current(&loc, database, &shutdown) {
         let result = (|| -> Result<()> {
             let reader = open()?;
-            while current(&loc, database, &shutdown) {
-                if let Some(owner) = reader.read(None, |c| c.queue_registration())?
-                    && matches(&owner, &started)
+            let active = || current(&loc, database, &shutdown);
+            while active() {
+                if let Some((owner, _lock, mut store)) =
+                    activation(&loc, &reader, &started, active)?
                 {
-                    let _lock = lifecycle::runner_lock(&loc.home.dir)?;
-                    let mut store = Store::open(&loc.home.db, Default::default())?;
-                    coordinate(&mut store, &loc.home.dir, owner, || {
-                        current(&loc, database, &shutdown)
-                    })?;
+                    coordinate(&mut store, &loc.home.dir, owner, active)?;
                 }
                 thread::sleep(POLL);
             }

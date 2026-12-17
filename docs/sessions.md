@@ -681,15 +681,15 @@ checks. Stopping a worker disables new admissions, not existing sessions, waitin
 checks or other workers. Stopping the queue leaves workers enabled and dispatching,
 but stops automatic conditions. Stopping the local server interrupts its waiting
 checks, not an in-flight launch or running session. It does not clear enabled
-intent. Starting the local server again (including by opening the local web
-dashboard) resumes enabled workers. The queue requires human `queue start`
-or `dashboard --revive-queue`.
+intent. Every local server start resumes enabled workers and the enabled
+queue. Even an ordinary issue read or dashboard can start it and trigger
+[automatic merges](waiting-and-queue.md#server-queue-lifecycle).
 
 During upgrade, `conflict` means an older combined supervisor still owns
 admissions. The server stays available but does not compete. A human should note
 enabled workers and queue options, stop workers and queue with the old binary,
 then use the new binary to start only the desired services. Do not delete locks.
-Once the old owner exits, the server picks up any still-enabled workers.
+Once the old owner exits, the server picks up still-enabled workers and checks.
 
 `worker list` and `worker status NAME` distinguish configured-but-never-enabled
 (`intent: configured`), explicitly paused (`paused`), opted in (`enabled`), and
