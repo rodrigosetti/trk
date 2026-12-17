@@ -51,7 +51,7 @@
 {/snippet}
 
 <div class="relation">
-  <h2>Waiting queue</h2>
+  <h1>Waiting queue</h1>
   <span class="pill">{queue.enabled ? 'enabled' : 'disabled'} · {queue.status}</span>
 </div>
 {#if !live}<p class="warning" role="status">Showing the last queue snapshot. Waiting to reconnect.</p>{/if}

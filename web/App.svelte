@@ -6,6 +6,7 @@
   import { graphLink, type Direction } from './graph';
   import { changeFacet, facets, includesClosed, inScope, matches, replaceValues, selections, type Facet } from './filters';
   import Filters from './Filters.svelte';
+  import Help from './Help.svelte';
   import { groups, issueLink, repository, timestamp, type Navigation, type Receipt, type SessionAction, type SessionNotice, type Snapshot } from './model';
   import type { Action } from './operations';
   import Editor from './Editor.svelte';
@@ -458,7 +459,7 @@
   async function focusMentions() {
     mode = undefined;
     await tick();
-    document.getElementById('mentions')?.focus();
+    (document.getElementById('mentions') ?? document.getElementById('issue-title') ?? document.getElementById('back'))?.focus();
   }
 
   function openGraph() {
@@ -476,7 +477,7 @@
     if (notifyOn) {
       notifications.disable();
       notifyOn = false;
-      notifyMessage = 'Desktop notifications off.';
+      notifyMessage = '';
       return;
     }
     const session = token;
@@ -620,13 +621,15 @@
     {/if}
     {#if tab === 'epics'}
       <div class="heading">
-        <h1>Epics</h1>
+        <div class="actions heading-label">
+          <h1>Epics</h1>
+          <Help label="About epic active counts" text="Active counts cover all repositories and independent work, excluding closed issues." />
+        </div>
         <div class="actions">
           <label class="show-archived"><input type="checkbox" bind:checked={showArchived} /> Show archived</label>
           {#if actor}<button onclick={() => start({ kind: 'create_epic' })}>New epic</button>{/if}
         </div>
       </div>
-      <p class="hint">Across all repositories and independent work. Active counts exclude closed issues.</p>
       {#if notice}<p role="status">{notice}</p>{/if}
       {#if navError}
         <p role="alert">{navError} <button class="inline" onclick={() => navRetry++}>Retry</button></p>
@@ -660,7 +663,7 @@
         <p role="status">Loading epics…</p>
       {/if}
     {:else if tab !== 'issues'}
-      <h1>{tab === 'queue' ? 'Queue' : 'Workers'}</h1>
+      {#if tab === 'workers'}<h1>Workers</h1>{/if}
       <div class="automation">
         {#if actor}
           <Automation {tab} {token} {actor} {snapshot} route={boardRoute} {expire} live={status === 'Live'} />
@@ -672,7 +675,8 @@
           {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
         {:else}
           {#each snapshot.workers as worker}
-            <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots<br>{worker.next_action}</p>
+            <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots
+              <Help label={`About ${worker.worker} slots`} text="Waiting sessions retain their slots." /><br>{worker.next_action}</p>
           {:else}<p>No workers configured.</p>{/each}
         {/if}
       </div>
@@ -710,13 +714,20 @@
         </nav>
         {#if actor}
           <div class="actions attention-settings">
-            <button class="inline" aria-pressed={notifyOn} disabled={notifyPending || status !== 'Live'} onclick={toggleNotifications}>Desktop notifications</button>
-            <small role="status">{notifyMessage || (notifyOn ? 'On for this tab' : 'Off · New attention items only')}</small>
+            <Help label="About desktop notifications" text="New attention items only.">
+              {#snippet children(description)}
+                <button class="inline" aria-pressed={notifyOn} aria-describedby={description} disabled={notifyPending || status !== 'Live'} onclick={toggleNotifications}>Desktop notifications</button>
+              {/snippet}
+            </Help>
+            <small role="status">
+              {notifyOn ? 'On for this tab' : 'Off for this tab'}
+              {#if notifyMessage}<span class="reason"> · {notifyMessage}</span>{/if}
+            </small>
           </div>
         {/if}
         {#if view}
           <div class="actions active-view">
-            <b>@{view}</b><button class="inline" onclick={() => setFilter('view', '')}>Clear saved view</button>
+            <b>@{view}</b><button class="inline" aria-label="Clear saved view" onclick={() => setFilter('view', '')}>Clear</button>
             {#if viewError}<span role="alert">{viewError}</span><button class="inline" onclick={() => navRetry++}>Retry</button>
             {:else if !viewIds}<span role="status">Reading saved view…</span>{/if}
           </div>
@@ -726,9 +737,9 @@
             <div class="actions"><b>{filters.epic.length > 1 ? `${filters.epic.length} selections` : epicSummary?.name ?? 'No epic'}</b><span>{epicDone} of {epicMembers.length} done</span>
               {#if epicAbandoned}<span>· {epicAbandoned} abandoned</span>{/if}
               {#if epicSummary?.archived_at}<span>· Archived</span>{/if}
+              <Help label="About epic progress" text={`${filters.repo.length ? 'In this repository scope' : 'Across all repositories and independent work'} · independent of other filters.`} />
             </div>
             <progress aria-label="Completion" value={epicDone} max={epicMembers.length || 1}></progress>
-            <div class="hint">{filters.repo.length ? 'In this repository scope' : 'Across all repositories'} · independent of other filters</div>
           </div>
         {/if}
         {#if needsIndex && navError && !mode && !graph}<p role="alert">{navError} <button class="inline" onclick={() => navRetry++}>Retry</button></p>{/if}
@@ -787,7 +798,6 @@
             {/each}
           </section>
         {/if}
-        <footer>↑ ↓ or J K to move · Enter to inspect · Esc to return</footer>
       </div>
       <aside>
         {#if selected}

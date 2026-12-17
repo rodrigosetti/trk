@@ -2,11 +2,13 @@
   import { tick } from 'svelte';
   import { Rejection, runs, terminalAvailability } from './api';
   import Terminal from './Terminal.svelte';
+  import Help from './Help.svelte';
   import { issueLink, timestamp, type Detail, type Runs, type SessionAction, type SessionNotice } from './model';
 
-  let { issue, route, token, expire, steer, notice }: {
+  let { issue, route, token, expire, steer, notice, issueResultId }: {
     issue: Detail; route: URLSearchParams; token: string; expire: () => void;
     steer: (action: SessionAction) => void; notice?: SessionNotice;
+    issueResultId?: string;
   } = $props();
   let data = $state.raw<Runs>();
   let error = $state('');
@@ -15,6 +17,11 @@
   const run = $derived(data?.runs.find(item => item.id === selected));
   const current = $derived(data?.current);
   const active = $derived(current && current.run_id === run?.id && current.generation === run.authority_generation ? current : null);
+  const canWait = $derived(data?.can_wait && (selected === null || selected === current?.run_id));
+  const canMessage = $derived(active && run?.terminal && !run.ended_at && run.terminal_presence !== false
+    && run.harness_ready !== false && run.claim_authority !== 'expired' ? active : null);
+  const canResume = $derived(canMessage?.wait_id && canMessage.wait_id === run?.waiting?.wait_id
+    && canMessage.wait_id === issue.waiting?.wait_id ? canMessage : null);
   let availability = $state.raw<{ run_id: string; generation: number; available: boolean }>();
   const checked = $derived(active && availability?.run_id === active.run_id && availability.generation === active.generation
     ? availability : undefined);
@@ -102,19 +109,34 @@
   </details>
 {/snippet}
 
+{#snippet waitControl()}
+  <button class="secondary" onclick={() => steer({ kind: 'wait', issue })}>{issue.waiting ? 'Replace wait' : 'Set wait'}</button>
+{/snippet}
+
+{#snippet gateEvidence(evidence: Detail['gate_result'])}
+  {#if evidence && (!issueResultId || evidence.result_id !== issueResultId)}
+    {@const event = evidence.evidence}
+    <h3>{evidence.accepted.gate} · {timestamp(evidence.finished_at)}</h3>
+    {#if event.kind === 'observation'}<p>{event.observation.outcome} · {event.observation.summary}</p>
+    {:else}<p>Runner error · {event.error.code}</p><pre>{event.error.diagnostic.text}</pre>{/if}
+    {@render record('Stored gate evidence', evidence, evidence.result_id)}
+  {/if}
+{/snippet}
+
 <div class="sessions">
   <div class="heading">
     <h2>Sessions{data ? ` · ${data.runs.length}` : ''}</h2>
-    <div class="actions">
-      {#if selected !== null}
+    {#if selected !== null}
+      <div class="actions">
         <a href={issueLink(route, issue.id)}>All attempts</a>
-      {:else if issue.derived.ready}
-        <button onclick={() => steer({ kind: 'launch', issue })}>Preview launch</button>
-      {/if}
-      {#if data?.can_wait && (selected === null || selected === current?.run_id)}
-        <button class="secondary" onclick={() => steer({ kind: 'wait', issue })}>{issue.waiting ? 'Replace wait' : 'Set wait'}</button>
-      {/if}
-    </div>
+        {#if run}<button class="inline" aria-label="Refresh session" onclick={() => retry++}>Refresh</button>{/if}
+      </div>
+    {:else if issue.derived.ready || canWait}
+      <div class="actions">
+        {#if issue.derived.ready}<button onclick={() => steer({ kind: 'launch', issue })}>Preview launch</button>{/if}
+        {#if canWait}{@render waitControl()}{/if}
+      </div>
+    {/if}
   </div>
   {#if receipt && 'run_id' in receipt && receipt.run_id === selected}
     <div role="status" class="outcome">
@@ -128,67 +150,76 @@
     <div role="status" class="outcome">Wait submitted for #{receipt.id}.</div>
   {/if}
   {#if error}
-    <span role="alert">{error}</span> <button class="inline" onclick={() => retry++}>Retry sessions</button>
+    <span role="alert">{error}</span> <button class="inline" aria-label="Retry sessions" onclick={() => retry++}>Retry</button>
   {/if}
   {#if !data}
     {#if !error}<div class="hint" role="status">Loading sessions…</div>{/if}
   {:else if selected !== null}
     {#if run}
-      {@const evidence = run.waiting?.result ?? run.result}
-      <div class="relation">
-        <b>{active ? 'Current' : 'Historical'} · {run.phase} {run.outcome ?? ''}</b>
-        <button class="inline" onclick={() => retry++}>Refresh session</button>
-      </div>
-      <a class="run-id" href={issueLink(route, issue.id, run.id)}><code>{run.id}</code></a>
-      <div class="hint">{timestamp(run.created_at)}{run.ended_at ? ` → ${timestamp(run.ended_at)}` : ''} · Generation {run.authority_generation}</div>
-      <div class="hint">{run.actor}</div>
+      {@const wait = run.waiting}
+      {@const sameWait = wait && wait.wait_id === issue.waiting?.wait_id ? issue.waiting : null}
+      <strong>{active ? 'Current' : 'Historical'} · {run.phase} {run.outcome ?? ''}</strong>
       <dl class="signals">
         <div><dt>Terminal</dt><dd>{run.terminal_presence === null ? 'Unknown' : run.terminal_presence ? 'Present' : 'Absent'}</dd></div>
         <div><dt>Harness</dt><dd>{run.harness_ready === null ? 'Unverified' : run.harness_ready ? 'Ready' : 'Not ready'}</dd></div>
         <div><dt>Authority</dt><dd>{run.claim_authority}</dd></div>
       </dl>
+      {#if (active && checked?.available) || canMessage || canWait}
+        <div class="actions issue-actions">
+          {#if active && checked?.available}
+            <Help label="About terminal access" text="Shell access. Typing does not restore authority.">
+              {#snippet children(description)}
+                <button bind:this={opener} aria-describedby={description} disabled={!!terminal} onclick={() => {
+                  stale = false;
+                  terminal = { issue: issue.id, run_id: run.id, generation: run.authority_generation };
+                }}>Terminal</button>
+              {/snippet}
+            </Help>
+          {/if}
+          {#if canMessage}<button aria-label="Send message" onclick={() => steer({ kind: 'send', issue, current: canMessage! })}>Message</button>{/if}
+          {#if canResume}<button aria-label="Resume session" onclick={() => steer({ kind: 'resume', issue, current: canResume! })}>Resume</button>{/if}
+          {#if canWait}{@render waitControl()}{/if}
+        </div>
+      {/if}
+      {#if terminal && active && checked?.available && terminal.run_id === run.id && terminal.generation === active.generation}
+        <Terminal target={terminal} {token} {expire} close={closeTerminal} />
+      {/if}
+      <a class="run-id" href={issueLink(route, issue.id, run.id)}><code>{run.id}</code></a>
+      <div class="hint">{timestamp(run.created_at)}{run.ended_at ? ` → ${timestamp(run.ended_at)}` : ''} · Generation {run.authority_generation}</div>
+      <div class="hint">{run.actor}</div>
       {#if run.harness_activity}<div>Reported activity: {run.harness_activity}</div>{/if}
       <div>{run.harness ?? 'Unknown harness'} · {run.launcher ?? 'No launcher'} · {run.terminal ?? 'No terminal recorded'}</div>
       {#if run.workspace || run.worktree || run.session_dir}
         <div class="hint">{run.workspace?.cwd ?? run.worktree ?? run.session_dir}{run.branch ? ` · ${run.branch}` : ''}</div>
       {/if}
-      {#if run.waiting}
-        <p><strong>{run.waiting.gate ?? 'Manual wait'} · {run.waiting.phase ?? 'waiting'}</strong><br>{run.waiting.pending_work}</p>
-        {#if run.waiting.next_run_at}<div>Next check {timestamp(run.waiting.next_run_at)} · On pass: {run.waiting.on_pass}</div>{/if}
-        {@render record('Accepted wait', run.waiting)}
+      {#if wait}
+        {#if !sameWait}
+          <p><strong>{wait.gate ?? 'Manual wait'} · {wait.phase ?? 'waiting'}</strong><br><span>{wait.pending_work}</span></p>
+        {:else if wait.phase && wait.phase !== sameWait.phase}
+          <div>Attempt wait: {wait.phase}</div>
+        {/if}
+        {#if wait.next_run_at && wait.next_run_at !== sameWait?.next_run_at}
+          <div>Next check {timestamp(wait.next_run_at)}</div>
+        {/if}
+        {#if wait.on_pass && wait.on_pass !== sameWait?.on_pass}<div>On pass: {wait.on_pass}</div>{/if}
+        {@render record('Accepted wait', wait, wait.wait_id)}
       {/if}
       {#if run.recovery}<p class="reason">{run.recovery}</p>{/if}
       {#if stale}<p role="alert">Terminal disconnected. This attempt is no longer current.</p>{/if}
-      {#if active && checked?.available}
-        <div class="actions issue-actions">
-          <button bind:this={opener} disabled={!!terminal} onclick={() => {
-            stale = false;
-            terminal = { issue: issue.id, run_id: run.id, generation: run.authority_generation };
-          }}>Terminal</button>
-          <span class="hint">Shell access. Typing does not restore authority.</span>
-        </div>
-        {#if terminal && terminal.run_id === run.id && terminal.generation === active.generation}
-          <Terminal target={terminal} {token} {expire} close={closeTerminal} />
+      {#if active && !checked?.available}
+        {#if rexCandidate(run) && !checked}
+          <p class="hint">Checking terminal…</p>
+        {:else}
+          <p class="hint">Browser terminal unavailable for this attempt.
+            {#if run.launcher && run.terminal && !run.recovery && run.terminal_presence !== false}
+              If the recorded launcher supports attach, use <code>trk attach {issue.id} --run {run.id}</code> on the launcher host.
+            {:else}
+              Check <code>trk runs {issue.id} --json</code> on the launcher host.
+            {/if}
+          </p>
         {/if}
-      {:else if active && rexCandidate(run) && !checked}
-        <p class="hint">Checking terminal…</p>
-      {:else if active}
-        <p class="hint">Browser terminal unavailable for this attempt.
-          {#if run.launcher && run.terminal && !run.recovery && run.terminal_presence !== false}
-            If the recorded launcher supports attach, use <code>trk attach {issue.id} --run {run.id}</code> on the launcher host.
-          {:else}
-            Check <code>trk runs {issue.id} --json</code> on the launcher host.
-          {/if}
-        </p>
       {/if}
-      {#if active && run.terminal && !run.ended_at && run.terminal_presence !== false && run.harness_ready !== false && run.claim_authority !== 'expired'}
-        <div class="actions issue-actions">
-          <button onclick={() => steer({ kind: 'send', issue, current: active })}>Send message</button>
-          {#if active.wait_id && active.wait_id === run.waiting?.wait_id && active.wait_id === issue.waiting?.wait_id}
-            <button onclick={() => steer({ kind: 'resume', issue, current: active })}>Resume session</button>
-          {/if}
-        </div>
-      {:else if active && run.terminal_presence === false && active.wait_id && active.wait_id === issue.waiting?.wait_id}
+      {#if !canMessage && active && run.terminal_presence === false && active.wait_id && active.wait_id === issue.waiting?.wait_id}
         <p class="reason">The original terminal is absent. Check <code>trk runs {issue.id} --json</code> on the launcher host.
           Only a human can authorize a replacement after confirmed local absence:
           <code>trk resume {issue.id} --start-if-gone --message "your decision"</code>.</p>
@@ -196,20 +227,19 @@
         <p><a href={issueLink(route, issue.id, current.run_id)}>View current session →</a></p>
       {/if}
       {#if run.cause}{@render record('Restoration cause', run.cause)}{/if}
-      {#if evidence}
-        {@const event = evidence.evidence}
-        <h3>{evidence.accepted.gate} · {timestamp(evidence.finished_at)}</h3>
-        {#if event.kind === 'observation'}<p>{event.observation.outcome} · {event.observation.summary}</p>
-        {:else}<p>Runner error · {event.error.code}</p><pre>{event.error.diagnostic.text}</pre>{/if}
-        {@render record('Stored gate evidence', evidence)}
+      {@render gateEvidence(wait?.result)}
+      {#if run.result && run.result.result_id !== wait?.result?.result_id}
+        {@render gateEvidence(run.result)}
       {/if}
-      <h3>Delivery</h3>
-      <div class="hint">Launcher delivery is not harness acknowledgement or completion. Sending a message does not restore authority.</div>
+      <div class="actions delivery-heading">
+        <h3>Delivery</h3>
+        <Help label="About delivery" text="Launcher delivery is not harness acknowledgement or completion. Sending a message does not restore authority." />
+      </div>
       {#if launchDelivery}{@render record('Launch delivery', launchDelivery)}{/if}
       {#if run.delivery.wake}{@render record('Wake delivery', run.delivery.wake)}{/if}
       {#each run.delivery.inbox as entry (entry.message_id)}
         {@render record(`${entry.source} · ${entry.state} · ${timestamp(entry.created_at)}`, entry, entry.message_id)}
-      {:else}<div class="hint">No retained inbox receipts.</div>{/each}
+      {/each}
       {@render record('Full attempt record', run)}
     {:else}
       <p role="alert">No attempt with this exact run ID belongs to #{issue.id}.</p>

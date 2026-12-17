@@ -284,8 +284,9 @@
             <span role="status">{busy}</span>
           {:else}
             {#if review && !pending}<button type="button" class="secondary" onclick={() => review = undefined}>Back</button>{/if}
-            <button type="submit" disabled={unavailable || !!latest || staleCatalog || staleEpic || unchanged}>
-              {pending ? 'Retry same request' : kind === 'edit_epic' ? 'Save changes' : kind === 'archive_epic' ? 'Archive' : review || direct ? 'Confirm' : 'Preview'}
+            <button type="submit" aria-label={!pending && kind === 'edit_epic' ? 'Save changes' : undefined}
+              disabled={unavailable || !!latest || staleCatalog || staleEpic || unchanged}>
+              {pending ? 'Retry same request' : kind === 'edit_epic' ? 'Save' : kind === 'archive_epic' ? 'Archive' : review || direct ? 'Confirm' : 'Preview'}
             </button>
           {/if}
         {/if}

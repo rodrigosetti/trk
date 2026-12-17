@@ -6,6 +6,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { issueMatches } from './graph';
+  import Help from './Help.svelte';
   import type { Navigation } from './model';
   import type { SavedFilters } from './saved-filters';
 
@@ -68,7 +69,12 @@
 
 <dialog class="navigator" bind:this={dialog} oncancel={event => { event.preventDefault(); close(); }} onkeydown={move} aria-labelledby="navigator-title">
   <div class="editor-title heading">
-    <h1 id="navigator-title">{title}</h1>
+    <div class="actions heading-label">
+      <h1 id="navigator-title">{title}</h1>
+      {#if mode === 'views'}
+        <Help label="About saved views" text="Configured trk queries. Issue filters and search narrow their results." />
+      {/if}
+    </div>
     <button class="secondary" onclick={close}>Close</button>
   </div>
   {#if mode !== 'shortcuts'}
@@ -99,7 +105,6 @@
       {#each views as view (view)}
         <button class="choice" onclick={() => pickView(view)}>@{view}</button>
       {:else}{#if index}<p>{index.views.length ? 'No matching views.' : 'No saved views. Define [views.NAME] in your trk configuration.'}</p>{/if}{/each}
-      {#if index?.views.length}<p class="hint">Configured trk queries. Issue filters and search narrow their results.</p>{/if}
       {#if save}
         <h3>Browser views</h3>
         {#each localViews as view (view.name)}
@@ -110,7 +115,7 @@
         {/each}
         <form class="actions saved-filter-form" onsubmit={record}>
           <input aria-label="Browser view name" placeholder="Name current filters" maxlength="64" bind:value={name} />
-          <button disabled={!name.trim()}>Save current filters</button>
+          <button aria-label="Save current filters" disabled={!name.trim()}>Save</button>
         </form>
         {#if message}<p role="alert">{message}</p>{/if}
       {/if}

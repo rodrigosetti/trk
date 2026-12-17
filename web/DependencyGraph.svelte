@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { graphLink, indexGraph, traverse, type Direction } from './graph';
+  import Help from './Help.svelte';
   import { repository, type Navigation, type Snapshot } from './model';
 
   let { id, direction, route, navigation, repositories, matches }: {
@@ -53,11 +54,13 @@
       <a aria-current={direction === 'outgoing' ? 'page' : undefined} href={graphLink(route, id, 'outgoing')}>Dependents →</a>
     </nav>
     {#if direction === 'incoming'}
-      <label class="actions graph-mode">
-        <input type="checkbox" bind:checked={onlyBlockers} onchange={() => { page = 0; target = ''; }} />
-        Only unresolved blockers
-      </label>
-      <small class="hint">Requires {root.blocker_mode === 'all' ? 'all prerequisites' : 'any one prerequisite'} to finish as done.</small>
+      <div class="actions graph-mode">
+        <label class="actions">
+          <input type="checkbox" bind:checked={onlyBlockers} onchange={() => { page = 0; target = ''; }} />
+          Only unresolved blockers
+        </label>
+        <Help label="About blocker mode" text={root.blocker_mode === 'all' ? 'All prerequisites must finish as done.' : 'Any one prerequisite must finish as done.'} />
+      </div>
     {/if}
     {#if path.length}
       <h3 bind:this={pathHeading} tabindex="-1">{blockers ? 'Blocker' : 'Dependency'} path · {path.length - 1} hops</h3>
@@ -68,9 +71,11 @@
       </ol>
       <button class="inline" onclick={async () => { target = ''; await tick(); resultsHeading?.focus(); }}>Hide path</button>
     {/if}
-    <h3 bind:this={resultsHeading} tabindex="-1">{walk.visits.length - 1} reachable {direction === 'incoming' ? blockers ? 'blockers' : 'prerequisites' : 'dependents'}</h3>
+    <div class="actions">
+      <h3 bind:this={resultsHeading} tabindex="-1">{walk.visits.length - 1} reachable {direction === 'incoming' ? blockers ? 'blockers' : 'prerequisites' : 'dependents'}</h3>
+      <Help label="About graph results" text="Grouped by shortest distance. Shared issues appear once; “Via” shows every connecting branch." />
+    </div>
     {#if visible.length}
-      <p class="hint">Grouped by shortest distance. Shared issues appear once; “via” shows every connecting branch.</p>
       <ol class="graph-nodes" start={current * pageSize + 1}>
         {#each visible as visit, i (visit.id)}
           {@const issue = graph.issues.get(visit.id)!}
@@ -90,9 +95,9 @@
       </ol>
       {#if pages > 1}
         <nav class="actions" aria-label="Dependency graph pages">
-          <button class="secondary" disabled={current === 0} onclick={() => showPage(current - 1)}>Previous page</button>
+          <button class="secondary" aria-label="Previous page" disabled={current === 0} onclick={() => showPage(current - 1)}>Previous</button>
           <span>Page {current + 1} of {pages}</span>
-          <button class="secondary" disabled={current + 1 === pages} onclick={() => showPage(current + 1)}>Next page</button>
+          <button class="secondary" aria-label="Next page" disabled={current + 1 === pages} onclick={() => showPage(current + 1)}>Next</button>
         </nav>
       {/if}
     {:else}

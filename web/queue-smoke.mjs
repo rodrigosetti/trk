@@ -32,6 +32,8 @@ try {
   await page.locator('#work-search').fill('departures');
   await page.locator('#tab-queue').click();
   await queue.getByText('disabled · working').waitFor();
+  await queue.getByRole('heading', { name: 'Waiting queue', level: 1 }).waitFor();
+  assert.equal(await page.locator('main').getByRole('heading', { level: 1 }).count(), 1);
   for (const id of [first, independent, provider]) await phase(id, 'running');
   await row(provider).getByText('pr-merged').waitFor();
   await row(independent).getByText('routing', { exact: true }).waitFor();

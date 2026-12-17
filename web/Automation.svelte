@@ -1,6 +1,7 @@
 <script lang="ts">
   import { automation, control, Rejection, supervisorLog } from './api';
   import { issueLink, timestamp, type Automation, type Failure, type Snapshot, type Worker } from './model';
+  import Help from './Help.svelte';
   import Queue from './Queue.svelte';
 
   let { tab, token, actor, route, snapshot, expire, live }: {
@@ -94,7 +95,7 @@
 <div class="relation">
   <span>Installation-wide · {actor}</span>
   <div class="actions">
-    <button class="inline" onclick={() => refresh++}>Refresh automation</button>
+    <button class="inline" aria-label="Refresh automation" onclick={() => refresh++}>Refresh</button>
     <button class="inline" disabled={reading} onclick={readLog}>{logs === undefined ? 'Supervisor log' : 'Refresh log'}</button>
     {#if logs !== undefined}<button class="inline" onclick={() => logs = undefined}>Hide log</button>{/if}
   </div>
@@ -110,7 +111,7 @@
     {#if failed}{@render refreshError()}
     {:else if data}
       {@const q = data.queue}
-      <h3>Runner and controls</h3>
+      <h2>Runner and controls</h2>
       {#if q.set_at}<small>{q.set_by} · {timestamp(q.set_at)}</small>{/if}
       <p>Runner: {q.runner ? `${q.runner.host ?? 'unknown'} · PID ${q.runner.pid}` : 'none'}<br>Supervisor: {q.supervisor ? `${q.supervisor.host} · PID ${q.supervisor.pid}` : 'none'}</p>
       <p>Pause {data.pause} · automatic cleanup {data.no_gc ? 'off' : 'on'}
@@ -119,10 +120,10 @@
       </p>
       {@render failure(q.last_failure, q.status === 'restarting')}
       <div class="actions">
-        {#if !q.enabled || q.status === 'down'}<button onclick={() => open('start_queue')}>Start queue</button>{/if}
-        {#if q.enabled || q.runner}<button class="secondary" onclick={() => open('stop_queue')}>Stop queue</button>{/if}
+        {#if !q.enabled || q.status === 'down'}<button aria-label={titles.start_queue} onclick={() => open('start_queue')}>Start</button>{/if}
+        {#if q.enabled || q.runner}<button class="secondary" aria-label={titles.stop_queue} onclick={() => open('stop_queue')}>Stop</button>{/if}
       </div>
-      <h3>Recent gate attempts</h3>
+      <h2>Recent gate attempts</h2>
       {#each data.attempts as attempt (attempt.attempt_id)}
         {@const result = attempt.result}
         {@const evidence = result?.evidence}
@@ -146,19 +147,21 @@
 {:else if failed}{@render refreshError()}
 {:else if data}
     <article aria-label="Workers">
-      <p class="hint">Waiting sessions retain their slots. Selection previews do not reserve work.</p>
       {#each data.workers as worker (worker.worker)}
         <div class="module">
           <div class="relation"><b>{worker.worker.split(':').pop()}</b><span class="pill">{worker.intent} · {worker.status}</span></div>
           <small>{worker.repository ?? 'Installation'}{worker.set_at ? ` · ${worker.set_by} · ${timestamp(worker.set_at)}` : ''}</small>
           {#if worker.query}<p><code>{worker.query}</code></p>{/if}
-          <p><b>{worker.owners.length}/{worker.slots ?? '–'} slots</b> · {worker.available} available</p>
+          <p><b>{worker.owners.length}/{worker.slots ?? '–'} slots</b> · {worker.available} available
+            <Help label="About worker slots" text="Waiting sessions retain their slots." />
+          </p>
           {#each worker.owners as owner}
             <div><a href={issueLink(route, owner.issue, owner.run_id)}>#{owner.issue} · {owner.state}</a> · {owner.phase}<small>{owner.actor}</small></div>
             {#if owner.phase === 'reserved'}<p class="warning">Preparing launch. The slot is retained until the local owner is confirmed gone.</p>
             {:else if owner.phase === 'launching'}<p class="warning">Launch unconfirmed. Inspect the launcher and session before releasing the slot. Do not retry blindly.</p>{/if}
           {/each}
           <p>Selection preview: <b>{worker.selection.decision}</b>
+            <Help label="About selection preview" text="Selection previews do not reserve work." />
             {#each worker.selection.issues as issue} <a href={issueLink(route, issue)}>#{issue}</a>{/each}
           </p>
           {#if worker.selection.error}<p class="warning">Fix the query or saved view: {worker.selection.error.message}</p>{/if}
@@ -171,8 +174,8 @@
           {:else if worker.destination}<p>Rex · {worker.destination.profile ?? 'unverified profile'}<br><code>{worker.destination.session_id}</code></p>
           {:else if worker.rex_routing === 'fixed' && worker.rex_profiles.length}<p>No fixed Rex destination. Bind a session before using Rex.</p>{/if}
           <div class="actions">
-            {#if worker.slots && !worker.selection.error && (!worker.enabled || worker.status === 'down')}<button onclick={() => open('start_worker', worker)}>Start worker</button>{/if}
-            {#if worker.enabled}<button class="secondary" onclick={() => open('pause_worker', worker)}>Pause worker</button>
+            {#if worker.slots && !worker.selection.error && (!worker.enabled || worker.status === 'down')}<button aria-label={titles.start_worker} onclick={() => open('start_worker', worker)}>Start</button>{/if}
+            {#if worker.enabled}<button class="secondary" aria-label={titles.pause_worker} onclick={() => open('pause_worker', worker)}>Pause</button>
             {:else if worker.rex_routing === 'fixed' && worker.rex_profiles.length}<button class="secondary" onclick={() => open('bind_worker', worker)}>Bind destination</button>{/if}
           </div>
         </div>

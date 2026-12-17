@@ -66,42 +66,46 @@
 
 {#if issue}
   <div class="eyebrow">#{issue.id} · {issue.priority} · {issue.type} · {issue.state}{issue.close_reason ? ` (${issue.close_reason})` : ''}</div>
-  <h1>{issue.title}</h1>
+  <h1 id="issue-title" tabindex="-1">{issue.title}</h1>
   <div class="hint">{issue.repository?.primary_root ?? 'No repository'}{issue.epic ? ' / ' + issue.epic : ''}</div>
   <div class="hint">{issue.derived.ready ? 'Ready' : 'Not ready'} · Blocker mode: {issue.blocker_mode}{issue.difficulty ? ` · ${issue.difficulty}` : ''}</div>
   <div class="actions issue-actions">
-    <a href={graphLink(route, issue.id, 'incoming')}>Dependency graph</a>
-    {#if issue.references.length}<button class="inline" onclick={() => document.getElementById('mentions')?.focus()}>Mentions</button>{/if}
-  </div>
-  {#if issue.waiting}
-    <h3>{issue.waiting.gate ?? 'Manual wait'}</h3>
-    {#if check}
-      {#if !live}<div class="reason">Last queue snapshot · reconnecting</div>{/if}
-      <GateProgress {check} {operation} {route} {live} />
-    {/if}
-    <p>{issue.waiting.pending_work}</p>
-  {/if}
-  {#if steer}
-    <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} />
-  {/if}
-  {#if actor}
-    <div class="actions issue-actions">
-      <button onclick={() => act('edit')}>Edit issue</button>
-      <button class="secondary" onclick={() => act('note')}>Add note</button>
-      <button class="secondary" onclick={() => act('link')}>Add link</button>
-      <button class="secondary" onclick={() => act('add_blocker')}>Add blocker</button>
+    {#if actor}
+      <button aria-label="Edit issue" onclick={() => act('edit')}>Edit</button>
+      <button class="secondary" aria-label="Add note" onclick={() => act('note')}>+ Note</button>
+      <button class="secondary" aria-label="Add link" onclick={() => act('link')}>+ Link</button>
+      <button class="secondary" aria-label="Add blocker" onclick={() => act('add_blocker')}>+ Blocker</button>
       {#if issue.state === 'open'}
         <button class="secondary" onclick={() => act('claim')}>Claim</button>
       {:else if issue.state === 'claimed'}
         <button class="secondary" onclick={() => act('release')}>Release</button>
       {/if}
       {#if issue.state !== 'closed'}
-        <button class="secondary" onclick={() => act('close')}>Close issue</button>
+        <button class="secondary" aria-label="Close issue" onclick={() => act('close')}>Close</button>
       {/if}
       {#if issue.state === 'closed' || issue.state === 'waiting'}
         <button class="secondary" onclick={() => act('reopen')}>Reopen</button>
       {/if}
-    </div>
+    {/if}
+    <a aria-label="Dependency graph" href={graphLink(route, issue.id, 'incoming')}>Graph</a>
+    {#if issue.references.length}<button class="inline" onclick={() => document.getElementById('mentions')?.focus()}>Mentions</button>{/if}
+  </div>
+  {#if steer}
+    <Sessions {issue} {route} {token} {expire} {steer} notice={sessionNotice} issueResultId={result?.result_id} />
+  {/if}
+  {#if issue.waiting}
+    <h3>{issue.waiting.gate ?? 'Manual wait'}</h3>
+    {#if check}
+      {#if !live}<div class="reason">Last queue snapshot · reconnecting</div>{/if}
+      <GateProgress {check} {operation} {route} {live} />
+    {:else if issue.waiting.phase}
+      <div>{issue.waiting.phase}</div>
+    {/if}
+    <p>{issue.waiting.pending_work}</p>
+    {#if issue.waiting.next_run_at && (check?.phase !== 'scheduled' || check.next_run_at !== issue.waiting.next_run_at)}
+      <div>Next check {timestamp(issue.waiting.next_run_at)}</div>
+    {/if}
+    {#if issue.waiting.on_pass}<div>On pass: {issue.waiting.on_pass}</div>{/if}
   {/if}
   {#if issue.tags.length}<p>{issue.tags.join(' · ')}</p>{/if}
   {#if row?.attention.length}<p class="reason">{row.attention.join(' · ')}</p>{/if}
@@ -134,7 +138,7 @@
       <div class="relation">
         <div>{@render external(link)}</div>
         {#if actor && link.url}
-          <button class="inline" onclick={() => act('unlink', link.url!)}>Remove link</button>
+          <button class="inline" aria-label="Remove link" onclick={() => act('unlink', link.url!)}>Remove</button>
         {/if}
       </div>
     {/each}
@@ -151,7 +155,7 @@
             <div class="hint">{edge.repository?.primary_root ?? 'No repository'}</div>
           </div>
           {#if actor && relation === 'blocked_by'}
-            <button class="inline" onclick={() => act('remove_blocker', edge.id)}>Remove blocker</button>
+            <button class="inline" aria-label="Remove blocker" onclick={() => act('remove_blocker', edge.id)}>Remove</button>
           {/if}
         </div>
       {/each}
@@ -161,15 +165,15 @@
   {#each issue.content.fields ?? [] as field}
     <h3>{field.replaceAll('_', ' ')}</h3><p>{issue.content.answers?.[field]}</p>
   {/each}
-  <h3 id="mentions" tabindex="-1">Issue mentions</h3>
   {#if issue.references.length}
+    <h3 id="mentions" tabindex="-1">Issue mentions</h3>
     <ul class="mentions">
       {#each issue.references as reference (reference.id)}
         <li><a href={issueLink(route, reference.id)}>{reference.text ?? '#' + reference.id}</a></li>
       {/each}
     </ul>
-  {:else}<p class="hint">No linked issues in answers, description or notes.</p>{/if}
-  <h3>Notes · {issue.notes.length}</h3>
+  {/if}
+  {#if issue.notes.length}<h3>Notes · {issue.notes.length}</h3>{/if}
   {#each issue.notes as note (note.seq)}
     <div class="hint">{timestamp(note.at)} · {note.actor}</div>
     <p>{note.body}</p>

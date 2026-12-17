@@ -155,12 +155,31 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await pressControl(aside.getByRole('link', { name: '#' + shared, exact: true }));
   await heading('Independent shared blocker').waitFor();
   assert.equal(new URLSearchParams(params()).get('repo'), repository.id);
+  assert.equal(await heading('Issue mentions').count(), 0);
+  assert.equal(await heading('Notes · 0').count(), 0);
+  assert.equal(await aside.getByRole('button', { name: 'Add note', exact: true }).innerText(), '+ Note');
+  await key('#');
+  assert(await heading('Independent shared blocker').evaluate(el => el === document.activeElement));
+  await key('Control+k');
+  await dialog.getByLabel('Search issues and commands').fill('Follow issue mentions');
+  await key('Enter');
+  await page.waitForFunction(() => document.activeElement?.id === 'issue-title');
   await page.goBack();
   await heading('Navigation root').waitFor();
 
   await key('g');
   await heading('29 reachable prerequisites').waitFor();
   const graph = aside.locator('.graph');
+  const aboutResults = graph.getByRole('button', { name: 'About graph results' });
+  const resultsHelp = graph.getByRole('tooltip').filter({ hasText: 'Grouped by shortest distance' });
+  await aboutResults.hover();
+  await resultsHelp.waitFor();
+  await resultsHelp.hover();
+  assert(await resultsHelp.isVisible(), 'hover can move onto the tooltip');
+  await key('Escape');
+  await resultsHelp.waitFor({ state: 'hidden' });
+  assert(new URLSearchParams(params()).has('graph'), 'Escape dismisses help before leaving the graph');
+  await page.mouse.move(0, 0);
   const sharedNode = graph.locator('.graph-nodes li').filter({ hasText: 'Independent shared blocker' });
   assert.equal(await sharedNode.count(), 1);
   await sharedNode.getByText(/No repository.*Outside current filters/s).waitFor();
@@ -221,6 +240,10 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await type('Harbor session');
   await key('Enter');
   await page.getByText('0 of 2 done').waitFor();
+  const progressHelp = page.getByRole('button', { name: 'About epic progress' });
+  await progressHelp.hover();
+  await page.getByRole('tooltip').filter({ hasText: 'In this repository scope' }).waitFor();
+  await page.mouse.move(0, 0);
   const restored = new URLSearchParams(params());
   assert.equal(restored.get('repo'), repository.id);
   assert.equal(restored.get('view'), 'keyboard-work');
@@ -249,10 +272,10 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
       close() {}
     };
   });
-  const optIn = page.getByRole('button', { name: 'Desktop notifications' });
+  const optIn = page.getByRole('button', { name: 'Desktop notifications', exact: true });
   assert.equal(await page.evaluate(() => window.notificationFixture.requests), 0);
   await pressControl(optIn);
-  await page.getByText('Browser notification permission was not granted.').waitFor();
+  await page.getByRole('status').filter({ hasText: 'Off for this tab' }).getByText('Browser notification permission was not granted.', { exact: false }).waitFor();
   const existing = create('Action while permission denied');
   cli('claim', existing);
   cli('wait', existing, '--reason', 'Existing decision');
@@ -260,7 +283,7 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 0);
   await page.evaluate(() => { window.notificationFixture.answer = 'granted'; });
   await pressControl(optIn);
-  await page.getByText('Desktop notifications enabled for this tab.').waitFor();
+  await page.getByText('On for this tab', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 0);
   const attention = create('Decide on the harbor notice');
   cli('claim', attention);
@@ -289,7 +312,7 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   assert.deepEqual(await unpaired.evaluate(async () => Promise.all([
     '/api/v1/navigation', '/api/v1/navigation/views/keyboard-work',
   ].map(async path => (await fetch(path)).status))), [401, 401]);
-  assert.equal(await unpaired.getByRole('button', { name: 'Desktop notifications' }).count(), 0);
+  assert.equal(await unpaired.getByRole('button', { name: 'Desktop notifications', exact: true }).count(), 0);
   await unpaired.close();
 }
 

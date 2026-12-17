@@ -24,8 +24,10 @@ trial: try {
     await tab('Workers').click();
     await workers.getByText('Rex routes by checkout folder.', { exact: false }).waitFor();
     assert.equal(await workers.getByRole('button', { name: 'Bind destination' }).count(), 0);
-    await workers.getByRole('button', { name: 'Start worker' }).click();
-    await page.getByRole('dialog').getByText('Rex opens each issue', { exact: false }).waitFor();
+    const start = workers.getByRole('button', { name: 'Start worker' });
+    assert.equal(await start.innerText(), 'Start');
+    await start.click();
+    await page.getByRole('dialog', { name: 'Start worker' }).getByText('Rex opens each issue', { exact: false }).waitFor();
     assert.deepEqual(errors, []);
     break trial;
   }
@@ -65,12 +67,17 @@ trial: try {
   assert.equal(await page.locator(':focus').getAttribute('id'), 'tab-queue');
   await page.keyboard.press('Enter');
   await queue.getByText(`enabled · ${state}`, { exact: true }).first().waitFor();
+  await queue.getByRole('heading', { name: 'Waiting queue', level: 1 }).waitFor();
+  assert.equal(await page.locator('main').getByRole('heading', { level: 1 }).count(), 1);
+  assert.equal(await queue.getByRole('button', { name: 'Stop queue' }).innerText(), 'Stop');
   assert.equal(await workers.count(), 0);
   assert.equal(await tab('Queue').getAttribute('aria-current'), 'page');
   if (state === 'down') {
     await queue.getByText(/Enabled but down/).waitFor();
     await queue.getByText('stalled', { exact: true }).waitFor();
-    await queue.getByRole('button', { name: 'Start queue' }).click();
+    const start = queue.getByRole('button', { name: 'Start queue' });
+    assert.equal(await start.innerText(), 'Start');
+    await start.click();
     const review = page.getByRole('dialog', { name: 'Start queue' });
     await review.getByText(/every local server start.*merge work/).waitFor();
     await review.getByRole('button', { name: 'Cancel' }).click();
@@ -83,11 +90,13 @@ trial: try {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({ path: new URL(`../target/queue-${state}.png`, import.meta.url).pathname, fullPage: true });
   await page.route('**/api/v1/automation', route => route.fulfill({ status: 503 }));
-  await page.getByRole('button', { name: 'Refresh automation' }).click();
+  const refresh = page.getByRole('button', { name: 'Refresh automation' });
+  assert.equal(await refresh.innerText(), 'Refresh');
+  await refresh.click();
   await queue.getByRole('alert').waitFor();
   await queue.getByText('publish', { exact: true }).waitFor();
   await page.unroute('**/api/v1/automation');
-  await page.getByRole('button', { name: 'Refresh automation' }).click();
+  await refresh.click();
   await queue.getByRole('alert').waitFor({ state: 'hidden' });
   await page.keyboard.press('w');
   await workers.getByText('paused · disabled').waitFor();
@@ -101,6 +110,19 @@ trial: try {
     await workers.getByText('enabled · backoff').waitFor();
     assert.equal(await workers.getByText(/Legacy supervisor/).count(), 0);
     await workers.getByText(/Retrying at/).waitFor();
+    assert.equal(await workers.getByRole('button', { name: 'Pause worker' }).first().innerText(), 'Pause');
+    const worker = workers.locator('.module').filter({ has: page.getByText('1/1 slots', { exact: true }) });
+    for (const [label, text] of [
+      ['About worker slots', 'Waiting sessions retain their slots.'],
+      ['About selection preview', 'Selection previews do not reserve work.'],
+    ]) {
+      const help = worker.getByText(text, { exact: true });
+      assert(!await help.isVisible(), 'worker help should not appear inline');
+      await worker.getByRole('button', { name: label }).focus();
+      await help.waitFor();
+      await page.keyboard.press('Escape');
+      await help.waitFor({ state: 'hidden' });
+    }
   } else {
     await workers.getByText('enabled · conflict').waitFor();
     await workers.getByText(/Legacy supervisor owns admissions.*old binary/).waitFor();
