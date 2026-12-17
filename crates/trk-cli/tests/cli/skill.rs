@@ -15,10 +15,9 @@ impl Package {
         let skill = bin.join(".trk-package/skill");
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         let binary = bin.join("trk");
-        let built = assert_cmd::cargo::cargo_bin("trk");
-        fs::hard_link(&built, &binary)
-            .or_else(|_| fs::copy(&built, &binary).map(|_| ()))
-            .unwrap();
+        // Removing a hard-linked package while other tests exec Cargo's trk
+        // can trigger a macOS exec security-policy SIGKILL.
+        fs::copy(assert_cmd::cargo::cargo_bin("trk"), &binary).unwrap();
         let initial = bin.join(".trk-package/first");
         copy_skill(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/trk"),
@@ -268,6 +267,17 @@ fn stale_project_guidance_is_reported_without_touching_checkout_or_excludes() {
         "legacy TRK_DIR"
     );
     assert_eq!(std::fs::read(&user_data).unwrap(), b"/.claude/\n/.omp/\n");
+}
+
+#[test]
+fn packaged_executable_is_independent_of_parallel_cli_processes() {
+    use std::os::unix::fs::MetadataExt;
+
+    let e = Env::new();
+    let package = Package::new(&e, "bin");
+    let built = fs::metadata(assert_cmd::cargo::cargo_bin("trk")).unwrap();
+    let packaged = fs::metadata(&package.binary).unwrap();
+    assert_ne!((built.dev(), built.ino()), (packaged.dev(), packaged.ino()));
 }
 
 #[test]
