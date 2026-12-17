@@ -352,8 +352,12 @@ Keep other clients out until finished. Do not use a direct `cargo install
    stays stopped even with enabled automation.
 2. Keep the printed private `~/trk-before-upgrade.*` directory. It contains
    the matching `trk`, original server status (`intent.json`), database backup,
-   stopped home archive and checksums. While offline, inspect `review.json`,
-   including the database, activity, resources and representative plans. Don't
+   stopped home archive and checksums. The archive omits only the top-level
+   `$TRK_HOME/worktrees` tree. The installer leaves those checkouts, including
+   uncommitted files, untouched at their existing paths. Use a separate
+   [full offline backup](#stop-and-back-up) if you need to recover from loss of
+   the home or worktrees. While offline, inspect `review.json`, including the
+   database, activity, resources and representative plans. Don't
    run ordinary commands such as `whoami` or `worker list` during review. Compare
    trusted contexts, defaults and launcher profiles against your prior plans.
    Only type `upgrade` if compatible. Pending storage changes, unresolved plans
@@ -379,9 +383,11 @@ have launched work. If the original server was running, restart it with
 logs` and, once running, `queue status` and `worker list`. Older binaries
 without automatic resumption need operator recovery; the installer reports
 this as incomplete rather than issuing new enable commands.
-For rollback [restore the whole stopped backup and matching executable](#recovery--rollback),
-not one without the other. Move the pending marker into the recovery directory
-only after reconciling intent and verifying the installation.
+For rollback, use the matching old executable and stopped home archive together.
+Follow [offline recovery](#recovery--rollback), including the source archive
+step that returns the existing worktrees to their original paths. The archive
+does not recover missing worktrees. Move the pending marker into the recovery
+directory only after reconciling intent and verifying the installation.
 
 **Retire the old local merge hook:** run `./install.sh --remove-legacy-hook`
 to remove it without building or controlling services. A normal attended
@@ -1912,21 +1918,24 @@ An unsupported older database likewise requires a compatible binary, not a reset
 Recovery is an explicit operator action; trk never restores a snapshot, deletes
 legacy state or destructively rebuilds the tracker automatically.
 
-To return to a pre-upgrade state, use the **matching old binary and full backup
-together**. If any writes occurred after the backup, stop clients, preserve a
-fresh backup and reconcile the changes before switching. Never overwrite new
-work with the earlier archive.
+To return to a pre-upgrade state, use the **matching old binary and stopped
+home backup together**. A routine `./install.sh` archive additionally needs
+the original worktrees (see step 2). If any writes occurred after the backup,
+stop clients, preserve a fresh backup and reconcile the changes before switching.
+Never overwrite new work with the earlier archive.
 
 1. Stop admissions, finish sessions and stop all workers, queue, MCP and
    dashboard processes [as above](#stop-and-back-up), using the compatible
    current binary. Do not restore over live SQLite connections.
-2. Keep the upgraded directory intact and extract the full pre-upgrade backup at
-   the **original tracker path**:
+2. Verify the archive and matching executable against the recorded checksums
+   (for `./install.sh`, run `shasum -a 256 -c SHA256SUMS` in the recovery
+   directory). Keep the upgraded directory intact and extract the pre-upgrade
+   archive at the **original tracker path**:
 
    ```sh
    set -eu
    : "${tracker:?Set tracker to the original absolute home}"
-   : "${backup:?Set backup to the verified full home archive}"
+   : "${backup:?Set backup to the verified home archive}"
    test -d "$tracker" && test ! -L "$tracker" || exit 1
    test ! -e "$tracker.after-upgrade"
    test ! -L "$tracker.after-upgrade"
@@ -1937,6 +1946,15 @@ work with the earlier archive.
    Choose an unused preservation path. Do not overlay the backup onto the migrated
    directory or leave migrated WAL/SHM files beside a restored database.
    Session/worktree paths can be absolute; this is recovery in place, not relocation.
+
+   **Only for a source installer archive that omits top-level `worktrees`:**
+   before reopening the tracker, move `"$tracker.after-upgrade/worktrees"` back
+   to `"$tracker/worktrees"` if the preserved entry exists (including a symlink).
+   First verify that the destination does not exist, even as a dangling symlink.
+   Move the existing tree intact; do not recreate checkouts, reset them or
+   discard dirty files. If needed worktrees are missing, recover them separately
+   from a full backup before resuming work. For a full archive that includes
+   worktrees, leave the preserved directory intact; do not merge the two trees.
 3. Restore separately backed-up configuration, shared guidance, links and
    Herdr resources if changed. Restore the retained release package to the
    same bin directory (or the matching standalone executable). Confirm the
