@@ -159,11 +159,12 @@ impl Schema2 {
             },
             check: config::CheckSection {
                 concurrency: effective(&settings.queue.concurrency).get(),
-                pools: config::QueuePools {
-                    build: effective(&settings.queue.pools.build).get(),
-                    github: effective(&settings.queue.pools.github).get(),
-                    production: effective(&settings.queue.pools.production).get(),
-                },
+                pools: settings
+                    .queue
+                    .pools
+                    .iter()
+                    .map(|(name, limit)| (name.as_str().to_owned(), limit.get()))
+                    .collect(),
                 interval: effective(&settings.queue.interval),
                 timeout: effective(&settings.queue.timeout),
                 max_wakes: effective(&settings.queue.max_wakes),

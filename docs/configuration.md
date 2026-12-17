@@ -168,9 +168,10 @@ remove other issues from blocker evaluation.
 | `[queue] gc` | `true` | Automatically clean up closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
 | `[queue] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
 
-All four concurrency limits are positive integers. Pools share the global
-limit; larger pools do not raise it. A global limit of `1` runs everything
-serially. Custom and unrecognized handlers run alone. See
+All concurrency limits are positive integers. Add named pools in the installation's
+`[queue.pools]`; checkout overrides are rejected. Pools share the global limit;
+larger pools do not raise it. A global limit of `1` runs everything serially.
+Custom gates run alone unless their definition explicitly sets `locks`. See
 [admission order and isolation](waiting-and-queue.md#landing-and-running-the-queue).
 
 ### Project-approved tags

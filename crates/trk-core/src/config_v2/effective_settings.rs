@@ -83,15 +83,10 @@ impl EffectiveSettings {
             effective.queue.concurrency = Some(limit);
             effective.record(installation, &["queue", "concurrency"]);
         }
-        macro_rules! apply_pools {
-            ($($pool:ident),+) => {
-                $(if let Some(limit) = queue.pools.$pool {
-                    effective.queue.pools.$pool = Some(limit);
-                    effective.record(installation, &["queue", "pools", stringify!($pool)]);
-                })+
-            };
+        for (name, limit) in &queue.pools {
+            effective.queue.pools.insert(name.clone(), *limit);
+            effective.record(installation, &["queue", "pools", name.as_str()]);
         }
-        apply_pools!(build, github, production);
         for (name, worker) in &project.manifest(&project.root).workers {
             effective.workers.insert(name.clone(), worker.clone());
             effective.record(project, &["workers", name.as_str()]);
@@ -121,11 +116,11 @@ impl EffectiveSettings {
             },
             queue: settings::Queue {
                 concurrency: NonZeroUsize::new(queue.concurrency),
-                pools: settings::QueuePools {
-                    build: NonZeroUsize::new(queue.pools.build),
-                    github: NonZeroUsize::new(queue.pools.github),
-                    production: NonZeroUsize::new(queue.pools.production),
-                },
+                pools: queue
+                    .pools
+                    .into_iter()
+                    .map(|(name, limit)| (Name(name), NonZeroUsize::new(limit).unwrap()))
+                    .collect(),
                 interval: Some(queue.interval),
                 timeout: Some(queue.timeout),
                 max_wakes: Some(queue.max_wakes),
@@ -165,9 +160,9 @@ impl EffectiveSettings {
         }
         fields!(mark_builtin);
         mark_builtin!(queue, concurrency);
-        for pool in ["build", "github", "production"] {
+        for pool in effective.queue.pools.keys() {
             effective.provenance.insert(
-                path(&["queue", "pools", pool]),
+                path(&["queue", "pools", pool.as_str()]),
                 vec![SettingOrigin::Builtin],
             );
         }

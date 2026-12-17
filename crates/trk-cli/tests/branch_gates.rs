@@ -329,6 +329,36 @@ fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt(
 }
 
 #[test]
+fn linked_checkout_and_base_keys_survive_aliases_and_cannot_relax_publication() {
+    let f = Fixture::new("local", "");
+    let config = f.dir.path().join(".trk/config.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    for locks in ["['worktree', 'base']", "[]"] {
+        std::fs::write(&config, format!("{original}\n[gates.guarded]\nextends = 'std.gates.local-merged'\nlocks = {locks}\n[landings.guarded]\nextends = 'std.landings.local_merge'\ngate = 'gates.guarded'\n[bindings.landing]\n'std.workflows.repository_change' = 'landings.guarded'\n")).unwrap();
+        f.ok(&["wait", &f.id, "--gate", "guarded", "--reason", "land"]);
+        let preview = &f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0];
+        assert!(preview["problem"].is_null(), "{preview}");
+        let keys = preview["locks"].as_array().unwrap();
+        let repo = trk_core::repository::file_identity(&f.dir.path().join(".git")).unwrap();
+        assert!(keys.contains(&json!(format!("repository:{repo}"))));
+        assert!(!keys.contains(&json!("global")));
+        assert_eq!(preview["pool"], "build");
+        if locks != "[]" {
+            let link = f.home.path().join("alias");
+            std::os::unix::fs::symlink(&f.worktree, &link).unwrap();
+            let worktree = trk_core::repository::file_identity(&link).unwrap();
+            assert!(keys.contains(&json!(format!("repository:{repo}/worktree:{worktree}"))));
+            assert!(keys.contains(&json!(format!("repository:{repo}/base:main"))));
+        }
+    }
+    assert_eq!(f.run()["result"], "passed");
+    assert_eq!(
+        f.git(f.dir.path(), &["rev-parse", "HEAD"]),
+        f.git(&f.worktree, &["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
 fn queue_run_overlaps_repositories_and_refills_while_one_verify_is_still_running() {
     use std::io::Write;
 

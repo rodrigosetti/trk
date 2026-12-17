@@ -15,7 +15,10 @@ In the installation only, `[queue] concurrency` defaults to 8 and
 `[queue.pools]` defaults to `build = 2`, `github = 4`, `production = 2`.
 All limits are positive and independent of worker slots. One slot is kept for
 timers unless concurrency is 1. Standard local landings on one Git repository
-serialize through publication. Custom or unrecognized gates run alone. The
+serialize through publication. Custom gates run alone unless their trusted
+definition sets `locks`. Inspect `gates --issue ID` for the contract and
+`queue run ID --dry-run --json` for pinned keys and current capacities.
+Named resources and pools span repositories. Never supply locks as inputs. The
 server refills as work finishes and new gates become due. Waiting for capacity
 does not start a timeout or spend retries or wakes. Inspect `running[]` in
 `queue schedule --json`; queued work has no guaranteed position or start time.

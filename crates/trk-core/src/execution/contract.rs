@@ -13,7 +13,7 @@ use crate::config_v2::gate_discovery::fingerprint;
 use crate::config_v2::gate_execution::GateExecutionBinding;
 use crate::config_v2::gates::{GateBroker, GateHandler};
 use crate::config_v2::graph::{ImportGraph, ResourceKind};
-use crate::config_v2::resources::{BuiltinResources, BundleId, ResourceProvider};
+use crate::config_v2::resources::{BuiltinResources, BundleId, PreLockResources, ResourceProvider};
 use crate::waits::{AcceptedWait, GatePurpose, GatedWait, WaitPayload};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,15 +40,18 @@ struct Contract {
 
 // Resolve just the embedded declarations once. The discovery fingerprint includes
 // defining lineage (including bundle version), not the public alias used to wait.
-static STANDARD: LazyLock<[Contract; 4]> = LazyLock::new(|| {
-    let bundle = BuiltinResources.bundle("builtin:standard@1").unwrap();
+static STANDARD: LazyLock<[Contract; 4]> = LazyLock::new(|| contracts(&BuiltinResources));
+static PRIOR: LazyLock<[Contract; 4]> = LazyLock::new(|| contracts(&PreLockResources));
+
+fn contracts(provider: &dyn ResourceProvider) -> [Contract; 4] {
+    let bundle = provider.bundle("builtin:standard@1").unwrap();
     let root = BundleId::Builtin {
         identifier: bundle.identifier.clone(),
         version: bundle.version.clone(),
         binary: bundle.binary.clone(),
         manifest: "gates.toml".into(),
     };
-    let graph = ImportGraph::load_root(root, None, &BuiltinResources).unwrap();
+    let graph = ImportGraph::load_root(root, None, provider).unwrap();
     let resolver = Resolver::new(&graph);
     [
         ("gates.timer", GateClass::Timer),
@@ -83,13 +86,18 @@ static STANDARD: LazyLock<[Contract; 4]> = LazyLock::new(|| {
             completion_policy: json!(gate.completion_policy.map(|field| field.value)),
         }
     })
-});
+}
 
 pub fn classify(wait: &AcceptedWait) -> GateClass {
     let WaitPayload::Gated { gate } = &wait.payload else {
         return GateClass::Exclusive;
     };
-    STANDARD
+    let contracts = if wait.obligations.get("requirements").is_some() {
+        &*STANDARD
+    } else {
+        &*PRIOR
+    };
+    contracts
         .iter()
         .find(|contract| contract.fingerprint == gate.definition_fingerprint)
         .filter(|contract| contract.matches(wait, gate))
@@ -273,6 +281,7 @@ mod tests {
                 "argv":[path], "cwd":cwd, "pin":pin,
             },
             "obligations": {
+                "requirements": {},
                 "permissions":gate.permissions.unwrap().value,
                 "receipt":gate.receipt.map(|f| f.value),
                 "schedule":gate.schedule.map(|f| f.value),

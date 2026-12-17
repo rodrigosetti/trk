@@ -178,6 +178,159 @@ impl Fixture {
 }
 
 #[test]
+fn preview_and_execution_keep_the_accepted_resource_and_pool_across_edits() {
+    let f = Fixture::new();
+    let config = CONFIG.replace(
+        "[gates.report]",
+        "[gates.report]\nlocks = ['resource:orders']\npool = 'build'",
+    );
+    f.write("config.toml", &config);
+    f.accept();
+    let preview = || f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0].clone();
+    let first = preview();
+    assert_eq!(first["pool"], "build");
+    assert_eq!(first["pool_capacity"], 2);
+    let locks = first["locks"].as_array().unwrap();
+    assert!(locks.contains(&json!("resource:orders")));
+    assert!(locks.contains(&json!("session:fixture-terminal")));
+    assert!(locks.contains(&json!(format!("wait:{}", f.wait_id()))));
+    f.write(
+        "config.toml",
+        &format!("{config}\n[queue.pools]\nbuild = 1\n"),
+    );
+    let reduced = preview();
+    assert_eq!(reduced["pool_capacity"], 1);
+    assert!(reduced["problem"].is_null(), "{reduced}");
+    assert_eq!(f.run()["result"], "retry");
+    f.write("config.toml", CONFIG);
+    let changed = preview();
+    assert_eq!(changed["locks"], first["locks"]);
+    assert_eq!(changed["pool"], "build");
+    assert!(
+        changed["problem"].as_str().unwrap().contains("changed"),
+        "{changed}"
+    );
+    f.write("config.toml", &config);
+    f.write("handler", &format!("{HANDLER}\n# edited\n"));
+    let replaced = preview();
+    assert_eq!(replaced["locks"], first["locks"]);
+    assert!(
+        replaced["problem"].as_str().unwrap().contains("executable"),
+        "{replaced}"
+    );
+    assert_eq!(f.run()["result"], "woken");
+    assert_eq!(f.calls(), "called\n");
+}
+
+#[test]
+fn missing_git_locks_are_diagnosed_before_claim_release() {
+    let f = Fixture::new();
+    for key in ["repository", "worktree", "base"] {
+        f.write(
+            "config.toml",
+            &CONFIG.replace(
+                "[gates.report]",
+                &format!("[gates.report]\nlocks = ['{key}']"),
+            ),
+        );
+        let gate = &f.ok(&["gates", "--issue", &f.id])["gates"][0];
+        let reason = gate["disabled_reason"].as_str().unwrap();
+        assert!(
+            reason.contains("gates.report.locks") && reason.contains(key),
+            "{reason}"
+        );
+        let result = f
+            .command()
+            .args([
+                "wait",
+                &f.id,
+                "--gate",
+                "report",
+                "--reason",
+                "observe",
+                "--param",
+                "report=\"x\"",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+    }
+    assert_eq!(f.calls(), "");
+}
+
+// Persist a real gate in the previous snapshot shape through the store's
+// acceptance boundary, without editing the database or invoking another CLI.
+fn pre_lock_wait(f: &Fixture, prior_fingerprint: Option<&str>) {
+    f.store()
+        .write(ACTOR, false, |c| {
+            let wait = c.accepted_wait(&f.id)?.unwrap();
+            let trk_core::waits::WaitPayload::Gated { mut gate } = wait.payload else {
+                unreachable!()
+            };
+            gate.obligations = wait.obligations;
+            gate.obligations
+                .as_object_mut()
+                .unwrap()
+                .remove("requirements");
+            if let Some(previous) = prior_fingerprint {
+                gate.definition_fingerprint = previous.to_owned();
+                gate.context["definition_fingerprint"] = json!(previous);
+            }
+            c.wait_gated(&f.id, &wait.pending_work, *gate)
+        })
+        .unwrap();
+}
+
+#[test]
+fn pre_lock_standard_timer_keeps_its_deadline_and_handler_across_upgrade() {
+    use trk_core::config_v2::{
+        catalog::Catalog,
+        gate_discovery::{GateWorkspace, discover},
+        graph::ImportGraph,
+        resources::PreLockResources,
+    };
+    let f = timer_fixture();
+    let graph =
+        ImportGraph::load(&f.dir.path().join(".trk/config.toml"), &PreLockResources).unwrap();
+    let catalog = Catalog::resolve(None, &graph).unwrap();
+    let prior = discover(
+        &catalog,
+        &f.id,
+        &catalog.types["change"].route.value.workflow,
+        None,
+        &GateWorkspace::default(),
+    )
+    .unwrap();
+    let digest = &prior.select("timer").unwrap().definition_fingerprint;
+    f.ok(&[
+        "wait",
+        &f.id,
+        "--gate",
+        "timer",
+        "--reason",
+        "inspect later",
+        "--param",
+        "after=\"1h\"",
+    ]);
+    pre_lock_wait(&f, Some(digest));
+    let preview = &f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0];
+    assert!(preview["problem"].is_null(), "{preview}");
+    assert!(
+        !preview["locks"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("global"))
+    );
+    assert_eq!(f.run()["result"], "retry");
+    assert_eq!(
+        f.ok(&["show", &f.id])["waiting"]["definition_fingerprint"],
+        *digest
+    );
+}
+
+#[test]
 fn custom_pending_then_satisfied_has_exact_evidence_and_pass_wakes_once() {
     let f = Fixture::new();
     f.accept();
@@ -1170,6 +1323,7 @@ fn legacy_wait_survives_upgrade_and_an_owner_lost_before_launch() {
     }
     let f = Fixture::new();
     f.accept();
+    pre_lock_wait(&f, None);
     let wait = f.wait_id();
     // Reproduce the previous installation shape with its real pinned wait.
     f.store()
@@ -1190,6 +1344,12 @@ fn legacy_wait_survives_upgrade_and_an_owner_lost_before_launch() {
     let list = f.ok(&["queue", "list"]);
     assert_eq!(list["executions"][0]["phase"], "reserved");
     assert_eq!(list["executions"][0]["wait_id"], wait);
+    assert!(
+        list["executions"][0]["resources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("global"))
+    );
     assert!(list["lock"].is_null());
     assert_eq!(f.run()["result"], "retry");
     assert_eq!(f.calls(), "called\n");

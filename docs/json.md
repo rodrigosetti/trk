@@ -156,6 +156,7 @@ The type of `data` depends on the command:
 | `epic list [--all] [--repo PATH] [QUERY]` | Array of epic objects; active by default. With a member filter, only matching epics appear and `issue_count` counts matching members. |
 | `tag list` | Array of `{name, description}` objects from the user catalog in stable name order, with literal description text. An empty catalog is `[]`. |
 | `queue` / `queue list` | Object with waiting `issues`, `queue`, legacy `queue_runner`, and nullable `lock`. |
+| `gates --issue ID` | Each eligible gate includes `requirements` (`locks`, `locks_defaulted`, nullable `pool`), `concurrency`, nullable `pool_capacity`, and a `disabled_reason` for missing bindings. |
 | `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | `worker tick NAME` | Object with `worker`, `query`, `decision`, `slots`, `occupied` (before dispatch), `available`, `occupied_after`, `dry_run`, outstanding `attempts`, and ordered `results` (`issue`, `status`, and applicable `data`/`error`). Preview decisions are `preview`, `full`, `no_match`, or `view_limit`; preview results contain IDs, not launch specs. See [named workers](sessions.md#named-workers). |
@@ -1149,7 +1150,10 @@ in `output`. State and schedule are read
 after processing, not a promise that another actor cannot change them.
 
 `--dry-run` returns entries with `result: "would_run"`, `issue`, `title`, `gate`,
-`reason`, `cwd` and `problem`. `cwd` is the pinned handler directory, not an
+`reason`, `cwd`, `problem`, resolved `locks` (including mandatory identities),
+`locks_defaulted`, `pool`, `pool_capacity` and `concurrency`. Pool fields are
+nullable. The keys are pinned by the wait; limits are current installation
+settings. `cwd` is the pinned handler directory, not an
 ambient shell execution directory. The preview invokes no handler or provider,
 restores no claim and performs no cleanup writes.
 A busy queue is a successful result with `busy: true`, `holder` and `results`, not

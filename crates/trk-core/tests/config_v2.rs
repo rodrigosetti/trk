@@ -32,6 +32,10 @@ fn independent_examples_match_the_published_schema_and_typed_model() {
         ("import-only", IMPORT_ONLY),
         ("custom", CUSTOM),
         (
+            "queue",
+            "schema = 2\n[queue]\nconcurrency = 5\n[queue.pools]\nDB_writer-2 = 1\n",
+        ),
+        (
             "policies",
             r#"schema = 2
 [issues]
@@ -186,7 +190,16 @@ fn strict_keys_shapes_kinds_and_enums_are_rejected_by_both_contracts() {
         "[queue.pools]\ngithub = 0",
         "[queue.pools]\nproduction = 0",
         "[queue.pools]\nbuild = 1.5",
-        "[queue.pools]\nunknown = 2",
+        "[queue.pools]\ncustom = 0",
+        "[queue.pools]\ncustom = -1",
+        "[queue.pools]\ncustom = '2'",
+        "[queue.pools]\n'bad.name' = 2",
+        "[queue.pools]\n'2fast' = 2",
+        "[queue.pools]\n'${POOL}' = 2",
+        "[gates.deploy]\nlocks = ['repository:other']",
+        "[gates.deploy]\nlocks = ['resource:${HOST}']",
+        "[gates.deploy]\nlocks = 'global'",
+        "[gates.deploy]\npool = '$(whoami)'",
         "[run]\nlanding = 'merge'",
         "[types.bug]\nagent = 'agents.writer'",
         "[types.bug]\nrepository = 'sometimes'",

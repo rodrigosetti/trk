@@ -7,6 +7,8 @@ timer = "gates.timer"
 production-check = "gates.production_check"
 
 [gates.pr_merged]
+locks = []
+pool = "github"
 description = "Observe the bound GitHub PR until merged to its intended base; no merge authority"
 purpose = "completion"
 completion_policy = "pr_level"
@@ -19,6 +21,8 @@ parameters = { pr = { type = "integer", required = true, min = 1, description = 
 display = { link_hosts = ["github.com"], fields = [{ key = "state", label = "State", type = "string" }, { key = "mergeability", label = "Mergeability / conflict", type = "string" }, { key = "head_ci", label = "Current-head CI", type = "string" }, { key = "unresolved_threads", label = "Unresolved review threads", type = "integer" }, { key = "accepted_oid", label = "Accepted head", type = "string" }, { key = "head_oid", label = "Current head", type = "string" }, { key = "head_changed", label = "Head changed", type = "boolean" }, { key = "completion_policy", label = "Completion policy", type = "string" }] }
 
 [gates.local_merged]
+locks = ["repository"]
+pool = "build"
 description = "Integrate the current base, verify and guardedly land the accepted issue revision"
 purpose = "completion"
 permissions = ["branch:land"]
@@ -30,6 +34,7 @@ receipt = { bindings = ["wait_id", "revision", "repository_id", "repository", "b
 display = { link_hosts = [], fields = [{ key = "stage", label = "Landing stage", type = "string" }, { key = "base_oid", label = "Integrated base", type = "string" }, { key = "verified_oid", label = "Verified revision", type = "string" }, { key = "published_oid", label = "Published revision", type = "string" }] }
 
 [gates.timer]
+locks = []
 description = "Wake for pending work at or after one deadline"
 purpose = "prerequisite"
 permissions = ["clock:read"]
@@ -40,6 +45,8 @@ handler = { kind = "executable", argv = ["./bin/deadline"], protocol = "gate-v1"
 display = { link_hosts = [], fields = [{ key = "accepted_at", label = "Accepted at", type = "instant" }, { key = "deadline", label = "Deadline", type = "instant" }, { key = "observed_at", label = "Observed runner time", type = "instant" }, { key = "pending_work", label = "Pending work", type = "string" }] }
 
 [gates.production_check]
+locks = []
+pool = "production"
 description = "Observe an operator-bound read-only production context using an immutable isolated script"
 purpose = "prerequisite"
 permissions = ["script:observe"]

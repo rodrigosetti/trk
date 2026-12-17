@@ -74,8 +74,13 @@ impl Catalog {
         }
         let queue = &project.manifest(&project.root).queue;
         if user.is_some() && (queue.concurrency.is_some() || !queue.pools.is_empty()) {
+            let origin = if let Some(pool) = queue.pools.keys().next() {
+                project.location(&project.root, &["queue", "pools", pool.as_str()])
+            } else {
+                project.location(&project.root, &["queue", "concurrency"])
+            };
             return Err(error(
-                Some(project.location(&project.root, &["queue"])),
+                Some(origin),
                 "queue is user-only; configure it in TRK_HOME/config.toml",
             ));
         }
@@ -824,6 +829,17 @@ impl<'g, 'p> Builder<'g, 'p> {
         {
             let definition =
                 Resolver::new(self.graphs[&reference.identity.bundle]).gate(reference)?;
+            if let Some(pool) = &definition.pool
+                && !self.catalog.settings.queue.pools.contains_key(&pool.value)
+            {
+                return Err(error(
+                    pool.origins.last().cloned(),
+                    format!(
+                        "unknown gate pool {:?}; declare a positive capacity under [queue.pools] in TRK_HOME/config.toml",
+                        pool.value.as_str()
+                    ),
+                ));
+            }
             self.catalog
                 .resources
                 .gates

@@ -1,10 +1,10 @@
 //! The admission lock has one owner. Only this thread allocates slots; scoped
 //! tasks own their SQLite connection, execution credential and child group.
 use super::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc;
 use trk_core::config::CheckSection;
-use trk_core::execution::{GateClass, GateRequest};
+use trk_core::execution::{GateRequest, conflicts};
 use trk_core::waits::{AcceptedWait, WaitPayload};
 use trk_core::{Ctx, Store};
 
@@ -63,7 +63,7 @@ fn enqueue(
         }
         if let Some(wait) = eligible(c, &issue)? {
             arrivals.push_back(Pending {
-                request: GateRequest::new(&issue.id, &wait),
+                request: GateRequest::new(&issue.id, &wait)?,
                 issue: issue.id,
                 wait_id: wait.wait_id,
             });
@@ -73,23 +73,22 @@ fn enqueue(
     Ok(())
 }
 
-fn capacity(limits: &CheckSection, active: &Active, class: GateClass) -> bool {
-    use GateClass::*;
-    if active.len() >= limits.concurrency || active.values().any(|r| r.class == Exclusive) {
+fn capacity(limits: &CheckSection, active: &Active, request: &GateRequest) -> bool {
+    if active.len() >= limits.concurrency {
         return false;
     }
-    let pool = match class {
-        Exclusive => return active.is_empty(),
-        Timer => return true,
-        Build => limits.pools.build,
-        Github => limits.pools.github,
-        Production => limits.pools.production,
-    };
-    // One slot for deadlines, unless it is the only slot. Count non-timers
-    // rather than reducing total capacity when a timer is already running.
-    active.values().filter(|r| r.class != Timer).count()
-        < limits.concurrency.saturating_sub(1).max(1)
-        && active.values().filter(|r| r.class == class).count() < pool
+    // Reserve one slot for authenticated deadlines except at concurrency 1.
+    if !request.timer
+        && active.values().filter(|r| !r.timer).count()
+            >= limits.concurrency.saturating_sub(1).max(1)
+    {
+        return false;
+    }
+    request.pool.as_ref().is_none_or(|pool| {
+        limits.pools.get(pool).is_some_and(|limit| {
+            active.values().filter(|r| r.pool == request.pool).count() < *limit
+        })
+    })
 }
 
 /// A skipped contender protects its whole key set, not just the key it
@@ -97,16 +96,14 @@ fn capacity(limits: &CheckSection, active: &Active, class: GateClass) -> bool {
 fn fits(
     limits: &CheckSection,
     active: &Active,
-    earlier: &HashSet<String>,
+    earlier: &BTreeSet<String>,
     request: &GateRequest,
 ) -> bool {
-    capacity(limits, active, request.class)
-        && (request.class != GateClass::Exclusive || earlier.is_empty())
-        && !earlier.contains("global")
-        && !request.resources.iter().any(|k| earlier.contains(k))
+    capacity(limits, active, request)
+        && !conflicts(earlier, &request.resources)
         && active
             .values()
-            .all(|held| held.resources.is_disjoint(&request.resources))
+            .all(|held| !conflicts(&held.resources, &request.resources))
 }
 
 pub(super) fn run(
@@ -117,7 +114,17 @@ pub(super) fn run(
     executable: Option<&Executable>,
     mut progress: Option<&mut Progress<'_>>,
 ) -> Result<std::result::Result<Pass, Value>> {
-    let limits = &owner.env.user.check;
+    // Only the installation root can set capacities. Compare its bytes on
+    // refill, not timestamps (including atomic swaps and same-size edits).
+    let path = owner.env.config.path.join("config.toml");
+    let root = owner
+        .env
+        .schema2
+        .user
+        .as_ref()
+        .unwrap_or(&owner.env.schema2.project);
+    let mut source = std::borrow::Cow::Borrowed(root.source(&root.root));
+    let mut limits = std::borrow::Cow::Borrowed(&owner.env.user.check);
     let continuous = progress.as_ref().is_some_and(|p| p.continuous);
     let mut active = Active::new();
     let mut pending = VecDeque::new();
@@ -143,12 +150,21 @@ pub(super) fn run(
         loop {
             interrupt.check()?;
             let mut blocked = None;
-            let mut earlier = HashSet::new();
+            let mut earlier = BTreeSet::new();
+            let mut missing_pool = None;
             let mut deferred = 0;
             let enabled = match &progress {
                 Some(p) => p.watch.enabled(store)?,
                 None => true,
             };
+            if enabled && !pending.is_empty() {
+                let current = std::fs::read_to_string(&path)?;
+                if current != source {
+                    let schema = crate::schema2::Schema2::from_text(&owner.env.config, &current)?;
+                    limits = std::borrow::Cow::Owned(schema.user_config(false)?.check);
+                    source = std::borrow::Cow::Owned(current);
+                }
+            }
             for _ in 0..pending.len() {
                 if failure.is_some()
                     || !enabled
@@ -163,7 +179,24 @@ pub(super) fn run(
                 }
                 interrupt.check()?;
                 let candidate = pending.pop_front().unwrap();
-                if !fits(limits, &active, &earlier, &candidate.request) {
+                if let Some(pool) = &candidate.request.pool
+                    && !limits.pools.contains_key(pool)
+                {
+                    missing_pool.get_or_insert_with(|| {
+                        Error::new(
+                            Code::ConfigInvalid,
+                            format!(
+                                "{}: restore [queue.pools] {pool} for accepted wait on {}",
+                                path.display(),
+                                candidate.issue
+                            ),
+                        )
+                    });
+                    pending.push_back(candidate);
+                    deferred += 1;
+                    continue;
+                }
+                if !fits(&limits, &active, &earlier, &candidate.request) {
                     earlier.extend(candidate.request.resources.iter().cloned());
                     pending.push_back(candidate);
                     deferred += 1;
@@ -218,7 +251,7 @@ pub(super) fn run(
             // back ahead of the unscanned tail before considering new work.
             pending.rotate_right(deferred);
             if active.is_empty() {
-                if let Some(error) = failure {
+                if let Some(error) = failure.or(missing_pool) {
                     return Err(error);
                 }
                 if admitted == 0
@@ -268,11 +301,12 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use GateClass::*;
 
-    fn request(class: GateClass, keys: &[&str]) -> GateRequest {
+    fn request(pool: Option<&str>, keys: &[&str]) -> GateRequest {
         GateRequest {
-            class,
+            pool: pool.map(str::to_owned),
+            timer: false,
+            locks_defaulted: false,
             resources: keys.iter().map(|s| s.to_string()).collect(),
         }
     }
@@ -284,43 +318,51 @@ mod tests {
             ..Default::default()
         };
         let mut active = Active::new();
-        for class in [Timer, Github, Production, Build, Exclusive] {
-            assert!(capacity(&limits, &active, class));
-        }
-        active.insert("a".into(), request(Build, &["repo:a"]));
-        assert!(!capacity(&limits, &active, Timer));
-        assert!(!capacity(&limits, &active, Build));
+        let mut timer = request(None, &["wait:deadline"]);
+        timer.timer = true;
+        let build = request(Some("build"), &["repository:a"]);
+        assert!(capacity(&limits, &active, &build));
+        active.insert("a".into(), request(Some("build"), &["repository:b"]));
+        assert!(!capacity(&limits, &active, &timer));
+        assert!(!capacity(&limits, &active, &build));
         limits.concurrency = 4;
-        limits.pools.build = 1;
-        limits.pools.github = 1;
-        limits.pools.production = 1;
-        assert!(!capacity(&limits, &active, Build));
-        for (name, class) in [("b", Github), ("c", Production)] {
-            assert!(capacity(&limits, &active, class));
-            active.insert(name.into(), request(class, &[]));
-            assert!(!capacity(&limits, &active, class));
+        limits.pools.insert("build".into(), 1);
+        assert!(!capacity(&limits, &active, &build));
+        for name in ["github", "production"] {
+            limits.pools.insert(name.into(), 1);
+            let gate = request(Some(name), &[]);
+            assert!(capacity(&limits, &active, &gate));
+            active.insert(name.into(), request(Some(name), &[]));
+            assert!(!capacity(&limits, &active, &gate));
         }
-        limits.pools.build = 2;
-        assert!(!capacity(&limits, &active, Build));
-        assert!(capacity(&limits, &active, Timer));
-        active.insert("d".into(), request(Timer, &[]));
-        assert!(!capacity(&limits, &active, Timer));
-        active.remove("b");
-        assert!(capacity(&limits, &active, Build));
+        limits.pools.insert("build".into(), 2);
+        assert!(!capacity(&limits, &active, &build));
+        assert!(capacity(&limits, &active, &timer));
+        active.insert("d".into(), request(None, &[]));
+        active.get_mut("d").unwrap().timer = true;
+        assert!(!capacity(&limits, &active, &timer));
+        active.remove("github");
+        assert!(capacity(&limits, &active, &build));
     }
 
     #[test]
     fn conflicting_younger_work_cannot_extend_a_drain() {
         let limits = CheckSection::default();
-        let mut active = Active::from([("a".into(), request(Build, &["repo:a"]))]);
-        let mut earlier = HashSet::new();
-        let first = request(Build, &["repo:a", "session:b"]);
-        let later = request(Timer, &["session:b"]);
-        let independent = request(Github, &["session:c"]);
-        let exclusive = request(Exclusive, &["global"]);
+        let mut active = Active::from([("a".into(), request(None, &["repository:a/base:main"]))]);
+        let mut earlier = BTreeSet::new();
+        let first = request(Some("build"), &["repository:a", "session:b"]);
+        let later = request(None, &["session:b"]);
+        let independent = request(Some("github"), &["session:c"]);
+        let exclusive = request(None, &["global"]);
         assert!(!fits(&limits, &active, &earlier, &first));
         earlier.extend(first.resources.iter().cloned());
         assert!(!fits(&limits, &active, &earlier, &later));
+        assert!(!fits(
+            &limits,
+            &active,
+            &earlier,
+            &request(None, &["repository:a/worktree:b"])
+        ));
         assert!(fits(&limits, &active, &earlier, &independent));
         assert!(!fits(&limits, &active, &earlier, &exclusive));
         earlier.extend(exclusive.resources.iter().cloned());

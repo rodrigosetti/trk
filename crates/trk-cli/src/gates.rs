@@ -6,6 +6,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use trk_app::tracking::lifecycle::{Gate, GateOrigin, Read as LifecycleRead, ScriptInput};
 use trk_core::config_v2::gate_discovery::{self, DiscoveredGate, GateDiscovery, GateWorkspace};
@@ -495,8 +496,34 @@ pub(crate) fn accept(
         ));
     }
     // Completion requires the recorded workspace, never the discovery fallback.
+    if selected.requirements.needs("base")
+        && workspace
+            .base
+            .as_deref()
+            .is_none_or(|base| base.trim().is_empty())
+    {
+        return Err(admission_error("base lock requires a bound base branch"));
+    }
     let completion = selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion;
     let mut branch_context = json!({});
+    if selected.requirements.needs("worktree") && !completion {
+        let path = worktree
+            .filter(|_| workspace.issue_worktree)
+            .ok_or_else(|| {
+                admission_error("worktree lock requires the bound issue Git worktree")
+            })?;
+        let primary = env
+            .loc
+            .project_git
+            .as_ref()
+            .ok_or_else(|| admission_error("worktree lock requires a primary Git checkout"))?;
+        crate::run::verify_linked_worktree(&primary.primary, path, id, &origin.branch)
+            .map_err(admission_error)?;
+        branch_context = json!({
+            "worktree_identity": trk_core::repository::file_identity(path)?,
+            "worktree": std::fs::canonicalize(path)?,
+        });
+    }
     if completion {
         if let Some(pin) = plan
             .as_ref()
@@ -671,6 +698,7 @@ pub(crate) fn accept(
             definition,
             selected,
             &env.loc.home.checks_dir().join("artifacts"),
+            true,
         )?,
         display,
         schedule: GateSchedule {
@@ -695,6 +723,7 @@ pub(crate) fn accept(
             },
             "receipt": selected.receipt,
             "permissions": selected.permissions,
+            "requirements": selected.requirements,
             "schedule": selected.schedule,
         }),
     };
@@ -838,6 +867,7 @@ fn pin_handler(
     definition: &trk_core::config_v2::effective::EffectiveGate,
     selected: &DiscoveredGate,
     artifacts: &Path,
+    materialize: bool,
 ) -> Result<Value> {
     let field = definition.handler.as_ref().expect("validated handler");
     let GateHandler::Executable {
@@ -847,19 +877,23 @@ fn pin_handler(
         ..
     } = &field.value;
     let origin = &field.origins.last().expect("handler origin").bundle;
-    let mut handler = pin_executable(argv, origin, artifacts)?;
+    let mut handler = pin_executable(argv, origin, artifacts, materialize)?;
     handler["kind"] = json!("executable");
     handler["protocol"] = serde_json::to_value(protocol)?;
     let mut pinned_brokers = serde_json::Map::new();
     for (capability, broker) in brokers {
-        let mut pinned = pin_executable(&broker.argv, origin, artifacts)?;
+        let mut pinned = pin_executable(&broker.argv, origin, artifacts, materialize)?;
         pinned["recoverable"] = json!(broker.recoverable);
         pinned_brokers.insert(capability.clone(), pinned);
     }
     handler["brokers"] = Value::Object(pinned_brokers);
     if let Some(execution) = &selected.execution {
-        let mut executor =
-            pin_executable(&execution.profile.argv, &execution.origin.bundle, artifacts)?;
+        let mut executor = pin_executable(
+            &execution.profile.argv,
+            &execution.origin.bundle,
+            artifacts,
+            materialize,
+        )?;
         executor["protocol"] = json!("script-executor-v1");
         executor["recoverable"] = json!(true);
         handler["executor"] = executor;
@@ -878,7 +912,12 @@ fn pin_handler(
     Ok(handler)
 }
 
-fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Result<Value> {
+fn pin_executable(
+    argv: &[String],
+    origin: &BundleId,
+    artifacts: &Path,
+    materialize: bool,
+) -> Result<Value> {
     let path = Path::new(&argv[0]);
     let path = if path.is_absolute() {
         path.to_owned()
@@ -904,10 +943,10 @@ fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Resul
                 .map_err(admission_error)?;
                 let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(asset.text.as_bytes()));
                 let directory = artifacts.join(digest);
-                std::fs::create_dir_all(&directory)?;
                 let executable =
                     directory.join(path.file_name().expect("explicit artifact filename"));
-                if !executable.exists() {
+                if materialize && !executable.exists() {
+                    std::fs::create_dir_all(&directory)?;
                     use std::io::Write;
                     let mut file = tempfile::NamedTempFile::new_in(&directory)?;
                     file.write_all(asset.text.as_bytes())?;
@@ -999,6 +1038,16 @@ pub(crate) fn revalidate(
     accepted: &trk_core::waits::AcceptedWait,
     gate: &GatedWait,
 ) -> Result<()> {
+    check_pins(env, issue, accepted, gate, true)
+}
+
+pub(crate) fn check_pins(
+    env: &Env,
+    issue: &trk_core::model::Issue,
+    accepted: &trk_core::waits::AcceptedWait,
+    gate: &GatedWait,
+    materialize: bool,
+) -> Result<()> {
     let context = &gate.context;
     let repo = accepted.repository.as_ref();
     if context["issue"] != issue.id
@@ -1009,14 +1058,42 @@ pub(crate) fn revalidate(
             "accepted issue or repository identity changed",
         ));
     }
-    let fresh = match repo {
+    let mut fresh = match repo {
         Some(repo) => {
             repo.checkout.check_metadata()?;
             env.for_repository(&repo.checkout)?
         }
         None => env.reload()?,
     };
-    let workspace = if gate.purpose == trk_core::waits::GatePurpose::Completion {
+    let requirements = accepted
+        .obligations
+        .get("requirements")
+        .map(trk_core::config_v2::gates::GateRequirements::deserialize)
+        .transpose()
+        .map_err(admission_error)?;
+    if requirements.is_none() {
+        // A new bundle digest would otherwise revoke even unchanged old
+        // launch plans. Re-resolve the same roots, never the recorded TOML.
+        use trk_core::config_v2::catalog::Catalog;
+        use trk_core::config_v2::graph::ImportGraph;
+        use trk_core::config_v2::resources::PreLockResources;
+        let prior = |graph: &ImportGraph<'_>| {
+            let BundleId::File(path) = &graph.root else {
+                return Err(invalid("expected an installation or checkout manifest"));
+            };
+            ImportGraph::from_text(path, graph.source(&graph.root), &PreLockResources)
+                .map_err(invalid)
+        };
+        let project = prior(&fresh.schema2.project)?;
+        fresh.schema2.catalog = match &fresh.schema2.user {
+            Some(user) => Catalog::for_repository(&prior(user)?, &project),
+            None => Catalog::resolve(None, &project),
+        }
+        .map_err(invalid)?;
+    }
+    let workspace = if gate.purpose == trk_core::waits::GatePurpose::Completion
+        || requirements.as_ref().is_some_and(|r| r.needs("worktree"))
+    {
         let path = Path::new(
             context["worktree"]
                 .as_str()
@@ -1034,10 +1111,14 @@ pub(crate) fn revalidate(
             Some(&repo.checkout.git_common_dir),
             Some(path),
             context["base"].as_str().map(str::to_owned),
-            context["head"].as_str().unwrap_or_default(),
+            context["branch"].as_str().unwrap_or_default(),
         )
     } else {
-        GateWorkspace::default()
+        GateWorkspace {
+            repository: repo.map(|r| r.checkout.git_common_dir.clone()),
+            base: context["base"].as_str().map(str::to_owned),
+            ..Default::default()
+        }
     };
     // Reload the selected catalog only to detect revocation. Never reconstruct
     // a wait from today's claim, route, worktree defaults or launch history.
@@ -1064,7 +1145,11 @@ pub(crate) fn revalidate(
         return Err(admission_error("accepted workflow or landing changed"));
     }
     let selected = discovery.select(&gate.gate).map_err(admission_error)?;
-    if selected.definition_fingerprint != gate.definition_fingerprint {
+    if selected.definition_fingerprint != gate.definition_fingerprint
+        || requirements
+            .as_ref()
+            .is_some_and(|r| r != &selected.requirements)
+    {
         return Err(admission_error(
             "accepted gate definition changed or was revoked",
         ));
@@ -1075,6 +1160,7 @@ pub(crate) fn revalidate(
         definition,
         selected,
         &env.loc.home.checks_dir().join("artifacts"),
+        materialize,
     )? != gate.handler
     {
         return Err(admission_error(
@@ -1139,6 +1225,23 @@ fn github_repository(url: &str) -> Option<(String, String)> {
 /// Inspect only the actual issue worktree's metadata. Never run Git, handlers,
 /// credential probes, or substitute the primary checkout for a missing worktree.
 fn workspace(
+    expected_common: Option<&str>,
+    worktree: Option<&Path>,
+    base: Option<String>,
+    expected_branch: &str,
+) -> GateWorkspace {
+    let mut inspected = inspect_workspace(expected_common, worktree, base.clone(), expected_branch);
+    // Repository-only gates do not require a materialized issue worktree.
+    if inspected.repository.is_none() {
+        inspected.repository = expected_common.map(str::to_owned);
+        if expected_common.is_some() {
+            inspected.base = base;
+        }
+    }
+    inspected
+}
+
+fn inspect_workspace(
     expected_common: Option<&str>,
     worktree: Option<&Path>,
     base: Option<String>,

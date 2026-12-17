@@ -631,10 +631,14 @@ fn queue_limits_are_installation_only_and_preserve_per_pool_origins() {
     use trk_core::config_v2::catalog::Catalog;
 
     let fixture = Fixture::new();
-    fixture.write("bundle.toml", "schema = 2\n[queue.pools]\ngithub = 99\n");
+    fixture.write(
+        "bundle.toml",
+        "schema = 2\n[queue.pools]\ngithub = 99\nimported = 5\n",
+    );
     let user = fixture.graph(
         "home.toml",
-        "schema = 2\n[imports]\nteam = 'bundle.toml'\n[queue]\nconcurrency = 1\n[queue.pools]\nbuild = 1\nproduction = 3\n",
+        "schema = 2\n[imports]\nteam = 'bundle.toml'\n[queue]\nconcurrency = 1\n\
+         [queue.pools]\nbuild = 1\nproduction = 3\nDB_writer-2 = 7\n",
     );
     let repository = fixture.graph("repository.toml", "schema = 2\n");
     for catalog in [
@@ -644,9 +648,22 @@ fn queue_limits_are_installation_only_and_preserve_per_pool_origins() {
         let settings = &catalog.settings;
         let queue = &settings.queue;
         assert_eq!(queue.concurrency.unwrap().get(), 1);
-        assert_eq!(queue.pools.build.unwrap().get(), 1);
-        assert_eq!(queue.pools.production.unwrap().get(), 3);
-        assert_eq!(queue.pools.github.unwrap().get(), 4);
+        let pools: BTreeMap<_, _> = queue
+            .pools
+            .iter()
+            .map(|(name, limit)| (name.as_str(), limit.get()))
+            .collect();
+        assert_eq!(
+            pools,
+            BTreeMap::from([
+                ("build", 1),
+                ("production", 3),
+                ("github", 4),
+                ("DB_writer-2", 7),
+            ])
+        );
+        let field = ["queue", "pools", "DB_writer-2"];
+        assert_eq!(settings.provenance[&key(&field)], [source(&user, &field)]);
         assert_eq!(
             settings.provenance[&key(&["queue", "pools", "github"])],
             [SettingOrigin::Builtin]
@@ -667,11 +684,38 @@ fn queue_limits_are_installation_only_and_preserve_per_pool_origins() {
         "pools.build",
         "pools.github",
         "pools.production",
+        "pools.DB_writer-2",
     ] {
         let overlay = fixture.graph("override.toml", &format!("schema = 2\nqueue.{field} = 9\n"));
         let error = Catalog::for_repository(&user, &overlay).unwrap_err();
         assert!(error.to_string().contains("queue is user-only"));
     }
+}
+
+#[test]
+fn invalid_queue_limits_identify_the_authored_setting() {
+    let fixture = Fixture::new();
+    for (section, entry, field) in [
+        ("queue", "concurrency = 0", "queue.concurrency"),
+        ("queue.pools", "shared-db = 0", "queue.pools.shared-db"),
+        ("queue.pools", "shared-db = -1", "queue.pools.shared-db"),
+    ] {
+        let text = format!("schema = 2\n[{section}]\n{entry}\n");
+        let path = fixture.write("invalid.toml", &text);
+        let error = ImportGraph::load(&path, &fixture.provider).unwrap_err();
+        let origin = error.origin.as_ref().unwrap();
+        assert_eq!(origin.field.join("."), field, "{error}");
+        assert_eq!(origin.line, 3, "{error}");
+        assert!(error.to_string().contains("invalid.toml"), "{error}");
+    }
+
+    let path = fixture.write(
+        "bad-name.toml",
+        "schema = 2\n[queue.pools]\n'bad.name' = 1\n",
+    );
+    let error = ImportGraph::load(&path, &fixture.provider).unwrap_err();
+    assert_eq!(error.origin.as_ref().unwrap().line, 3, "{error}");
+    assert!(error.message.contains("[A-Za-z_][A-Za-z0-9_-]*"), "{error}");
 }
 
 #[test]

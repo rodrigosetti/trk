@@ -89,15 +89,38 @@ pub trait ResourceProvider: Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BuiltinResources;
 
-static STANDARD_BUNDLE: LazyLock<EmbeddedBundle> = LazyLock::new(|| {
+static STANDARD_BUNDLE: LazyLock<EmbeddedBundle> = LazyLock::new(|| standard_bundle(false));
+
+/// Reproduce the pre-lock tree for revalidation only. Hash every byte of the
+/// resulting tree normally: a change to any other policy or artifact still
+/// revokes the old identity. Never use this provider to accept new waits.
+pub struct PreLockResources;
+
+impl ResourceProvider for PreLockResources {
+    fn bundle(&self, identifier: &str) -> Option<&EmbeddedBundle> {
+        static PRIOR: LazyLock<EmbeddedBundle> = LazyLock::new(|| standard_bundle(true));
+        (identifier == "builtin:standard@1").then(|| &*PRIOR)
+    }
+}
+
+fn standard_bundle(pre_lock: bool) -> EmbeddedBundle {
+    let mut files = BTreeMap::new();
     let mut digest = Sha256::new();
     digest.update(b"trk builtin:standard@1\0");
     for &(path, text) in STANDARD_TREE {
+        let text = if pre_lock && path == "gates.toml" {
+            text.split_inclusive('\n')
+                .filter(|line| !line.starts_with("locks = ") && !line.starts_with("pool = "))
+                .collect::<String>()
+        } else {
+            text.to_owned()
+        };
         // Length-prefix both fields so file boundaries cannot alias the digest.
         digest.update((path.len() as u64).to_le_bytes());
         digest.update(path.as_bytes());
         digest.update((text.len() as u64).to_le_bytes());
         digest.update(text.as_bytes());
+        files.insert(PathBuf::from(path), text);
     }
     let mut version = String::with_capacity("sha256:".len() + 64);
     version.push_str("sha256:");
@@ -107,12 +130,9 @@ static STANDARD_BUNDLE: LazyLock<EmbeddedBundle> = LazyLock::new(|| {
         version,
         binary: concat!("trk/", env!("CARGO_PKG_VERSION")).to_owned(),
         manifest: PathBuf::from("bundle.toml"),
-        files: STANDARD_TREE
-            .iter()
-            .map(|&(path, text)| (PathBuf::from(path), text.to_owned()))
-            .collect(),
+        files,
     }
-});
+}
 
 impl ResourceProvider for BuiltinResources {
     fn bundle(&self, identifier: &str) -> Option<&EmbeddedBundle> {

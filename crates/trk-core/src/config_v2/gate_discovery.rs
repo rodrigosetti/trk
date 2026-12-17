@@ -10,7 +10,7 @@ use super::effective::EffectiveGate;
 use super::gate_execution::GateExecutionBinding;
 use super::gates::{
     GateCompletionPolicy, GateConstraints, GateDisplay, GateHandler, GateOnPass, GateParameter,
-    GatePurpose, GateReceipt, GateSchedule, parse_duration,
+    GatePurpose, GateReceipt, GateRequirements, GateSchedule, parse_duration,
 };
 use super::graph::{GraphError, ResolvedReference};
 use sha2::{Digest, Sha256};
@@ -41,6 +41,9 @@ pub struct DiscoveredGate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completion_policy: Option<GateCompletionPolicy>,
     pub default_on_pass: GateOnPass,
+    pub requirements: GateRequirements,
+    pub concurrency: usize,
+    pub pool_capacity: Option<usize>,
     pub availability: String,
     pub disabled_reason: Option<String>,
     pub example: String,
@@ -55,6 +58,27 @@ pub struct DiscoveredGate {
     pub timeout: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution: Option<GateExecutionBinding>,
+}
+
+impl DiscoveredGate {
+    fn describe_queue(&self, output: &mut String) {
+        use std::fmt::Write;
+        let _ = write!(
+            output,
+            "Locks: {}{}; queue limit: {}",
+            serde_json::to_string(&self.requirements.locks).expect("serializable gate locks"),
+            if self.requirements.locks_defaulted {
+                " (global default)"
+            } else {
+                ""
+            },
+            self.concurrency,
+        );
+        if let (Some(pool), Some(limit)) = (&self.requirements.pool, self.pool_capacity) {
+            let _ = write!(output, "; pool: {} (limit {limit})", pool.as_str());
+        }
+        output.push_str(".\n");
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -185,6 +209,7 @@ impl GateDiscovery {
         }
         for gate in &self.gates {
             let _ = writeln!(output, "\n### {}\n\n{}", gate.reference, gate.description);
+            gate.describe_queue(&mut output);
             if let Some(reason) = &gate.disabled_reason {
                 let _ = writeln!(output, "Disabled: {reason}");
             }
@@ -231,6 +256,7 @@ impl GateDiscovery {
                 "\n### {} ({})\n\n{}",
                 gate.name, gate.reference, gate.description
             );
+            gate.describe_queue(&mut output);
             if let Some(reason) = &gate.disabled_reason {
                 let _ = writeln!(output, "Disabled: {reason}");
             } else {
@@ -414,6 +440,37 @@ pub fn discover(
             disabled_reason =
                 Some("gate has no public reference in the current configuration namespace".into());
         }
+        let requirements = gate.requirements();
+        if let Some(missing) = requirements.locks.iter().find(|key| match key.as_str() {
+            "repository" => workspace.repository.is_none(),
+            "base" => {
+                workspace.repository.is_none()
+                    || workspace
+                        .base
+                        .as_deref()
+                        .is_none_or(|base| base.trim().is_empty())
+            }
+            "worktree" => !workspace.issue_worktree || workspace.repository.is_none(),
+            _ => false,
+        }) {
+            disabled_reason = Some(
+                GraphError {
+                    origin: gate
+                        .locks
+                        .as_ref()
+                        .and_then(|field| field.origins.last())
+                        .or_else(|| gate.permissions.as_ref()?.origins.last())
+                        .cloned()
+                        .map(Box::new),
+                    import_chain: reference.import_chain.clone(),
+                    message: format!(
+                        "cannot bind {:?} lock; select a repository with the required Git identity",
+                        missing.as_str()
+                    ),
+                }
+                .to_string(),
+            );
+        }
         if matches!(purpose, GatePurpose::Completion)
             && (!workspace.issue_worktree
                 || workspace.branch.is_none()
@@ -500,6 +557,17 @@ pub fn discover(
             purpose,
             completion_policy: gate.completion_policy.as_ref().map(|field| field.value),
             default_on_pass,
+            concurrency: catalog
+                .settings
+                .queue
+                .concurrency
+                .expect("resolved concurrency")
+                .get(),
+            pool_capacity: requirements
+                .pool
+                .as_ref()
+                .map(|name| catalog.settings.queue.pools[name].get()),
+            requirements,
             availability: if disabled_reason.is_some() {
                 "disabled"
             } else {
@@ -565,7 +633,7 @@ pub fn discover(
 pub(crate) fn fingerprint(gate: &EffectiveGate) -> String {
     // Source spans and diagnostic provenance are not execution authority:
     // unrelated config edits must not revoke an accepted gate.
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "description": gate.description.as_ref().map(|field| &field.value),
         "parameters": gate.parameters.as_ref().map(|field| &field.value),
         "constraints": gate.constraints.as_ref().map(|field| &field.value),
@@ -580,6 +648,13 @@ pub(crate) fn fingerprint(gate: &EffectiveGate) -> String {
         "timeout": gate.timeout.as_ref().map(|field| &field.value),
         "lineage": gate.lineage.iter().map(|reference| &reference.identity).collect::<Vec<_>>(),
     });
+    // Keep the original digest for manifests with no scheduling declarations.
+    if let Some(locks) = &gate.locks {
+        value["locks"] = serde_json::json!(locks.value);
+    }
+    if let Some(pool) = &gate.pool {
+        value["pool"] = serde_json::json!(pool.value);
+    }
     let digest = Sha256::digest(serde_json::to_vec(&value).expect("serializable gate"));
     let mut result = String::with_capacity(71);
     result.push_str("sha256:");

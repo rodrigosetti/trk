@@ -7,36 +7,122 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::config_v2::gates::GateRequirements;
 use crate::model::Claim;
 use crate::system::{hostname, process_identity};
 use crate::waits::{AcceptedWait, WaitPayload};
 use crate::{Code, Ctx, Error, Result};
 
 mod contract;
-pub use contract::GateClass;
+use contract::GateClass;
 
 /// Read-only scheduling hint. Reservation derives the keys again from current
 /// state inside the write transaction; this is never an execution credential.
 pub struct GateRequest {
-    pub class: GateClass,
+    pub timer: bool,
+    pub pool: Option<String>,
+    pub locks_defaulted: bool,
     pub resources: BTreeSet<String>,
 }
 
 impl GateRequest {
-    pub fn new(id: &str, wait: &AcceptedWait) -> Self {
+    pub fn new(id: &str, wait: &AcceptedWait) -> Result<Self> {
         let mut resources = BTreeSet::from([format!("issue:{id}")]);
         wait_keys(&mut resources, wait);
-        if landing(wait)
-            && let Some(repo) = &wait.repository
-        {
-            resources.insert(format!("repository:{}", repo.checkout.git_identity));
-        }
-        let class = contract::classify(wait);
-        if class == GateClass::Exclusive {
-            resources.insert("global".into());
-        }
-        Self { class, resources }
+        let (pool, locks_defaulted) = gate_keys(&mut resources, wait)?;
+        Ok(Self {
+            timer: pool.is_none()
+                && !locks_defaulted
+                && contract::classify(wait) == GateClass::Timer,
+            pool,
+            locks_defaulted,
+            resources,
+        })
     }
+}
+
+/// Bind only from the immutable snapshot. Neither a caller's parameter nor a
+/// replacement declaration can choose the identity of a running reservation.
+fn gate_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) -> Result<(Option<String>, bool)> {
+    let WaitPayload::Gated { gate } = &wait.payload else {
+        return Err(lost());
+    };
+    let repository = || {
+        let repo = wait.repository.as_ref().ok_or_else(lost)?;
+        if gate.context["git_identity"] != repo.checkout.git_identity
+            || gate.context["repository_id"] != repo.id
+        {
+            return Err(lost());
+        }
+        Ok(format!("repository:{}", repo.checkout.git_identity))
+    };
+    if landing(wait) {
+        keys.insert(repository()?);
+    }
+    let Some(policy) = wait.obligations.get("requirements") else {
+        // Never infer an opt-in from today's manifest, gate name or argv.
+        let pool = match contract::classify(wait) {
+            GateClass::Build => Some("build"),
+            GateClass::Github => Some("github"),
+            GateClass::Production => Some("production"),
+            GateClass::Timer => None,
+            GateClass::Exclusive => {
+                keys.insert("global".into());
+                return Ok((None, true));
+            }
+        };
+        return Ok((pool.map(str::to_owned), false));
+    };
+    let requirements = GateRequirements::deserialize(policy).map_err(|e| {
+        Error::new(
+            Code::InvalidState,
+            format!("invalid accepted gate locks: {e}"),
+        )
+    })?;
+    for lock in requirements.locks {
+        let key = match lock.as_str() {
+            "repository" if landing(wait) => continue,
+            "repository" => repository()?,
+            "worktree" => {
+                let identity = gate.context["worktree_identity"]
+                    .as_str()
+                    .ok_or_else(lost)?;
+                format!("{}/worktree:{identity}", repository()?)
+            }
+            "base" => {
+                let base = gate.context["base"].as_str().ok_or_else(lost)?;
+                let branch = base.strip_prefix("refs/heads/").unwrap_or(base);
+                format!("{}/base:{branch}", repository()?)
+            }
+            literal => literal.to_owned(),
+        };
+        keys.insert(key);
+    }
+    Ok((
+        requirements.pool.map(|n| n.as_str().to_owned()),
+        requirements.locks_defaulted,
+    ))
+}
+
+/// The scheduler, its FIFO drain barrier and the durable transaction must
+/// agree. Siblings don't exclude each other; a repository excludes both kinds
+/// of child. Only a repository key has a hierarchy (never a terminal name).
+pub fn conflicts(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
+    fn has_parent(children: &BTreeSet<String>, parents: &BTreeSet<String>) -> bool {
+        children.iter().any(|key| {
+            key.starts_with("repository:")
+                && key
+                    .split_once('/')
+                    .is_some_and(|(repo, _)| parents.contains(repo))
+        })
+    }
+    !a.is_empty()
+        && !b.is_empty()
+        && (a.contains("global")
+            || b.contains("global")
+            || !a.is_disjoint(b)
+            || has_parent(a, b)
+            || has_parent(b, a))
 }
 
 fn wait_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) {
@@ -187,16 +273,11 @@ impl Ctx<'_> {
         }
         if kind == Kind::Gate {
             let wait = expected.ok_or_else(lost)?;
-            let WaitPayload::Gated { .. } = &wait.payload else {
-                return Err(lost());
-            };
+            gate_keys(&mut resources, wait)?;
             is_landing = landing(wait);
             if is_landing && wait.repository.as_ref().map(|r| &r.id) != issue.repository_id.as_ref()
             {
                 return Err(lost());
-            }
-            if contract::classify(wait) == GateClass::Exclusive {
-                resources.insert("global".into());
             }
         }
         if is_landing || kind == Kind::Gc {
@@ -246,10 +327,7 @@ impl Ctx<'_> {
                 && held.owner.resources.is_subset(&owner.resources)
             {
                 handoff = Some(held);
-            } else if held.owner.resources.contains("global")
-                || owner.resources.contains("global")
-                || !held.owner.resources.is_disjoint(&owner.resources)
-            {
+            } else if conflicts(&held.owner.resources, &owner.resources) {
                 return Err(Error::new(Code::Busy, "queue resources are reserved")
                     .with_detail("holder", json!(held))
                     .with_hint(

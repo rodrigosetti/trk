@@ -1142,6 +1142,27 @@
           ],
           "default": null
         },
+        "locks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/GateLock"
+          },
+          "default": null
+        },
+        "pool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "description": {
           "type": [
             "string",
@@ -1265,6 +1286,11 @@
         }
       },
       "additionalProperties": false
+    },
+    "GateLock": {
+      "description": "Only the lock kind is authored. Checkout identities never come from TOML.",
+      "type": "string",
+      "pattern": "^(global|repository|worktree|base|resource:[A-Za-z_][A-Za-z0-9_-]*)$"
     },
     "GateParameter": {
       "description": "Defaults have the same concrete type as explicit inputs; no coercion is used.",
@@ -2259,7 +2285,16 @@
           "minimum": 1
         },
         "pools": {
-          "$ref": "#/$defs/QueuePools"
+          "description": "Installation-wide concurrent gate limits, keyed by pool name.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 1
+            }
+          }
         },
         "interval": {
           "type": [
@@ -2298,36 +2333,6 @@
             "string",
             "null"
           ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "QueuePools": {
-      "type": "object",
-      "properties": {
-        "build": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 1
-        },
-        "github": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 1
-        },
-        "production": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 1
         }
       },
       "additionalProperties": false

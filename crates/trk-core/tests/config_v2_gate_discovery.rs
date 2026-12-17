@@ -72,6 +72,8 @@ fn unknown_project_gate_uses_declared_contract_without_execution() {
     assert!(discovery.manual.available);
     assert_eq!(discovery.gates[0].reference, "gates.report-ready");
     assert_eq!(discovery.gates[0].availability, "unprobed");
+    assert!(discovery.gates[0].requirements.locks_defaulted);
+    assert!(discovery.gates[0].requirements.needs("global"));
     assert!(discovery.select("inactive").is_err());
     assert!(discovery.select("gates.inactive").is_err());
     assert!(
@@ -117,6 +119,49 @@ fn unknown_project_gate_uses_declared_contract_without_execution() {
     assert!(discovery.briefing().contains("--on-pass wake"));
     assert!(discovery.details().contains("Origin:"));
     assert!(discovery.details().contains("\"max_bytes\":64"));
+}
+
+#[test]
+fn gate_locks_require_trusted_bindings_and_declared_pool_capacity() {
+    let text = format!(
+        "{ROUTES}{}\nlocks = ['base', 'worktree', 'resource:db']\npool = 'deploy'\n",
+        gate("report-ready", "prerequisite")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let graph = ImportGraph::from_text(&path, &format!("schema = 2\n{text}"), &()).unwrap();
+    let error = Catalog::resolve(None, &graph).unwrap_err().to_string();
+    assert!(
+        error.contains("gates.report-ready.pool")
+            && error.contains("deploy")
+            && error.contains("[queue.pools]"),
+        "{error}"
+    );
+
+    let (_dir, _graph, catalog) = fixture(&format!("{text}[queue.pools]\ndeploy = 3"));
+    let workflow = &catalog.types["task"].route.value.workflow;
+    let discover_in = |ws| discover(&catalog, "demo", workflow, None, &ws).unwrap();
+    let mut ws = GateWorkspace {
+        repository: Some("/repo/.git".into()),
+        ..Default::default()
+    };
+    for missing in ["base", "worktree"] {
+        let gates = discover_in(ws.clone());
+        let error = gates.select("report-ready").unwrap_err().to_string();
+        assert!(
+            error.contains("gates.report-ready.locks") && error.contains(missing),
+            "{error}"
+        );
+        ws.base = Some("main".into());
+    }
+    ws.issue_worktree = true;
+    let discovery = discover_in(ws);
+    assert_eq!(
+        discovery.select("report-ready").unwrap().pool_capacity,
+        Some(3)
+    );
+    assert!(discovery.details().contains("resource:db"));
+    assert!(discovery.briefing().contains("deploy (limit 3)"));
 }
 
 #[test]

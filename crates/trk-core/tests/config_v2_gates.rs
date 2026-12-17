@@ -37,6 +37,36 @@ fn inputs(pairs: &[(&str, Value)]) -> Vec<(String, Value)> {
 }
 
 #[test]
+fn rejects_dynamic_lock_names_arbitrary_identities_and_duplicates_at_source() {
+    for bad in [
+        "['repo']",
+        "['repository:other']",
+        "['worktree:/tmp/other']",
+        "['base:main']",
+        "['session:terminal']",
+        "['resource:']",
+        "['resource:${DB}']",
+        "['resource:{{ name }}']",
+        "['resource:$(id)']",
+        "['resource:db', 'resource:db']",
+    ] {
+        let error = resolve(&format!("{GATE}locks = {bad}\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("bundle.toml") && error.contains("locks"),
+            "{bad}: {error}"
+        );
+    }
+    let derived = GATE.replace("gates.custom", "gates.parent");
+    let derived = resolve(&format!(
+        "{derived}locks = []\n[gates.custom]\nextends = 'gates.parent'\n"
+    ))
+    .unwrap();
+    assert!(derived.requirements().needs("global"));
+}
+
+#[test]
 fn arbitrary_gate_uses_generic_constraints_and_one_checked_deadline() {
     let gate = resolve(GATE).unwrap();
     let at = "2026-12-01T00:00:00Z".parse().unwrap();

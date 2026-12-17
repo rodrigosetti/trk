@@ -65,6 +65,11 @@ pub(crate) struct CheckExecution {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CheckPreview {
     pub gate: String,
+    pub locks: std::collections::BTreeSet<String>,
+    pub locks_defaulted: bool,
+    pub pool: Option<String>,
+    pub pool_capacity: Option<usize>,
+    pub concurrency: usize,
     pub reason: Option<String>,
     pub cwd: Option<PathBuf>,
     pub problem: Option<String>,

@@ -644,22 +644,38 @@ fn pass(
             let mut out = vec![];
             for i in &queue {
                 let accepted = store.read(None, |c| dispatch::eligible(c, i))?;
-                let Some(trk_core::waits::AcceptedWait {
-                    payload: trk_core::waits::WaitPayload::Gated { gate },
-                    ..
-                }) = accepted
-                else {
+                let Some(accepted) = accepted else { continue };
+                let trk_core::waits::WaitPayload::Gated { gate } = &accepted.payload else {
                     continue;
                 };
+                let request = trk_core::execution::GateRequest::new(&i.id, &accepted)?;
+                let limits = &env.user.check;
+                let pool_capacity = request
+                    .pool
+                    .as_ref()
+                    .and_then(|p| limits.pools.get(p))
+                    .copied();
                 let cwd = gate.handler["cwd"].as_str().map(PathBuf::from);
                 let problem = cwd.as_ref().filter(|path| !path.is_dir()).map(|path| {
                     format!("the gate's directory {} no longer exists", path.display())
+                }).or_else(|| {
+                    request.pool.as_ref().filter(|_| pool_capacity.is_none()).map(|pool| {
+                        format!("restore [queue.pools] {pool} in TRK_HOME/config.toml for this accepted wait")
+                    })
+                }).or_else(|| {
+                    crate::gates::check_pins(env, i, &accepted, gate, false)
+                        .err().map(|e| e.to_string())
                 });
                 out.push(CheckView {
                     issue: i.id.clone(),
                     title: i.title.clone(),
                     outcome: CheckOutcome::WouldRun(CheckPreview {
-                        gate: gate.gate,
+                        gate: gate.gate.clone(),
+                        locks: request.resources,
+                        locks_defaulted: request.locks_defaulted,
+                        pool: request.pool,
+                        pool_capacity,
+                        concurrency: limits.concurrency,
                         reason: i.waiting_reason.clone(),
                         cwd,
                         problem,
@@ -1142,6 +1158,27 @@ fn line(v: &CheckView, r: &Renderer) -> String {
                 r.activity("gate"),
                 preview.gate,
             );
+            s.push_str(&format!(
+                "\n    locks: {}{}; queue limit: {}",
+                preview
+                    .locks
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if preview.locks_defaulted {
+                    " (global default)"
+                } else {
+                    ""
+                },
+                preview.concurrency
+            ));
+            if let Some(pool) = &preview.pool {
+                s.push_str(&format!("; pool: {pool}"));
+                if let Some(limit) = preview.pool_capacity {
+                    s.push_str(&format!(" (limit {limit})"));
+                }
+            }
             if let Some(c) = &preview.cwd {
                 s.push_str(&format!("\n    {}     {}", r.activity("in"), c.display()));
             }

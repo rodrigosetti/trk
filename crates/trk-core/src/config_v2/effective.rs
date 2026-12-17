@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::gates::{
-    GateCompletionPolicy, GateConstraints, GateDisplay, GateHandler, GateParameter, GatePurpose,
-    GateReceipt, GateSchedule,
+    GateCompletionPolicy, GateConstraints, GateDisplay, GateHandler, GateLock, GateParameter,
+    GatePurpose, GateReceipt, GateSchedule,
 };
 use super::graph::{
     BundleId, GraphError, ImportGraph, ResolvedReference, ResourceId, ResourceKind, SourceLocation,
@@ -99,6 +99,8 @@ effective!(EffectiveLanding {
     gate: ResolvedReference,
 });
 effective!(EffectiveGate {
+    locks: Vec<GateLock>,
+    pool: Name,
     description: String,
     parameters: BTreeMap<Name, GateParameter>,
     handler: GateHandler,
@@ -730,6 +732,19 @@ impl<'g, 'p> Resolver<'g, 'p> {
 
     pub fn gate(&self, reference: &ResolvedReference) -> Result<EffectiveGate, GraphError> {
         let mut effective = self.gate_inner(reference, &mut Vec::new())?;
+        // Concurrent execution is an explicit opt-in for each definition,
+        // not authority inherited by a different handler via `extends`.
+        if effective
+            .locks
+            .as_ref()
+            .and_then(|f| f.origins.last())
+            .is_some_and(|origin| {
+                origin.bundle != reference.identity.bundle
+                    || origin.field.get(1) != Some(&reference.identity.name)
+            })
+        {
+            effective.locks = None;
+        }
         if let Some(parameters) = &mut effective.parameters {
             for parameter in parameters.value.values_mut() {
                 parameter.resolve_defaults();
@@ -738,6 +753,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
         effective.validate_definition().map_err(|error| {
             let field = error.field.split('.').next().unwrap();
             let origins = match field {
+                "locks" => effective.locks.as_ref().map(|field| &field.origins),
                 "description" => effective.description.as_ref().map(|field| &field.origins),
                 "parameters" => effective.parameters.as_ref().map(|field| &field.origins),
                 "handler" => effective.handler.as_ref().map(|field| &field.origins),
@@ -782,6 +798,8 @@ impl<'g, 'p> Resolver<'g, 'p> {
         |this, authored, reference| {
             EffectiveGate {
                 lineage: vec![reference.clone()],
+                locks: this.field(reference, "locks", &authored.locks),
+                pool: this.field(reference, "pool", &authored.pool),
                 description: this.field(reference, "description", &authored.description),
                 parameters: this.field(reference, "parameters", &authored.parameters),
                 handler: this.field(reference, "handler", &authored.handler),

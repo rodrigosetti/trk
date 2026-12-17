@@ -274,7 +274,7 @@ kind shown by their name. All `extends` parents are single, same-kind references
 | `agents.<name>` | `extends?`, `description?` string, `instructions?` prompt refs[], `guidance?` prompt refs[], `append_guidance` prompt refs[], `tools?`, `integrations?` named integration map |
 | `workflows.<name>` | `extends?`, `description?` string, `workspace?`, `deliverable?`, `guidance?` prompt refs[], `append_guidance` prompt refs[], `gates?` optional prerequisite gate refs[] |
 | `landings.<name>` | `extends?`, `description?` string, `kind?`, `guidance?` prompt refs[], `append_guidance` prompt refs[], `gate?` completion gate ref |
-| `gates.<name>` | `extends?`, effective required `description`, `parameters`, `handler`, `purpose`, `permissions`, `display`; optional `constraints`, `schedule`, `receipt`, `completion_policy`, `interval`, `timeout` |
+| `gates.<name>` | `extends?`, effective required `description`, `parameters`, `handler`, `purpose`, `permissions`, `display`; optional `constraints`, `schedule`, `receipt`, `completion_policy`, `interval`, `timeout`, `locks` string[], `pool` name |
 | `compute.profiles.<name>` | `extends?` compute ref, `description?` string, `harness?` harness ref, `model?` string, `reasoning?` |
 | `harnesses.<name>` | `extends?`, `description?` string, `command?` string, `args?` strings[], `args_json?` JSON-array template string, `env?` string-to-string map, `files?` string-to-string map, `model_args?` strings[], `reasoning_args?` reasoning-to-strings[] map, `models?` exact model-ID-to-reasoning[] map, `tool_policy?` tool-mode-to-strings[] map, `integrations?` transport names[], `briefing?` |
 
@@ -371,6 +371,13 @@ contributes prerequisites; its identity-keyed landing binding can contribute one
 completion gate through `landings.NAME.gate`. Omission inherits the optional
 list; an explicit list replaces it, including `[]`. A derived workflow needs its
 own landing binding. Optional lists cannot introduce completion policies.
+
+`locks` is an explicit scheduling opt-in on each gate definition, including
+a gate derived with `extends`. Omission means `["global"]`; `[]` requests no
+extra exclusion. Re-exporting the same definition under another name does
+not change it. `pool` inherits unless replaced. The installation must define
+the named capacity. Neither field is a wait input or template. See
+[lock scopes and shared targets](waiting-and-queue.md#gate-locks-and-pools).
 
 Each parameter declares `type`, `required`, description and an optional typed
 default. Types are `integer` (`min`/`max`), `string` (`max_bytes`), `duration`

@@ -42,6 +42,8 @@ const RECEIPT_BINDINGS: &[&str] = &[
 #[serde(default, deny_unknown_fields)]
 pub struct Gate {
     pub extends: Option<GateRef>,
+    pub locks: Option<Vec<GateLock>>,
+    pub pool: Option<Name>,
     pub description: Option<String>,
     pub parameters: Option<BTreeMap<Name, GateParameter>>,
     pub handler: Option<GateHandler>,
@@ -54,6 +56,53 @@ pub struct Gate {
     pub receipt: Option<GateReceipt>,
     pub interval: Option<String>,
     pub timeout: Option<String>,
+}
+
+/// Only the lock kind is authored. Checkout identities never come from TOML.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct GateLock(
+    #[schemars(regex(
+        pattern = "^(global|repository|worktree|base|resource:[A-Za-z_][A-Za-z0-9_-]*)$"
+    ))]
+    String,
+);
+
+impl GateLock {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for GateLock {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(d)?;
+        if matches!(key.as_str(), "global" | "repository" | "worktree" | "base")
+            || key.strip_prefix("resource:").is_some_and(super::valid_name)
+        {
+            Ok(Self(key))
+        } else {
+            Err(serde::de::Error::custom(format!(
+                "invalid gate lock {key:?}; expected global, repository, worktree, base or resource:NAME ([A-Za-z_][A-Za-z0-9_-]*)"
+            )))
+        }
+    }
+}
+
+/// Stable scheduling policy. The installation's live slot counts are not pins.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateRequirements {
+    pub locks: Vec<GateLock>,
+    pub locks_defaulted: bool,
+    pub pool: Option<Name>,
+}
+
+impl GateRequirements {
+    pub fn needs(&self, key: &str) -> bool {
+        self.locks.iter().any(|lock| lock.as_str() == key)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -460,9 +509,33 @@ fn required<'a, T>(field: &str, value: &'a Option<Field<T>>) -> Result<&'a T, Ga
 }
 
 impl EffectiveGate {
+    pub fn requirements(&self) -> GateRequirements {
+        let mut locks = self.locks.as_ref().map_or_else(
+            || vec![GateLock("global".into())],
+            |field| field.value.clone(),
+        );
+        if self.permissions.as_ref().is_some_and(|field| {
+            field
+                .value
+                .iter()
+                .any(|permission| permission == "branch:land")
+        }) && !locks.iter().any(|key| key.as_str() == "repository")
+        {
+            locks.push(GateLock("repository".into()));
+        }
+        GateRequirements {
+            locks,
+            locks_defaulted: self.locks.is_none(),
+            pool: self.pool.as_ref().map(|field| field.value.clone()),
+        }
+    }
+
     /// Validate only effective fields: incomplete abstract parents are permitted.
     pub fn validate_definition(&self) -> Result<(), GateValidationError> {
         nonblank("description", required("description", &self.description)?)?;
+        if let Some(locks) = &self.locks {
+            unique("locks", locks.value.iter().map(GateLock::as_str))?;
+        }
         let parameters = required("parameters", &self.parameters)?;
         let purpose = required("purpose", &self.purpose)?;
         let permissions = required("permissions", &self.permissions)?;

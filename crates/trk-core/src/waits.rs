@@ -254,13 +254,15 @@ impl Ctx<'_> {
                     "waiting run belongs to a different checkout",
                 ));
             }
-            if gate.obligations["receipt"]["bindings"]
-                .as_array()
-                .is_some_and(|bindings| {
-                    bindings
-                        .iter()
-                        .any(|name| name == "repository" || name == "repository_id")
-                })
+            if (gate.obligations.get("requirements").is_some()
+                && !gate.context["repository_id"].is_null()
+                || gate.obligations["receipt"]["bindings"]
+                    .as_array()
+                    .is_some_and(|bindings| {
+                        bindings
+                            .iter()
+                            .any(|name| name == "repository" || name == "repository_id")
+                    }))
                 && repository.as_ref().is_none_or(|repo| {
                     gate.context["repository_id"] != repo.id
                         || gate.context["repository"] != repo.checkout.git_common_dir
@@ -270,7 +272,7 @@ impl Ctx<'_> {
             {
                 return Err(Error::new(
                     Code::InvalidState,
-                    "landing requires the issue's recorded repository and checkout",
+                    "gate requires the issue's recorded repository and checkout",
                 ));
             }
         }

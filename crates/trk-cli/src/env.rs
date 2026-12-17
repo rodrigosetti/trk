@@ -880,6 +880,7 @@ kit = "bundle.toml"
         f.manifest(&format!(
             "{PROJECT}\n[user]\nemail = 'user@example.test'\n\
              [queue]\nmax_wakes = 0\ngc = false\ntimeout = '2m'\n\
+             concurrency = 3\n[queue.pools]\nshared-db = 1\nbuild = 5\n\
              [launcher]\nuse = ['terminal']\nsend_delay = 0\n\
              [launcher.profiles.terminal]\n\
              send = ['old-send', '{{name}}']\nattach = ['old-attach', '{{name}}']\n"
@@ -903,6 +904,10 @@ kit = "bundle.toml"
         assert_eq!(env.user.check.max_wakes, 0);
         assert!(!env.user.check.gc);
         assert_eq!(env.user.check.timeout, "2m");
+        assert_eq!(env.user.check.concurrency, 3);
+        assert_eq!(env.user.check.pools["shared-db"], 1);
+        assert_eq!(env.user.check.pools["build"], 5);
+        assert_eq!(env.user.check.pools["github"], 4);
         let launcher = &env.schema2.catalog.settings.launcher;
         let profile = launcher.profiles.values().next().unwrap();
         assert_eq!(profile.send.as_ref().unwrap(), &["new-send", "{name}"]);

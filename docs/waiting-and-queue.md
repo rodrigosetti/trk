@@ -583,8 +583,8 @@ of worker slots. Standard local landings use `build`, PR observations use
 `github` and isolated production probes use `production`. They all count
 against the total. One slot stays available for deadlines, except that a
 single slot runs any eligible gate. Timers can use other free slots too.
-Only recognized packaged contracts qualify: naming a custom gate `timer`
-doesn't make it safe to overlap. Custom or unrecognized gates run alone.
+Only the authenticated standard timer can use the reserved lane. Naming a
+custom gate `timer` does not qualify it.
 
 Each intake orders eligible waits by priority, then due instant and ID.
 Newly due waits join behind existing contenders. The queue skips blocked
@@ -593,6 +593,57 @@ exclusive gate drains running work before it starts. Waiting for a slot
 or repository never starts a gate timeout or spends a retry or wake.
 One-shot runs process their selection once; the server continues admitting
 newly due work and refills each freed slot without waiting for a batch.
+
+#### Gate locks and pools
+
+Omit `locks` on a custom gate to run it alone. Use `locks = []` **only**
+when overlapping unrelated handlers is safe. Each definition, even one
+using `extends`, must opt in. The queue takes the whole set atomically;
+order does not matter. These are exclusive locks for cooperating jobs within
+one installation, not distributed locks or protection from outside writers.
+
+| Lock | What it excludes |
+| --- | --- |
+| `global` | Every other gate, including timers and gates with `[]` |
+| `repository` | That physical Git common directory, including its worktree and base locks |
+| `worktree` | The bound issue Git worktree and a repository-wide holder, not sibling worktrees |
+| `base` | The same bound base branch in that repository and a repository-wide holder |
+| `resource:NAME` | The same literal resource across all checkouts and independent issues |
+
+Git locks require the corresponding recorded identities. A directory alias
+does not create a second identity. Every attempt still reserves its issue,
+wait and associated session. Branch publication always reserves the repository,
+even with `[]`. Broker permissions, receipt checks, maintenance and recovery
+fences still apply. Never rely on a pool to protect a specific mutable target.
+
+For example, add `deploy = 2` under `[queue.pools]` in `TRK_HOME/config.toml`.
+Then add these fields to the trusted definitions in each participating project:
+
+```toml
+[gates.publish]
+# Other gate fields omitted
+locks = ["repository", "resource:production"]
+pool = "deploy"
+
+[gates.migrate]
+# All applications using the same writable database must agree on this name.
+locks = ["resource:orders_db"]
+pool = "deploy"
+```
+
+Two publications to production cannot overlap, even from different repositories.
+A migration may overlap a publication unless the publication also requests
+`resource:orders_db`. Both consume one `deploy` slot each. Resource and pool
+names are case-sensitive `[A-Za-z_][A-Za-z0-9_-]*`, in separate namespaces.
+No paths, shell substitutions, templates or `--param` values choose keys.
+
+`trk gates --issue ID` shows requirements and binding errors before acceptance.
+`trk queue run ID --dry-run` shows the accepted keys and current capacities
+without executing the gate. A policy or executable edit cannot release a lock
+on an accepted wait; a revoked gate cannot run under its replacement. Old
+custom waits remain exclusive. Lowering a limit leaves running jobs alone and
+delays new admissions until usage falls below it. Keep a named pool configured
+until its accepted waits have finished.
 
 `local-merged` integrates the accepted base branch's current tip into the
 accepted issue revision, runs the pinned verification in the issue worktree,
