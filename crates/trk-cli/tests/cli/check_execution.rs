@@ -159,7 +159,7 @@ fn check_sighup_cleans_up_without_recording_a_result() {
 fn check_sigkill_keeps_ownership_until_the_old_group_is_gone() {
     let e = Env::new();
     let id = e.waiting("crashed check", STUBBORN_CHECK);
-    let before = e.ok(&["show", &id]);
+    let mut before = e.ok(&["show", &id]);
     let mut runner = CheckRunner::spawn(&e);
     let pgid = runner.ready();
     check_wait_until("the crash survivor to start", || {
@@ -169,8 +169,15 @@ fn check_sigkill_keeps_ownership_until_the_old_group_is_gone() {
     runner.signal("-KILL");
     assert!(!runner.wait().success());
     assert!(check_group_alive(pgid));
-    let after = e.ok(&["show", &id]);
+    let mut after = e.ok(&["show", &id]);
     assert_eq!(after["state"], "waiting");
+    // The durable wait is unchanged, but the surviving group now fences
+    // admission even though the coordinator is no longer a live runner.
+    let mut blockers = before["waiting"]["admission"]["blockers"].take();
+    blockers.as_array_mut().unwrap().push(serde_json::json!({
+        "kind": "recovery", "key": "global", "holders": [&id],
+    }));
+    assert_eq!(after["waiting"]["admission"]["blockers"].take(), blockers);
     assert_eq!(after["waiting"], before["waiting"]);
 
     e.wait_gate(

@@ -118,6 +118,10 @@ fn queue_settings_round_trip_through_all_read_only_json_surfaces() {
     // tracking reads may start the server, but it must wait for ownership.
     let fence = std::fs::File::create(e.trk_dir().join("queue-runner.lock")).unwrap();
     fence.try_lock().unwrap();
+    let scheduler = e.ok(&["queue", "locks"])["scheduler"].take();
+    assert_eq!(scheduler["global"]["used"], 0);
+    assert_eq!(scheduler["operations"], json!([]));
+    assert_eq!(scheduler["checks"], json!([]));
     assert_queue_surfaces(
         &e,
         &json!({
@@ -128,6 +132,7 @@ fn queue_settings_round_trip_through_all_read_only_json_surfaces() {
             "supervisor": null,
             "last_failure": null,
             "status": "stopped",
+            "scheduler": scheduler,
         }),
     );
 
@@ -158,6 +163,7 @@ fn queue_settings_round_trip_through_all_read_only_json_surfaces() {
             "supervisor": null,
             "last_failure": null,
             "status": "down",
+            "scheduler": scheduler,
         }),
     );
     assert_eq!(e.ok(&["server", "status"])["running"], true);
