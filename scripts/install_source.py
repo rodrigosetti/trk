@@ -260,9 +260,13 @@ def main():
         require(not binary.exists(), 'Existing binary but empty tracker. Check TRK_HOME before replacing anything.')
     binary.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=binary.parent, prefix='.trk-stage.') as stage:
+        stage_bin = Path(stage) / 'bin'
+        # Cargo checks its install root; only the permanent destination matters to the caller.
+        cargo_env = os.environ.copy()
+        cargo_env['PATH'] = os.pathsep.join(filter(None, (cargo_env.get('PATH'), str(stage_bin))))
         subprocess.run(['cargo', 'install', '--locked', '--path', 'crates/trk-cli', '--root', stage],
-                       cwd=ROOT, check=True)
-        candidate = Path(stage) / 'bin/trk'
+                       cwd=ROOT, check=True, env=cargo_env)
+        candidate = stage_bin / 'trk'
         version = subprocess.check_output([candidate, '--version'], text=True).strip()
         print(f'Candidate: {version}', flush=True)
         if existing:
