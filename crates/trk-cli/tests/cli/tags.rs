@@ -105,11 +105,8 @@ fn tag_catalog_rejects_invalid_names_types_and_blank_descriptions() {
                 format!("{input}\n{original}")
             };
             std::fs::write(&path, text).unwrap();
-            let output = e.cmd().args(["--json", "tag", "list"]).output().unwrap();
-            assert!(!output.status.success(), "accepted {input}");
-            let error: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(error["error"]["code"], "config_invalid", "{error}");
-            let message = error["error"]["message"].as_str().unwrap();
+            let error = e.err(&["tag", "list"], 4, "config_invalid");
+            let message = error["message"].as_str().unwrap();
             assert!(message.contains("config.toml"), "{message}");
             assert!(message.contains(diagnostic), "{input}: {message}");
         }
