@@ -173,4 +173,14 @@ pub struct View {
 pub struct Worker {
     pub query: String,
     pub slots: std::num::NonZeroUsize,
+    #[serde(default)]
+    pub rex_routing: WorkerRexRouting,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerRexRouting {
+    #[default]
+    Repository,
+    Fixed,
 }

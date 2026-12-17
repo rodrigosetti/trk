@@ -56,6 +56,7 @@ export interface Worker extends Intent {
   slots: number | null; available: number; last_dispatch: string | null;
   owners: { issue: string; run_id: string; actor: string; phase: string; state: string }[];
   selection: { decision: string; issues: string[]; error: { message: string } | null };
+  rex_routing: 'repository' | 'fixed' | null;
   rex_profiles: string[]; destination: { profile: string | null; session_id: string } | null;
 }
 interface RunningCheck {

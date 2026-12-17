@@ -167,12 +167,13 @@
           {:else if worker.status === 'conflict'}<p class="warning">Legacy supervisor owns admissions. Stop workers and queue with the old binary before starting them here. Do not remove locks.</p>{/if}
           {#if worker.last_dispatch}<small>Last dispatch: {worker.last_dispatch}</small>{/if}
           {@render failure(worker.last_failure, worker.status === 'backoff')}
-          {#if worker.destination}<p>Rex · {worker.destination.profile ?? 'unverified profile'}<br><code>{worker.destination.session_id}</code></p>
-          {:else if worker.rex_profiles.length}<p>No Rex binding. Bind a destination before using Rex.</p>{/if}
+          {#if worker.rex_routing === 'repository' && worker.rex_profiles.length}<p>Rex routes by checkout folder. Independent issues use <code>trk-independent</code>.</p>
+          {:else if worker.destination}<p>Rex · {worker.destination.profile ?? 'unverified profile'}<br><code>{worker.destination.session_id}</code></p>
+          {:else if worker.rex_routing === 'fixed' && worker.rex_profiles.length}<p>No fixed Rex destination. Bind a session before using Rex.</p>{/if}
           <div class="actions">
             {#if worker.slots && !worker.selection.error && (!worker.enabled || worker.status === 'down')}<button onclick={() => open('start_worker', worker)}>Start worker</button>{/if}
             {#if worker.enabled}<button class="secondary" onclick={() => open('pause_worker', worker)}>Pause worker</button>
-            {:else if worker.rex_profiles.length}<button class="secondary" onclick={() => open('bind_worker', worker)}>Bind destination</button>{/if}
+            {:else if worker.rex_routing === 'fixed' && worker.rex_profiles.length}<button class="secondary" onclick={() => open('bind_worker', worker)}>Bind destination</button>{/if}
           </div>
         </div>
       {:else}<p>No workers configured.</p>{/each}
@@ -189,7 +190,8 @@
         {#if review.kind === 'start_queue'}<p>Enable checks across all repositories now and on every local server start, even from a CLI read or dashboard. Gates may merge work, wake sessions and close issues. Cleanup may remove eligible resources. Worker intent stays unchanged.</p>
         {:else if review.kind === 'stop_queue'}<p>Disable automatic checks across restarts and stop local watchers. Remote runners stop at their next boundary. Workers and sessions are unaffected.</p>
         {:else if review.kind === 'start_worker'}<p>Allow automatic launches using trusted checkout and launcher settings. Future selections may differ from the preview. Queue intent stays unchanged.</p>
-          {#if worker?.destination}<code>{worker.destination.profile} · {worker.destination.session_id}</code>{/if}
+          {#if worker?.destination}<code>{worker.destination.profile} · {worker.destination.session_id}</code>
+          {:else if worker?.rex_routing === 'repository' && worker.rex_profiles.length}<p>Rex opens each issue in its checkout folder’s session, or <code>trk-independent</code>.</p>{/if}
         {:else if review.kind === 'pause_worker'}<p>Stop new admissions. Keep existing sessions, occupied slots and the waiting queue unchanged.</p>
         {:else if worker}
           <fieldset disabled={busy || !!pending}>

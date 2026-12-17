@@ -242,6 +242,8 @@ impl Default for RunSection {
 pub struct Worker {
     pub query: String,
     pub slots: NonZeroUsize,
+    #[serde(default)]
+    pub rex_routing: crate::config_v2::settings::WorkerRexRouting,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

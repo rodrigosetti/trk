@@ -192,6 +192,7 @@ impl Schema2 {
                         config::Worker {
                             query: worker.query.clone(),
                             slots: worker.slots,
+                            rex_routing: worker.rex_routing,
                         },
                     )
                 })

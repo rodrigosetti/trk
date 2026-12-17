@@ -739,7 +739,7 @@ pub(crate) fn run_one(
     store: &trk_core::Store,
     a: &RunArgs,
     issue: IssueView,
-    worker: Option<(&str, usize, bool)>,
+    worker: Option<crate::worker::Launch<'_>>,
     selection_query: Option<&str>,
 ) -> Result<Out> {
     require_ready(&issue)?;

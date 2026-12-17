@@ -171,7 +171,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk worker tick NAME [--repo PATH] [--dry-run]` | Fill free slots once; preview is read-only; waiting and uncertain owned launches occupy capacity |
 | `trk worker start NAME...`, `trk worker stop NAME...` | Human-only admission controls; add `--repo PATH` for checkout workers. `stop --all` without a selector stops admissions across the installation, not sessions or waiting checks. |
 | `trk worker list [--repo PATH]`, `trk worker status NAME [--repo PATH]` | Read-only fleet/drill-down: intent, health, query, capacity, ownership, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
-| `trk worker destination NAME [--repo PATH]` | Inspect the stored Rex destination. Only humans may add `--rebind` to select a new one. |
+| `trk worker destination NAME [--repo PATH]` | Inspect Rex routing and any active fixed binding. Only humans may add `--rebind`, and only for a worker with `rex_routing = "fixed"`. |
 | `trk worker forget NAME [--repo PATH]` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
 | `trk runs ID`, `trk sessions`, `trk send <ID> TEXT`, `trk reap` | Inspect all retained attempts for one issue, list active/waiting sessions, steer a recorded terminal, or release eligible confirmed-gone local claims across the installation |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable managed issue branches |

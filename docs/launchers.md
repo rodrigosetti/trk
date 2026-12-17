@@ -162,41 +162,34 @@ that exact session name on the selected profile's server. Each launch opens
 its own issue tab. Duplicate Rex labels, same-named project folders and a
 project folder named `trk-independent` are refused rather than guessed.
 
-Workers own separate durable destinations. The first human `trk worker start NAME`
-with a selected Rex profile captures the invoking live pane's full session ID,
-endpoint, host ID and server instance ID before enabling admissions. The binding
-lives in the installation database (`TRK_HOME/trk.db`), in
-`worker_rex_destination`, not in the pane or shared supervisor environment.
-The row records the selected launcher name qualified by its defining scope.
-A different profile, including a checkout override with the same spelling
-and endpoint, cannot use this binding. A user worker cannot borrow a checkout
-worker's destination. Use a checkout worker for a checkout-specific Rex
-profile. Historical destinations without a profile require a human rebind.
-Restarting a worker validates and reuses its binding without resolving a new
-`REX_BLOCK`. Closing or moving the original pane, renaming the destination, or
-starting another worker from another session does not retarget it.
+Rex workers use the same project-session convention by default, for both
+supervised launches and `worker tick`. Placement uses the issue's stored
+primary checkout, not its worktree, the current directory or the pane where the
+worker was started. A previously saved binding is ignored in repository mode.
+The worker's defining scope selects its Rex profile and endpoint; a checkout
+override cannot silently redirect an installation worker. Use a checkout
+worker for a checkout-specific Rex profile.
 
-Inspect the recorded destination without contacting Rex:
-
-```sh
-trk worker destination backend --json               # user worker
-trk worker destination backend --repo ../api --json # API worker
-```
-
-Only a human can replace it, from a live pane in the intended session on the
-configured Rex server:
+To put all new runs from one worker in a particular session instead, set
+`rex_routing = "fixed"` in that worker's `[workers.NAME]` table. A human can
+then bind or rebind from a live pane in the chosen session:
 
 ```sh
 trk worker destination backend --repo ../api --rebind --json
 ```
 
-Omit `--repo` to rebind the user worker instead. Rebind does not start or stop
-workers or the queue. It changes placement only for new launches; existing runs
-retain their pinned server, session and block.
-Missing sessions, changed server identities and configured-endpoint mismatches
-refuse new worker launches with explicit human rebind guidance, never a name-based
-lookup or silent fallback. Each run records its own session and block for later
-lifecycle operations.
+Omit `--repo` for an installation worker. A human starting a fixed worker
+from the CLI captures the invoking session only if no binding is saved.
+Fixed mode validates the saved full session ID, server endpoint, host and
+server instance, and scoped profile. A missing session, changed server
+identity, or profile mismatch refuses the launch rather than falling back.
+
+`trk worker destination NAME --json` shows the configured `rex_routing` and
+the active fixed binding, if any, without contacting Rex. Add `--repo PATH`
+for a checkout worker. `trk worker tick NAME --dry-run --json` previews
+selection and capacity without contacting Rex or creating sessions or claims.
+`trk runs ID --json` shows the actual pinned server, session and block.
+Changing modes or rebinding affects future launches only.
 Both launch preflight and the run-bound bootstrap validate the resolved working
 directory, including for runs in scratch. Rex's fallback to a home directory
 is never accepted.

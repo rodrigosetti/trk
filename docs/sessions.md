@@ -581,8 +581,7 @@ trk worker status backend --json         # inspect intent, occupancy and retry t
 trk worker list --json                   # home definitions and retained workers from all scopes
 trk worker list --repo ../api            # only API workers, including inactive definitions
 trk worker tick backend --repo ../api --dry-run # requires API's own backend definition
-trk worker destination backend --json    # read-only stored Rex session and server identity
-trk worker destination backend --rebind --json # human-only: capture intended live Rex session
+trk worker destination backend --json # route mode and active fixed binding, if any
 ```
 
 To define and start a worker in one human command, without editing config first:
@@ -609,29 +608,17 @@ empty `results`. Humans can opt workers into continuous admission with
 `worker start NAME...`; repeating start or stop is idempotent. Intent is stored
 separately from definitions, with the human's attribution and timestamp.
 
-With Rex selected, the first human start captures a durable destination before
-enabling the worker: the invoking live pane's full session ID, configured
-endpoint, host ID, server instance ID and scoped profile. Each worker owns its own row in the
-tracker's SQLite database (`TRK_HOME/trk.db`), table `worker_rex_destination`.
-The binding is independent of the server and its environment.
-Later starts validate and reuse it, without following a different
-invoking pane. Closing or moving the original pane and renaming the destination
-session do not change the binding.
+With Rex selected, each worker launch opens its own tab in a session named
+for the issue's stored primary checkout folder, or `trk-independent` if
+there is no checkout. This applies to supervised workers and one-shot ticks,
+including existing workers whose configuration omits `rex_routing`.
 
-`trk worker destination NAME` shows a user worker's stored session and server
-identity without contacting Rex or changing state; an unbound worker reports
-no destination. Include `--repo PATH` for both inspection and rebind of a
-checkout worker. Each binding requires the same scoped Rex profile at dispatch.
-A user worker cannot use a checkout's same-named replacement profile; use a
-checkout worker for that profile.
-To establish one before a one-shot tick or replace one explicitly, a human runs
-`trk worker destination NAME --rebind` from a live pane in the intended session
-on the configured Rex server. Rebind changes only future launches. It does not
-start or stop workers, enable waiting checks, cancel sessions or reroute existing
-runs. Missing destinations or server/endpoint mismatches require this explicit
-human action; dispatch never guesses by session name or captures the server's
-pane as a replacement. Agent inspection and ticks remain available, while start,
-stop and destination rebind remain human-only.
+Set `rex_routing = "fixed"` in `[workers.NAME]` to opt into a single saved
+session. Use `trk worker destination NAME --json` to inspect the mode and
+active fixed binding without contacting Rex. For a checkout worker include
+`--repo PATH`. See [Rex routing](launchers.md#qualified-local-rex) for binding, refusal and
+run inspection. Start, stop and destination rebind remain human-only;
+existing runs keep their recorded destinations.
 
 `worker stop --all` disables every enabled worker in this installation, including
 workers whose config entries were removed. Add `--repo PATH` to stop all

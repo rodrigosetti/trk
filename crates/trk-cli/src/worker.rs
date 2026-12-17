@@ -1,6 +1,7 @@
 //! Explicit ticks and independently opted-in supervised admissions.
 
 use serde_json::{Value, json};
+use trk_core::config_v2::settings::{LauncherDriver, WorkerRexRouting};
 use trk_core::error::{Code, Error, Result};
 use trk_core::system::{hostname, process_started_before};
 use trk_core::worker::{WorkerAttempt, WorkerSelection, WorkerStatus};
@@ -15,6 +16,24 @@ mod scope;
 use scope::Scope;
 pub(crate) use scope::original_slots;
 use trk_core::worker_scope::split;
+
+pub(crate) struct Launch<'a> {
+    pub name: &'a str,
+    pub slots: usize,
+    pub supervised: bool,
+    pub rex_routing: WorkerRexRouting,
+    pub rex_profile: Option<&'a (String, Option<String>)>,
+}
+
+fn uses_rex(env: &Env) -> bool {
+    let launcher = &env.schema2.catalog.settings.launcher;
+    launcher.use_profiles.iter().flatten().any(|name| {
+        matches!(
+            launcher.profiles.get(name).and_then(|p| p.driver),
+            Some(LauncherDriver::Rex)
+        )
+    })
+}
 
 /// Explicit operations only. Supervised admission always uses its stored
 /// identity and cannot be requested through the runtime API.
@@ -221,6 +240,25 @@ fn tick_inner(
         dry_run: false,
         full: false,
     };
+    // The worker's defining scope authorizes the Rex profile and endpoint.
+    // An issue's checkout can still select its launcher, but cannot redirect a
+    // repository-routed worker to a different Rex profile or out of Rex.
+    let rex_profile = if !dry_run
+        && !issues.is_empty()
+        && worker.rex_routing == WorkerRexRouting::Repository
+        && uses_rex(&current)
+    {
+        crate::launcher::selected(&current.schema2, scope.cwd(env))?
+            .filter(|launcher| launcher.is_rex())
+            .map(|launcher| {
+                (
+                    crate::rex::profile_key(&current, scope.id.as_deref(), &launcher),
+                    launcher.profile.server,
+                )
+            })
+    } else {
+        None
+    };
     let mut results = Vec::with_capacity(issues.len());
     let mut first_error = None;
     let mut failure_message = None;
@@ -235,7 +273,13 @@ fn tick_inner(
             &store,
             &args,
             issue,
-            Some((name, slots, supervised)),
+            Some(Launch {
+                name,
+                slots,
+                supervised,
+                rex_routing: worker.rex_routing,
+                rex_profile: rex_profile.as_ref(),
+            }),
             Some(&query.query),
         ) {
             Ok(Out::Data(data) | Out::Text(_, data)) => {
@@ -305,6 +349,7 @@ fn tick_inner(
         "available": available, "occupied_after": occupied_after,
         "dry_run": dry_run, "attempts": attempts, "results": results,
         "query": worker.query, "decision": decision,
+        "rex_routing": worker.rex_routing,
     });
     if let Some(code) = first_error {
         return Err(Error::new(
@@ -412,6 +457,7 @@ fn start(
                 trk_core::config::Worker {
                     query: query.into(),
                     slots,
+                    rex_routing: WorkerRexRouting::default(),
                 },
             );
             let mut document = text
@@ -451,12 +497,22 @@ fn start(
     let supervisor_pid = workers::ensure(env)?;
     let mut store = env.store()?;
     scope.register(&mut store, actor)?;
-    let names: Vec<_> = names.iter().map(|name| scope.key(name)).collect();
     if let Some(launcher) = launcher.filter(|launcher| launcher.is_rex()) {
-        for name in &names {
-            crate::rex::bind_worker(&current, &mut store, actor, name, &launcher, false)?;
+        for name in names
+            .iter()
+            .filter(|name| definitions[*name].rex_routing == WorkerRexRouting::Fixed)
+        {
+            crate::rex::bind_worker(
+                &current,
+                &mut store,
+                actor,
+                &scope.key(name),
+                &launcher,
+                false,
+            )?;
         }
     }
+    let names: Vec<_> = names.iter().map(|name| scope.key(name)).collect();
     if let Some(proposed) = proposed {
         std::fs::create_dir_all(&directory)?;
         let mut file = tempfile::NamedTempFile::new_in(&directory)?;
@@ -860,9 +916,16 @@ fn status(env: &Env, scope: &Scope, name: &str) -> Result<Out> {
     Ok(Out::Text(text, data))
 }
 
-fn destination_output(name: &str, target: Option<trk_core::rex::WorkerDestination>) -> Out {
-    let text = match &target {
-        Some(target) => format!(
+fn destination_output(
+    name: &str,
+    mode: Option<WorkerRexRouting>,
+    target: Option<trk_core::rex::WorkerDestination>,
+) -> Out {
+    let text = match (mode, &target) {
+        (Some(WorkerRexRouting::Repository), _) => format!(
+            "worker: {name}\nRex routing: repository (stored primary checkout folder, or trk-independent)"
+        ),
+        (_, Some(target)) => format!(
             "worker: {name}\nlauncher: {}\nRex destination session: {}\nendpoint: {}\nhost ID: {}\nserver instance ID: {}",
             target
                 .launcher
@@ -873,11 +936,14 @@ fn destination_output(name: &str, target: Option<trk_core::rex::WorkerDestinatio
             target.target.host_id,
             target.target.instance_id,
         ),
-        None => format!(
+        (_, None) => format!(
             "worker: {name}\nRex destination: not bound\nAsk a human to `trk worker destination {name} --rebind` from a live Rex pane on the configured server."
         ),
     };
-    Out::Text(text, json!({"worker": name, "destination": target}))
+    Out::Text(
+        text,
+        json!({"worker": name, "rex_routing": mode, "destination": target}),
+    )
 }
 
 fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Result<Out> {
@@ -885,10 +951,16 @@ fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Resul
         let key = scope.key(local);
         let name = key.as_str();
         let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
+        let mode = scope
+            .load(env)?
+            .user
+            .workers
+            .get(local)
+            .map(|w| w.rex_routing);
         let target = store.read(None, |c| {
             let target = c.worker_rex_destination(name)?;
             if target.is_none()
-                && !scope.load(env)?.user.workers.contains_key(local)
+                && mode.is_none()
                 && !c.worker_names()?.iter().any(|worker| worker == name)
             {
                 return Err(Error::new(
@@ -896,19 +968,26 @@ fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Resul
                     format!("no worker '{name}' in this scope"),
                 ));
             }
-            Ok(target)
+            Ok(target.filter(|_| mode != Some(WorkerRexRouting::Repository)))
         })?;
-        return Ok(destination_output(name, target));
+        return Ok(destination_output(name, mode, target));
     }
 
     let actor = crate::check::lifecycle::human(env)?;
     let _control = crate::check::lifecycle::control(env)?;
     let current = scope.load(env)?;
-    if !current.user.workers.contains_key(local) {
+    let Some(worker) = current.user.workers.get(local) else {
         return Err(Error::new(
             Code::NotFound,
             format!("no worker '{local}' in this scope"),
         ));
+    };
+    if worker.rex_routing != WorkerRexRouting::Fixed {
+        return Err(
+            Error::new(Code::NotPermitted, "only fixed Rex routing can be rebound").with_hint(
+                format!("set rex_routing = \"fixed\" in [workers.{local}] first"),
+            ),
+        );
     }
     let Some(launcher) = crate::launcher::selected(&current.schema2, scope.cwd(env))?
         .filter(|launcher| launcher.is_rex())
@@ -922,7 +1001,11 @@ fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Resul
     scope.register(&mut store, actor)?;
     let name = scope.key(local);
     let target = crate::rex::bind_worker(&current, &mut store, actor, &name, &launcher, true)?;
-    Ok(destination_output(&name, Some(target)))
+    Ok(destination_output(
+        &name,
+        Some(WorkerRexRouting::Fixed),
+        Some(target),
+    ))
 }
 
 /// One automatic admission, separately serialized from waiting conditions.

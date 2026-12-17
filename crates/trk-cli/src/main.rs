@@ -894,10 +894,10 @@ enum WorkerCmd {
     },
     /// Inspect worker intent, capacity, server coordinator and retry diagnostics
     Status { name: String },
-    /// Inspect a worker's durable Rex destination without contacting Rex
+    /// Inspect Rex routing and the active fixed binding without contacting Rex
     Destination {
         name: String,
-        /// Capture the intended live Rex pane's session for new launches (human only)
+        /// Bind a fixed worker to the invoking Rex pane's session (human only)
         #[arg(long)]
         rebind: bool,
     },

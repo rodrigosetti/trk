@@ -27,6 +27,7 @@ pub(crate) struct Worker {
     last_failure: Option<QueueFailure>,
     last_dispatch: Option<String>,
     selection: WorkerSelection,
+    rex_routing: Option<WorkerRexRouting>,
     rex_profiles: Vec<String>,
     destination: Option<Destination>,
     revision: String,
@@ -112,7 +113,10 @@ fn inspect(
         },
     };
     let (intent, status) = states(definition.is_some(), &setting, coordinator);
-    let destination = c.worker_rex_destination(&name)?;
+    let rex_routing = definition.map(|d| d.rex_routing);
+    let destination = c
+        .worker_rex_destination(&name)?
+        .filter(|_| rex_routing != Some(WorkerRexRouting::Repository));
     let supervisor = coordinator
         .identity()
         .map(|s| (s.pid, &s.host, &s.started_at));
@@ -124,6 +128,7 @@ fn inspect(
             &scope.checkout,
             setting.enabled,
             &setting.set_at,
+            rex_routing,
             &destination,
             supervisor,
             &owners,
@@ -159,6 +164,7 @@ fn inspect(
             .last_dispatch
             .and_then(|d| d["decision"].as_str().map(str::to_owned)),
         selection,
+        rex_routing,
         rex_profiles,
         revision,
         destination: destination.map(|d| Destination {
@@ -255,6 +261,16 @@ pub(crate) fn prepare(
             scope.checkout.as_ref(),
         )
     })?;
+    if worker.rex_routing == WorkerRexRouting::Repository {
+        return if bind.is_some() {
+            Err(Error::new(
+                Code::InvalidState,
+                "only fixed Rex routing can be bound",
+            ))
+        } else {
+            Ok(None)
+        };
+    }
     let Some(launcher) =
         launcher::selected(&current.schema2, scope.cwd(env))?.filter(|p| p.is_rex())
     else {

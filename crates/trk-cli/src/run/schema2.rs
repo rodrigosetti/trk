@@ -186,7 +186,7 @@ fn receipt(plan: &RunPlan, identity: &Value, status: &str, delivery: &str) -> Va
 
 #[derive(Default)]
 struct Admission<'a> {
-    worker: Option<(&'a str, usize, bool)>,
+    worker: Option<crate::worker::Launch<'a>>,
     selection_query: Option<&'a str>,
     replacement: Option<Replacement<'a>>,
     browser: Option<Browser<'a>>,
@@ -301,7 +301,7 @@ pub(super) fn run(
     read_store: &trk_core::Store,
     args: &RunArgs,
     id: &str,
-    worker: Option<(&str, usize, bool)>,
+    worker: Option<crate::worker::Launch<'_>>,
     selection_query: Option<&str>,
     replacement: Option<Replacement<'_>>,
 ) -> Result<Out> {
@@ -480,9 +480,36 @@ fn execute(
         }
         None => None,
     };
+    let repository_worker = worker
+        .as_ref()
+        .filter(|w| w.rex_routing == trk_core::config_v2::settings::WorkerRexRouting::Repository);
+    if let Some(worker) = repository_worker {
+        let issue_profile = selected.as_ref().filter(|l| l.is_rex()).map(|l| {
+            let repository = repository.as_ref().map(|r| r.id.as_str());
+            (
+                crate::rex::profile_key(env, repository, l),
+                l.profile.server.as_deref(),
+            )
+        });
+        if issue_profile.as_ref().map(|(key, server)| (key, *server))
+            != worker
+                .rex_profile
+                .map(|(key, server)| (key, server.as_deref()))
+        {
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                format!(
+                    "issue launcher does not match worker '{}' Rex profile or endpoint",
+                    worker.name
+                ),
+            )
+            .with_hint("use a checkout worker for a checkout-specific Rex profile")
+            .with_issue(id));
+        }
+    }
     if let Some(launcher) = selected
         .as_mut()
-        .filter(|l| browser.is_some() && l.is_rex())
+        .filter(|l| (browser.is_some() || repository_worker.is_some()) && l.is_rex())
     {
         let name = read_store.read(Some(sponsor), |ctx| {
             crate::rex::project_session_name(ctx, repository.as_ref())
@@ -750,7 +777,13 @@ fn execute(
         {
             return Err(stale_preview().with_issue(id));
         }
-        if let Some((name, slots, supervised)) = worker {
+        if let Some(crate::worker::Launch {
+            name,
+            slots,
+            supervised,
+            ..
+        }) = worker
+        {
             attempt = Some(
                 if supervised {
                     c.reserve_enabled_worker(name, slots, id, claim_opts)?
@@ -865,7 +898,11 @@ fn execute(
         if !original_admission(c, &run)? {
             return Ok(false);
         }
-        if let Some((name, _, true)) = worker
+        if let Some(crate::worker::Launch {
+            name,
+            supervised: true,
+            ..
+        }) = worker
             && !c.worker_setting(name)?.enabled
         {
             c.release_claim(id, false, Some("worker stopped before launch"))?;

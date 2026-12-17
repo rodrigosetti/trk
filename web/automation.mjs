@@ -20,6 +20,15 @@ trial: try {
   const queue = panel('Waiting queue');
   const workers = panel('Workers');
   await tab('Issues').waitFor();
+  if (state === 'routing') {
+    await tab('Workers').click();
+    await workers.getByText('Rex routes by checkout folder.', { exact: false }).waitFor();
+    assert.equal(await workers.getByRole('button', { name: 'Bind destination' }).count(), 0);
+    await workers.getByRole('button', { name: 'Start worker' }).click();
+    await page.getByRole('dialog').getByText('Rex opens each issue', { exact: false }).waitFor();
+    assert.deepEqual(errors, []);
+    break trial;
+  }
   if (state === 'idle' || state === 'capacity' || state === 'recovery') {
     await tab('Queue').click();
     const row = id => queue.locator(`li[data-id="${id}"]`);

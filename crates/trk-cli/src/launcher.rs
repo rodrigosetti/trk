@@ -18,7 +18,7 @@ pub struct Launcher {
     /// Selected profile key, distinct from the profile's terminal name template.
     pub name: Option<String>,
     pub profile: settings::LauncherProfile,
-    /// Approved browser placement. CLI callers and workers have their own routing.
+    /// Exact project label and server attestation for a new browser or worker launch.
     pub(crate) project_session: Option<crate::rex::ProjectSession>,
     /// Custom argv runs in the recorded primary checkout or installation, never caller cwd.
     pub cwd: Option<PathBuf>,
@@ -74,7 +74,7 @@ fn select_available<'a>(
     for (name, profile) in candidates {
         let mut launcher = from_schema2(name, profile, defaults);
         launcher.cwd = Some(cwd.to_owned());
-        // Rex qualification follows reservation for runs, or explicit human binding.
+        // Rex is qualified on the chosen endpoint, without launcher fallback.
         let available = launcher.is_rex() || launcher.is_available(caller);
         observe(name, available);
         if !available {

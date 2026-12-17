@@ -721,8 +721,7 @@ fn exact_session(rex: &Rex<'_>, name: &str) -> Result<Option<String>> {
     Ok(matched)
 }
 
-/// Browser previews attest the configured server and exact label without
-/// consulting a pane, worker or browser-supplied identity.
+/// Attest the configured server and exact label without consulting a caller pane.
 pub(crate) fn project_session(server: &str, name: String) -> Result<ProjectSession> {
     local_endpoint(server)?;
     let rex = Rex { server };
@@ -767,8 +766,7 @@ fn project_target(
             check_property(&create["input_schema"], "label", "string")?;
             check_property(&create["input_schema"], "idempotency_key", "string")?;
             check_property(&create["output_schema"], "session_id", "string")?;
-            // The dashboard serializes dispatches. Use a name-scoped key
-            // across requests as well, in case Rex accepted a lost reply.
+            // A name-scoped key also covers concurrent admissions and lost replies.
             // No bootstrap runs until the new full session ID is pinned.
             use sha2::{Digest, Sha256};
             let mut key = "trk-project:".to_owned();
@@ -992,6 +990,7 @@ pub(crate) fn start(
     let bound = run
         .worker
         .as_deref()
+        .filter(|_| launcher.project_session.is_none())
         .map(|name| {
             let destination = store
                 .read(Some(&run.actor), |ctx| ctx.worker_rex_destination(name))?
@@ -1020,9 +1019,9 @@ pub(crate) fn start(
         ));
     }
     let worker_error = |error: Error| {
-        let error = match run.worker.as_deref() {
-            Some(name) => worker_destination_error(name, error),
-            None => error,
+        let error = match (run.worker.as_deref(), &launcher.project_session) {
+            (Some(name), None) => worker_destination_error(name, error),
+            _ => error,
         };
         failure(run, server, None, error, false)
     };

@@ -125,9 +125,13 @@ fn confirmed_queue_control_uses_the_local_listener_and_does_not_stop_it() {
 #[test]
 fn automation_requires_a_separate_explicit_rex_binding() {
     let e = sessions::fixture();
-    configure(&e, "\n[workers.review]\nquery='type=bug'\nslots=1\n");
+    configure(
+        &e,
+        "\n[workers.review]\nquery='type=bug'\nslots=1\nrex_routing='fixed'\n",
+    );
     let (_server, token) = sessions::server(&e);
     let row = &read(&e, &token)["workers"][0];
+    assert_eq!(row["rex_routing"], "fixed");
     assert!(row["destination"].is_null());
     let mut op = json!({"confirmed":true,"revision":row["revision"],"control":{"start_worker":{"worker":"review"}}});
     action(&e, &token, &key(), &op, 409);
@@ -145,6 +149,239 @@ fn automation_requires_a_separate_explicit_rex_binding() {
     assert_eq!(after["workers"][0]["enabled"], false);
     assert_eq!(after["queue"]["enabled"], false);
     assert!(!after.to_string().contains("rex.sock"));
+}
+
+fn rex_tick(e: &Fixture, cwd: &Path, extra: &[&str]) -> std::process::Output {
+    e.cli(cwd)
+        .env("PATH", format!("{}/tools:/usr/bin:/bin", e.root.display()))
+        .env("TRK_TEST_REX", &e.root)
+        .env("REX_SERVER", "not-the-configured-server")
+        .args(["worker", "tick", "review"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn automation_routes_default_rex_worker_tabs_by_stored_checkout() {
+    for supervised in [false, true] {
+        let e = sessions::fixture();
+        let _children = sessions::Children(&e);
+        configure(&e, "\n[workers.review]\nquery='state=open'\nslots=4\n");
+        let primary = e.root.join("primary");
+        let other = e.init("other", "main");
+        e.create(&primary, ".", "Second primary issue", &["--id", "00002"]);
+        e.create(&other, ".", "Other checkout", &["--id", "00003"]);
+        e.trk(
+            &e.root,
+            &[
+                "create",
+                "Independent",
+                "--id",
+                "00004",
+                "--field",
+                "question=What next?",
+                "--field",
+                "scope=Review options.",
+            ],
+        );
+        e.create(
+            &other,
+            ".",
+            "Blocked",
+            &["--id", "00005", "--blocked-by", "00004", "-p", "P0"],
+        );
+        e.create(
+            &other,
+            ".",
+            "Beyond capacity",
+            &["--id", "00006", "-p", "P3"],
+        );
+
+        let old_session = "session:cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let mut initial = sessions::state(&e);
+        initial["session_targets"].as_array_mut().unwrap().extend([
+            json!({"kind":"session", "session_id":old_session, "label":"Origin pane"}),
+            json!({"kind":"session", "session_id":"session:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", "label":"Other"}),
+        ]);
+        fs::write(e.root.join("state"), initial.to_string()).unwrap();
+        if supervised {
+            // Model an enabled worker whose old binary had captured the start pane.
+            Store::open(&e.root.join("tracker/trk.db"), Default::default())
+                .unwrap()
+                .write(OWNER, false, |c| {
+                    c.set_worker_rex_destination(
+                        "review",
+                        &trk_core::rex::WorkerDestination {
+                            launcher: Some("rex".into()),
+                            target: trk_core::rex::RexTarget {
+                                endpoint: "unix:///fixture/rex.sock".into(),
+                                host_id: "11111111-1111-4111-8111-111111111111".into(),
+                                instance_id: "22222222-2222-4222-8222-222222222222".into(),
+                                session_id: old_session.into(),
+                            },
+                        },
+                    )
+                })
+                .unwrap();
+        }
+
+        let route = e.trk(&other, &["worker", "destination", "review"]);
+        assert_eq!(route["rex_routing"], "repository");
+        assert!(route["destination"].is_null());
+        let preview = data(rex_tick(&e, &other, &["--dry-run"]));
+        assert_eq!(preview["rex_routing"], "repository");
+        assert_eq!(preview["results"].as_array().unwrap().len(), 4);
+        assert_eq!(sessions::state(&e), initial);
+        for id in ["00001", "00002", "00003", "00004"] {
+            let issue = e.trk(&other, &["show", id, "--with", "runs,claims"]);
+            assert!(issue["claim"].is_null());
+            assert_eq!(issue["runs"], json!([]));
+            assert_eq!(issue["claims"], json!([]));
+        }
+
+        if supervised {
+            let (_server, origin, token) = sessions::server_with_origin(&e);
+            let review = &read(&e, &token)["workers"][0];
+            assert_eq!(review["rex_routing"], "repository");
+            assert!(review["destination"].is_null());
+            let mut op = json!({"confirmed":true,"revision":review["revision"],
+                "control":{"bind_worker":{"worker":"review","profile":"rex","session_id":old_session}}});
+            action(&e, &token, &key(), &op, 409);
+            browser(&e, &origin, "routing");
+            op["control"] = json!({"start_worker":{"worker":"review"}});
+            action(&e, &token, &key(), &op, 200);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                let status = read(&e, &token);
+                let worker = &status["workers"][0];
+                if worker["owners"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|o| o["phase"] == "started")
+                    .count()
+                    == 4
+                {
+                    assert_eq!(worker["available"], 0);
+                    assert_eq!(status["queue"]["enabled"], false);
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "{status:#}");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        } else {
+            let tick = data(rex_tick(&e, &other, &[]));
+            assert_eq!(tick["occupied_after"], 4);
+            assert_eq!(data(rex_tick(&e, &other, &[]))["decision"], "full");
+        }
+
+        let state = sessions::state(&e);
+        let created = state["sessions"].as_array().unwrap();
+        assert_eq!(created.len(), 2, "{created:?}");
+        let session = |label: &str| {
+            &created
+                .iter()
+                .find(|s| s["payload"]["label"] == label)
+                .unwrap()["id"]
+        };
+        let windows = state["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 4);
+        let mut block_ids = std::collections::BTreeSet::new();
+        for (id, target) in [
+            ("00001", &json!(sessions::TARGET)),
+            ("00002", &json!(sessions::TARGET)),
+            ("00003", session("other")),
+            ("00004", session("trk-independent")),
+        ] {
+            let issue = e.trk(&other, &["show", id, "--with", "runs"]);
+            let pinned = &issue["runs"][0]["rex"];
+            let window = windows
+                .iter()
+                .find(|w| w["label"].as_str().unwrap().starts_with(id))
+                .unwrap();
+            assert_eq!(&pinned["session_id"], target, "{id}");
+            assert_eq!(&window["payload"]["session_id"], target, "{id}");
+            assert_eq!(pinned["block_id"], window["reply"]["block_ids"][0]);
+            assert!(block_ids.insert(pinned["block_id"].as_str().unwrap().to_owned()));
+            if id != "00004" {
+                assert_eq!(pinned["cwd"], issue["runs"][0]["worktree"]);
+                assert!(pinned["cwd"].as_str().unwrap().ends_with(id));
+            }
+        }
+        for id in ["00005", "00006"] {
+            assert_eq!(e.trk(&other, &["show", id])["state"], "open");
+        }
+        assert!(!state["requests"].as_array().unwrap().iter().any(|r| {
+            r["method"] == "target.resolve" && r["payload"]["queries"] == json!([sessions::CALLER])
+        }));
+    }
+}
+
+#[test]
+fn automation_refuses_ambiguous_or_unauthorized_rex_worker_routes() {
+    for (scenario, code) in [
+        ("label", "ambiguous_reference"),
+        ("folder", "ambiguous_reference"),
+        ("reserved", "ambiguous_reference"),
+        ("profile", "config_invalid"),
+        ("server", "config_invalid"),
+    ] {
+        let e = sessions::fixture();
+        configure(&e, "\n[workers.review]\nquery='state=open'\nslots=1\n");
+        let primary = e.root.join("primary");
+        let issue = match scenario {
+            "label" => {
+                let mut state = sessions::state(&e);
+                state["session_targets"].as_array_mut().unwrap().push(json!({
+                    "kind":"session", "session_id":"session:cccccccc-cccc-4ccc-8ccc-cccccccccccc", "label":"primary"
+                }));
+                fs::write(e.root.join("state"), state.to_string()).unwrap();
+                "00001"
+            }
+            "folder" | "reserved" => {
+                let other = e.init(
+                    if scenario == "folder" {
+                        "elsewhere/primary"
+                    } else {
+                        "trk-independent"
+                    },
+                    "main",
+                );
+                e.create(
+                    &other,
+                    ".",
+                    "Conflicting folder",
+                    &["--id", "00002", "-p", "P0"],
+                );
+                "00002"
+            }
+            _ => {
+                fs::create_dir(primary.join(".trk")).unwrap();
+                let overlay = if scenario == "profile" {
+                    "schema=2\n[launcher]\nuse=['other']\n[launcher.profiles.other]\ndriver='rex'\nserver='unix:///fixture/rex.sock'\n"
+                } else {
+                    "schema=2\n[launcher.profiles.rex]\ndriver='rex'\nserver='unix:///other/rex.sock'\n"
+                };
+                fs::write(primary.join(".trk/config.toml"), overlay).unwrap();
+                "00001"
+            }
+        };
+        let out = rex_tick(&e, &primary, &[]);
+        let result = envelope(&out);
+        assert!(!out.status.success(), "{scenario}: {result:#}");
+        assert_eq!(result["error"]["code"], code, "{scenario}: {result:#}");
+        let after = e.trk(&primary, &["show", issue, "--with", "claims,runs"]);
+        assert_eq!(after["state"], "open");
+        assert_eq!(after["claims"], json!([]));
+        assert_eq!(after["runs"], json!([]));
+        let state = sessions::state(&e);
+        assert_eq!(state["windows"], json!([]));
+        assert_eq!(state["sessions"], json!([]));
+        if scenario != "label" {
+            assert_eq!(state["requests"], json!([]), "{scenario}");
+        }
+    }
 }
 
 // Optional real-browser assertions exercise the same HTTP fixture without a

@@ -308,7 +308,7 @@ while True:
     }
 
     pub(super) fn worker(&self) {
-        self.configure_worker();
+        self.configure_fixed_worker();
         self.ok(&["worker", "destination", "research", "--rebind"]);
     }
 
@@ -320,14 +320,14 @@ while True:
         serde_json::to_value(destination).unwrap()
     }
 
-    fn configure_worker(&self) {
+    fn configure_fixed_worker(&self) {
         let mut config = std::fs::OpenOptions::new()
             .append(true)
             .open(self.project.join(".trk/config.toml"))
             .unwrap();
         writeln!(
             config,
-            "\n[workers.research]\nquery = 'type=research'\nslots = 1"
+            "\n[workers.research]\nquery = 'type=research'\nslots = 1\nrex_routing = 'fixed'"
         )
         .unwrap();
     }
@@ -2310,6 +2310,7 @@ fn rex_worker_destinations_do_not_cross_checkout_or_profile_scopes() {
 [workers.research]
 query = "state=open"
 slots = 1
+rex_routing = "fixed"
 [launcher.profiles.local-rex]
 driver = "rex"
 server = "unix:///fixture/rex.sock"
@@ -2452,7 +2453,7 @@ fn rex_native_worker_destination_invalid_binding_refuses_without_retargeting() {
     ] {
         let rex = Rex::native(true, true, false);
         if scenario == "unbound" {
-            rex.configure_worker();
+            rex.configure_fixed_worker();
         } else {
             rex.worker();
         }
@@ -2564,7 +2565,7 @@ fn rex_native_worker_destination_rebind_requires_explicit_human_authority() {
 fn rex_native_worker_destination_obeys_selected_launcher_without_fallback() {
     for available in [true, false] {
         let rex = Rex::native(false, false, false);
-        rex.configure_worker();
+        rex.configure_fixed_worker();
         let path = rex.project.join(".trk/config.toml");
         let mut config: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -2648,6 +2649,15 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
         }));
     rex.save_state(&state);
     rex.ok(&["worker", "destination", "research", "--rebind"]);
+    let config = rex.project.join(".trk/config.toml");
+    let default_route = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("\nrex_routing = 'fixed'", "");
+    std::fs::write(config, default_route).unwrap();
+    assert_eq!(
+        rex.ok(&["worker", "destination", "research"])["rex_routing"],
+        "repository"
+    );
 
     let resumed = rex.ok(&[
         "resume",
@@ -2689,9 +2699,18 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
         rex.history(other)["runs"][0]["branch"],
         format!("trk/{other}")
     );
+    let state = rex.state();
+    let [project_session] = state["sessions"].as_array().unwrap().as_slice() else {
+        panic!("expected one repository session: {}", state["sessions"]);
+    };
+    let root = rex.e.repo();
+    assert_eq!(
+        project_session["payload"]["label"],
+        root.file_name().unwrap().to_str().unwrap()
+    );
     assert_eq!(
         rex.history(other)["runs"][0]["rex"]["session_id"],
-        next_session
+        project_session["id"]
     );
     assert_ne!(next["env"]["TRK_RUN_ID"], capture["env"]["TRK_RUN_ID"]);
     assert_ne!(next["cwd"], capture["cwd"]);

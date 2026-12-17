@@ -14,9 +14,8 @@ replacing a binary or starting new work.
   Git, Rex with its `rex` CLI, and `omp`.
   Start Rex on this machine and run the following commands from a live Rex
   terminal. New manual runs open in the session containing that terminal;
-  browser launches open a new tab in a Rex session named for the issue's
-  primary checkout folder. A worker's first human start captures its invoking
-  session as its durable destination; later starts reuse it.
+  browser launches and worker launches open a new tab in a Rex session named
+  for the issue's primary checkout folder (or `trk-independent`).
   Native Rex requires API revision 31 or later, window idempotency keys,
   background focus, and terminal command/cwd/environment support. It does not
   support arbitrary harness commands or shell wrappers.
@@ -303,15 +302,11 @@ normal non-ID queue passes also perform eligible cleanup after the grace period.
   preview selection with `trk worker tick NAME --dry-run --json`. For a repository
   worker include `--repo PATH` on every worker command, including the preview.
   Installation workers can match ready issues across repositories; repository
-  workers stay local. A preview is not a launcher/authentication test. With Rex
-  selected, the first human `trk worker start NAME` captures the intended live
-  pane's session. Each worker owns its destination independently of the shared
-  supervisor; restarts reuse it even after the original pane closes. For a
-  repository worker inspect `trk worker destination NAME --repo . --json`.
-  To change only future launches, run `trk worker destination NAME --repo . --rebind --json`
-  from a live pane in the intended session on the configured server. Rebind is
-  human-only, does not enable or disable workers or queue checks, and leaves
-  existing runs unchanged. Ordinary manual runs still follow their invoking pane.
+  workers stay local. A preview is not a launcher/authentication test.
+  Inspect the route with `trk worker destination NAME --json`. For a worker
+  that should always use one session, [opt into fixed routing](launchers.md#qualified-local-rex).
+  Existing runs keep their recorded destinations. Ordinary manual runs still
+  follow their invoking pane.
 - **Explicit tmux or hc remains valid for new runs:** retain the corresponding
   `[launcher.profiles.tmux]` / `[launcher.profiles.hc]` definitions and deliberately
   set `[launcher] use = ["tmux"]` or `["hc"]`. This is not recovery by rerouting an

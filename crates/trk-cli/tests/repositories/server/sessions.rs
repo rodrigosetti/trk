@@ -7,7 +7,7 @@ pub(in crate::server) mod terminal;
 
 const ISSUE: &str = "00001";
 pub(super) const TARGET: &str = "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-const CALLER: &str = "block:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+pub(super) const CALLER: &str = "block:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 pub(super) fn fixture() -> Fixture {
     let e = Fixture::installed(&["install", "--minimal"]);
@@ -91,6 +91,11 @@ esac
 }
 
 pub(super) fn server(e: &Fixture) -> (Process, String) {
+    let (server, _, token) = server_with_origin(e);
+    (server, token)
+}
+
+pub(super) fn server_with_origin(e: &Fixture) -> (Process, String, String) {
     let mut server = Process(
         e.cli(&e.root)
             .args(["server", "run"])
@@ -107,7 +112,9 @@ pub(super) fn server(e: &Fixture) -> (Process, String) {
     );
     let ready = startup(&mut server);
     assert_eq!(ready["ok"], true, "{ready}");
-    (server, human(e, ready["data"]["origin"].as_str().unwrap()))
+    let origin = ready["data"]["origin"].as_str().unwrap().to_owned();
+    let token = human(e, &origin);
+    (server, origin, token)
 }
 
 fn action(e: &Fixture, token: &str, id: &str, body: &Value, status: u16) -> Value {
@@ -147,11 +154,11 @@ fn runs(e: &Fixture, token: &str) -> Value {
     request(&mut curl(e, SOCKET, "issues/00001/runs"), token, 200)
 }
 
-fn state(e: &Fixture) -> Value {
+pub(super) fn state(e: &Fixture) -> Value {
     serde_json::from_slice(&fs::read(e.root.join("state")).unwrap()).unwrap()
 }
 
-struct Children<'a>(&'a Fixture);
+pub(super) struct Children<'a>(pub &'a Fixture);
 impl Drop for Children<'_> {
     fn drop(&mut self) {
         if let Some(pids) = state(self.0)["pids"].as_array() {

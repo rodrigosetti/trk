@@ -74,7 +74,7 @@ fn settings(s: &EffectiveSettings, root: &Path, blockers: &mut Vec<String>) -> V
         if view.is_some() && selected.is_none() {
             blockers.push(format!("{}: restore missing saved view selected by worker {}", root.display(), name.as_str()));
         }
-        (name, json!({"slots":worker.slots,"query_sha256":digest(worker.query.as_bytes()),
+        (name, json!({"slots":worker.slots,"rex_routing":worker.rex_routing,"query_sha256":digest(worker.query.as_bytes()),
             "view":view.filter(|_| selected.is_some()), "view_sha256":selected.map(|value| &value["sha256"])}))
     }).collect();
     json!({

@@ -37,7 +37,7 @@ trk worker tick backend --json             # fill a named worker's free slots on
 trk worker tick backend --dry-run --json   # read-only selection and occupied-slot diagnostics
 trk worker list --json                    # fleet capacity, selection and independent waiting-queue health
 trk worker status backend --json          # owned issues/states, dispatch history and recovery guidance
-trk worker destination backend --json     # inspect a saved Rex destination without connecting
+trk worker destination backend --json     # inspect routing mode and active fixed binding
 trk run <ID> --dry-run --json             # compact preview: routing, workspace, warnings
 trk run <ID> --dry-run --full --json      # full redacted plan, instructions and briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
@@ -156,9 +156,12 @@ Configuration alone starts nothing; `trk worker tick NAME`
 fills free slots once and never enables the waiting queue or a daemon. Empty or
 full ticks succeed without starting work.
 
-`trk worker destination NAME --repo PATH --json` reads a stored Rex binding.
-Only a human may add `--rebind` from a live pane in the intended session on
-the configured server. Rebinding affects new launches, not retained attempts.
+Rex workers default to the issue's stored primary checkout folder name, or
+`trk-independent`. This uses exact labels and never follows the invoking pane.
+`trk worker destination NAME --repo PATH --json` inspects policy without
+contacting Rex. Only workers with `rex_routing = "fixed"` use a saved session.
+Only a human may `--rebind` from a live pane on the configured server.
+Rebinding and routing changes affect new launches, not retained attempts.
 Never borrow a similarly named profile, worker or destination from another scope.
 
 Humans may opt workers into supervision with `trk worker start NAME...` and disable

@@ -92,6 +92,7 @@
               "query": {"type": ["string","null"]}, "slots": {"type": ["integer","null"]}, "available": {"type": "integer"}, "last_dispatch": {"type": ["string","null"]},
               "owners": {"type": "array", "items": {"type": "object", "required": ["issue","run_id","actor","phase","state"]}},
               "selection": {"type": "object", "properties": {"decision": {"type": "string"}, "issues": {"$ref": "#/components/schemas/Names"}, "error": {"type": ["object","null"]}}},
+              "rex_routing": {"enum": ["repository", "fixed", null]},
               "rex_profiles": {"$ref": "#/components/schemas/Names"}, "destination": {"type": ["object","null"], "properties": {"profile": {"type": ["string","null"]}, "session_id": {"type": "string"}}}
             }}}
           }

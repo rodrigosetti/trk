@@ -2654,12 +2654,23 @@
           "type": "integer",
           "format": "uint",
           "minimum": 1
+        },
+        "rex_routing": {
+          "$ref": "#/$defs/WorkerRexRouting",
+          "default": "repository"
         }
       },
       "additionalProperties": false,
       "required": [
         "query",
         "slots"
+      ]
+    },
+    "WorkerRexRouting": {
+      "type": "string",
+      "enum": [
+        "repository",
+        "fixed"
       ]
     }
   }

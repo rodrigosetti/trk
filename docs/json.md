@@ -723,15 +723,19 @@ the log and previewing selections never start a supervisor or reserve work.
   disposition and delivery), and workers across known checkouts. Owners retain
   capacity while waiting. The selection preview uses the current query, view
   order and remaining capacity; it is not a launch promise.
+  Worker `rex_routing` is `repository` by default, `fixed` for an explicit
+  fixed-session worker, or null without a definition. `destination` does not
+  expose a dormant fixed binding in repository mode.
 - `GET /api/v1/automation/log` returns `text`, the last 32 KiB of shared
   supervisor output. No path or command input is accepted.
 - `POST /api/v1/automation/actions` requires `Idempotency-Key` and a reviewed
   body such as `{"confirmed":true,"revision":"…","control":{"start_queue":{}}}`.
   Use the top-level revision for `start_queue` or `stop_queue`, or the
   worker's own revision and exact `worker` key for `start_worker`,
-  `pause_worker` or `bind_worker`. Binding also requires the selected Rex
-  `profile` and a full `session_id` on its configured server. Pause first.
-  Binding never starts admissions and start never borrows a caller pane.
+  `pause_worker` or `bind_worker`. Binding requires `rex_routing = "fixed"`,
+  the selected Rex `profile` and a full `session_id` on its configured
+  server. Pause first. Binding never starts admissions and a browser start
+  never borrows a caller pane.
 
 Queue start uses the saved watcher options. Stop leaves workers enabled;
 pausing a worker never stops its sessions or the queue. `enabled` confirms
