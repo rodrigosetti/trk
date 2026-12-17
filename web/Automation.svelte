@@ -1,8 +1,10 @@
 <script lang="ts">
   import { automation, control, Rejection, supervisorLog } from './api';
   import { issueLink, timestamp, type Automation, type Failure, type Snapshot, type Worker } from './model';
+  import Queue from './Queue.svelte';
 
-  let { tab, token, actor, route, snapshot, expire }: {
+  let { tab, token, actor, route, snapshot, expire, live }: {
+    live: boolean;
     tab: 'queue' | 'workers'; token: string; actor: string; route: URLSearchParams; snapshot: Snapshot; expire: () => void;
   } = $props();
   const titles = { start_queue: 'Start queue', stop_queue: 'Stop queue', start_worker: 'Start worker', pause_worker: 'Pause worker', bind_worker: 'Bind destination' };
@@ -99,18 +101,18 @@
 </div>
 {#if logs !== undefined}<small>Queue and workers · latest 32 KiB</small><pre>{logs}</pre>{/if}
 {#if notice}<p role="status">{notice}</p>{/if}
-{#if failed}<p role="alert">Could not refresh automation. Check the connection and refresh.</p>
-{:else if data}
-  {#if tab === 'queue'}
-    {@const q = data.queue}
-    <article aria-label="Waiting queue">
-      <div class="relation"><h2>Waiting queue</h2><span class="pill">{q.enabled ? 'enabled' : 'disabled'} · {q.status}</span></div>
+{#snippet refreshError()}
+  <p role="alert">Could not refresh automation. Check the connection and refresh.</p>
+{/snippet}
+{#if tab === 'queue'}
+  <article aria-label="Waiting queue">
+    <Queue {snapshot} {route} {live} schedule={data?.schedule} />
+    {#if failed}{@render refreshError()}
+    {:else if data}
+      {@const q = data.queue}
+      <h3>Runner and controls</h3>
       {#if q.set_at}<small>{q.set_by} · {timestamp(q.set_at)}</small>{/if}
       <p>Runner: {q.runner ? `${q.runner.host ?? 'unknown'} · PID ${q.runner.pid}` : 'none'}<br>Supervisor: {q.supervisor ? `${q.supervisor.host} · PID ${q.supervisor.pid}` : 'none'}</p>
-      {#if q.status === 'down'}<p class="warning">Enabled but down. The local server resumes checks on startup. Check server status and the supervisor log.</p>{/if}
-      {#each q.runner?.running ?? [] as check (check.issue_id)}
-        <p>Checking <a href={issueLink(route, check.issue_id)}>#{check.issue_id}</a>{check.started_at ? ` since ${timestamp(check.started_at)}` : ''}</p>
-      {/each}
       <p>Pause {data.pause} · automatic cleanup {data.no_gc ? 'off' : 'on'}
         {#if q.runner?.last_pass_finished_at}<br>Last pass {timestamp(q.runner.last_pass_finished_at)}{/if}
         {#if q.runner?.next_pass_at}<br>Next pass {timestamp(q.runner.next_pass_at)}{/if}
@@ -120,15 +122,6 @@
         {#if !q.enabled || q.status === 'down'}<button onclick={() => open('start_queue')}>Start queue</button>{/if}
         {#if q.enabled || q.runner}<button class="secondary" onclick={() => open('stop_queue')}>Stop queue</button>{/if}
       </div>
-      <h3>Gate schedule</h3>
-      {#each data.schedule as check (check.wait_id)}
-        <div class="module">
-          <a href={issueLink(route, check.issue)}>#{check.issue} {check.title}</a>
-          <div>{check.gate} · <b>{check.phase}</b></div>
-          {#if check.started_at}Started {timestamp(check.started_at)}{:else if check.next_run_at}Due {timestamp(check.next_run_at)}{/if}
-          <small>Interval {check.interval_seconds}s · timeout {check.timeout_ms / 1000}s</small>
-        </div>
-      {:else}<p class="hint">No named gates waiting. Manual waits never run here.</p>{/each}
       <h3>Recent gate attempts</h3>
       {#each data.attempts as attempt (attempt.attempt_id)}
         {@const result = attempt.result}
@@ -148,8 +141,10 @@
           {#if result?.wake}<p>Delivery: {result.wake.status} · {result.wake.detail}</p>{/if}
         </details>
       {:else}<p class="hint">No attempts recorded.</p>{/each}
-    </article>
-  {:else}
+    {:else}<p>Reading automation…</p>{/if}
+  </article>
+{:else if failed}{@render refreshError()}
+{:else if data}
     <article aria-label="Workers">
       <p class="hint">Waiting sessions retain their slots. Selection previews do not reserve work.</p>
       {#each data.workers as worker (worker.worker)}
@@ -182,7 +177,6 @@
         </div>
       {:else}<p>No workers configured.</p>{/each}
     </article>
-  {/if}
 {:else}<p>Reading automation…</p>{/if}
 
 <dialog bind:this={dialog} aria-labelledby="automation-title" oncancel={event => { if (busy) event.preventDefault(); }}>

@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core';
 
 const [origin, state] = process.argv.slice(2);
 const browser = await chromium.launch({ channel: 'chrome' });
-try {
+trial: try {
   const page = await browser.newPage({ viewport: { width: state === 'down' ? 340 : 1200, height: 850 } });
   page.setDefaultTimeout(6000);
   const errors = [];
@@ -19,6 +19,25 @@ try {
   const panel = name => page.getByRole('article', { name, exact: true });
   const queue = panel('Waiting queue');
   const workers = panel('Workers');
+  await tab('Issues').waitFor();
+  if (state === 'idle' || state === 'capacity' || state === 'recovery') {
+    await tab('Queue').click();
+    const row = id => queue.locator(`li[data-id="${id}"]`);
+    if (state === 'idle') {
+      await queue.getByText('disabled · stopped').waitFor();
+      await queue.getByText(/No named gates waiting/).waitFor();
+      for (const label of ['0 running', '0 blocked', '0 upcoming']) await queue.getByText(label, { exact: true }).waitFor();
+    } else if (state === 'capacity') {
+      await row('00001').getByText(/Global capacity full/).waitFor();
+      await row('00005').getByText(/Earlier contender for/).getByRole('link', { name: '#00001' }).waitFor();
+      await row('00007').getByText(/Due/).waitFor();
+    } else {
+      await row('00001').getByText(/Recovery required/).getByRole('link', { name: '#00006' }).waitFor();
+      await row('00006').getByText('recovery required', { exact: true }).first().waitFor();
+    }
+    assert.deepEqual(errors, []);
+    break trial;
+  }
   const count = state === 'down' ? '0' : '1';
   await tab('Queue').getByText(state, { exact: true }).waitFor();
   await tab('Workers').getByText(count, { exact: true }).waitFor();
@@ -54,6 +73,13 @@ try {
   await queue.locator('pre').filter({ hasText: 'publication' }).waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({ path: new URL(`../target/queue-${state}.png`, import.meta.url).pathname, fullPage: true });
+  await page.route('**/api/v1/automation', route => route.fulfill({ status: 503 }));
+  await page.getByRole('button', { name: 'Refresh automation' }).click();
+  await queue.getByRole('alert').waitFor();
+  await queue.getByText('publish', { exact: true }).waitFor();
+  await page.unroute('**/api/v1/automation');
+  await page.getByRole('button', { name: 'Refresh automation' }).click();
+  await queue.getByRole('alert').waitFor({ state: 'hidden' });
   await page.keyboard.press('w');
   await workers.getByText('paused · disabled').waitFor();
   assert.equal(await queue.count(), 0);

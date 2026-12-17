@@ -844,6 +844,20 @@ gates or cleanup, and do not change queue intent. Use `status` for runner
 health and persisted intent, `schedule` for groups of gates and `locks` to
 diagnose contention. Manual waits never enter the schedule.
 
+In the paired dashboard, open **Queue** to see running, blocked and upcoming
+gates across all repositories, even with board filters applied. The enabled
+setting controls automatic checks; a one-shot pass can be working while
+automation is disabled. Compare global, non-timer and named pool usage. A
+gate can still be blocked by a lock when its pool has room.
+
+Follow an issue or a linked lock holder to inspect the wait. Browser **Back**
+returns to the queue; **Issues** keeps your board filters. Rows update when
+locks or slots change. Elapsed time is not an ETA, and a deadline is the
+earliest scheduled check, not a promised start. If disconnected, the last
+snapshot stays visible until reconnection. Treat recovery warnings as
+uncertain ownership, not free capacity. Read-only sessions can inspect
+progress but cannot operate the queue or read the supervisor log.
+
 ```sh
 trk queue status --json
 trk queue locks --json

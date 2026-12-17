@@ -168,6 +168,7 @@ fn concurrent_reads_keep_cross_repo_holders_fifo_and_capacity_without_dispatch()
         check(&local(&e, "scheduler"), "00001")["admission"]["blockers"][0]["kind"],
         "global_capacity"
     );
+    automation::browser(&e, &origin, "capacity");
     limits(5);
     store.write(OWNER, false, |c| build.release(c)).unwrap();
     let released = local(&e, "scheduler");
@@ -198,4 +199,5 @@ fn concurrent_reads_keep_cross_repo_holders_fifo_and_capacity_without_dispatch()
         "recovery"
     );
     assert_eq!(check(&interrupted, "00001")["admission"]["order"], 1);
+    automation::browser(&e, &origin, "recovery");
 }

@@ -206,7 +206,7 @@ import json, pathlib, sys
 assert sys.argv[1:] == ['api', 'graphql', '--hostname', (pathlib.Path(__file__).resolve().parent / 'hostname').read_text(), '--input', '-']
 p = pathlib.Path(__file__).resolve().parent
 r = json.load(sys.stdin)
-if r['variables'].get('number') == 43:
+if r['variables'].get('number') == 43 or (p / 'hold').exists():
     import time
     with (p / 'slow-read').open('a') as f:
         f.write('entered\n')
@@ -546,6 +546,190 @@ else:
     }
 }
 
+// Browser and provider run only against the independent fixture. A single
+// finite pass, not a supervisor, owns all five due gates.
+#[test]
+fn dashboard_parallel_queue() {
+    if std::env::var_os("TRK_TEST_BROWSER").is_none() {
+        return;
+    }
+    use std::fs;
+    use std::io::Write;
+
+    let f = Fixture::new("github", r#"python3 "$HOME/verify.py""#);
+    let home = f.home.path();
+    let root = f.dir.path();
+    writeln!(
+        fs::OpenOptions::new()
+            .append(true)
+            .open(root.join(".trk/config.toml"))
+            .unwrap(),
+        r#"
+[queue]
+concurrency = 5
+[queue.pools]
+build = 2
+github = 1
+[launcher.profiles.fixture]
+start = ["/usr/bin/true"]
+exists = ["/usr/bin/true", "{{name}}"]
+send = ["/usr/bin/true", "{{name}}", "{{text}}"]"#
+    )
+    .unwrap();
+    fs::write(
+        home.join("verify.py"),
+        r#"from pathlib import Path
+import time
+home = Path.home()
+name = next(n for n in ['second', 'first', 'independent', 'contender'] if Path(n).exists())
+(home / (name + '.entered')).touch()
+deadline = time.monotonic() + 35
+while not (home / (name + '.release')).exists() and not (home / 'finish').exists():
+    assert time.monotonic() < deadline, name
+    time.sleep(0.02)
+"#,
+    )
+    .unwrap();
+    let branch = |repo: &str, name: &str, title: &str, priority: &str, gate: &str| {
+        let path = home.join(repo);
+        if !path.exists() {
+            f.init_repo(&path);
+            fs::write(path.join(".git/info/exclude"), "/.trk/\n").unwrap();
+            fs::create_dir(path.join(".trk")).unwrap();
+            let config = if gate == "local-merged" {
+                "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n"
+            } else {
+                r#"schema = 2
+[imports]
+std = "builtin:standard@1"
+[gates.guarded]
+extends = "std.gates.local-merged"
+locks = ["resource:production_release_artifact_registry_exclusive_publication"]
+[landings.guarded]
+extends = "std.landings.local_merge"
+gate = "gates.guarded"
+[bindings.landing]
+"std.workflows.repository_change" = "landings.guarded"
+"#
+            };
+            fs::write(path.join(".trk/config.toml"), config).unwrap();
+        }
+        let (id, _) = f.claim_branch(&path, name);
+        f.ok(&["edit", &id, "-p", priority, "-t", title]);
+        f.ok(&["wait", &id, "--gate", gate, "--reason", "Land revision"]);
+        id
+    };
+    let first = branch("harbor", "first", "Publish departures", "P0", "guarded");
+    let second = branch("harbor", "second", "Update departures", "P1", "guarded");
+    let contender = branch("inland", "contender", "Publish arrivals", "P2", "guarded");
+    let independent = branch(
+        "routing",
+        "independent",
+        "Land routing fix",
+        "P0",
+        "local-merged",
+    );
+    f.github_snapshot("OPEN", "UNKNOWN", None);
+    fs::write(root.join("bin/hold"), "").unwrap();
+    f.ok(&["edit", &f.id, "-p", "P0", "-t", "Check pull request"]);
+    f.accept_github();
+    let timer = f.deadline_claim();
+    f.ok(&[
+        "wait",
+        &timer,
+        "--gate",
+        "timer",
+        "--param",
+        "after=\"1h\"",
+        "--reason",
+        "Cooldown",
+    ]);
+
+    f.ok(&["server", "start"]);
+    let status = f.ok(&["server", "status"]);
+    let pass = f
+        .command()
+        .args(["queue", "run", "--no-gc", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let browser = Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/queue-smoke.mjs"))
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .args([
+            status["origin"].as_str().unwrap(),
+            &first,
+            &second,
+            &independent,
+            &contender,
+            &f.id,
+            &timer,
+        ])
+        .status();
+    fs::write(home.join("finish"), "").unwrap();
+    fs::write(root.join("bin/release"), "").unwrap();
+    let result = pass.wait_with_output().unwrap();
+    f.ok(&["server", "stop"]);
+    assert!(result.status.success(), "{result:?}");
+    let output: Value = serde_json::from_slice(&result.stdout).unwrap();
+    for row in output["data"]["results"].as_array().unwrap() {
+        assert_eq!(
+            row["result"],
+            if row["issue"] == f.id {
+                "retry"
+            } else {
+                "passed"
+            },
+            "{row}"
+        );
+    }
+    assert!(browser.unwrap().success());
+    for (repo, file) in [
+        ("harbor", "first"),
+        ("harbor", "second"),
+        ("routing", "independent"),
+        ("inland", "contender"),
+    ] {
+        assert!(home.join(repo).join(file).exists());
+    }
+}
+
+impl Fixture {
+    fn deadline_claim(&self) -> String {
+        let timer = self.ok(&[
+            "create",
+            "Deadline",
+            "--type",
+            "research",
+            "--field",
+            "question=when",
+            "--field",
+            "scope=deadline",
+        ])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        self.store()
+            .write(ACTOR, false, |c| {
+                c.claim(
+                    &timer,
+                    ClaimOpts {
+                        terminal: Some("deadline".into()),
+                        launcher: Some("fixture".into()),
+                        host: trk_core::system::hostname().map(str::to_owned),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        timer
+    }
+}
+
 #[test]
 fn server_admits_later_pr_and_timer_while_a_provider_is_blocked() {
     use std::io::Write;
@@ -577,32 +761,7 @@ send_delay = 0"#
     .unwrap();
     let (slow, _) = f.claim_branch(f.dir.path(), "slow");
     let (another, _) = f.claim_branch(f.dir.path(), "another");
-    let timer = f.ok(&[
-        "create",
-        "Deadline",
-        "--type",
-        "research",
-        "--field",
-        "question=when",
-        "--field",
-        "scope=deadline",
-    ])["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    f.store()
-        .write(ACTOR, false, |c| {
-            c.claim(
-                &timer,
-                ClaimOpts {
-                    terminal: Some("deadline".into()),
-                    launcher: Some("fixture".into()),
-                    host: trk_core::system::hostname().map(str::to_owned),
-                    ..Default::default()
-                },
-            )
-        })
-        .unwrap();
+    let timer = f.deadline_claim();
     f.github_snapshot("OPEN", "UNKNOWN", None);
     let block = |id: &str| {
         f.ok(&[
