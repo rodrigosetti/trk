@@ -46,6 +46,13 @@ def digest(path):
     return result.hexdigest()
 
 
+def cargo_install_env(stage):
+    # Cargo checks its install root; only the permanent destination matters to the caller.
+    env = os.environ.copy()
+    env['PATH'] = os.pathsep.join(filter(None, (env.get('PATH'), str(Path(stage) / 'bin'))))
+    return env
+
+
 def retire_hook():
     if not (ROOT / '.git').exists():
         return
@@ -499,7 +506,7 @@ def main():
     binary.parent.mkdir(parents=True, exist_ok=True)
     with exclusive(binary.parent), tempfile.TemporaryDirectory(dir=binary.parent, prefix='.trk-stage.') as stage:
         subprocess.run(['cargo', 'install', '--locked', '--path', 'crates/trk-cli', '--root', stage],
-                       cwd=ROOT, check=True)
+                       cwd=ROOT, check=True, env=cargo_install_env(stage))
         candidate = Path(stage) / 'bin/trk'
         version = subprocess.check_output([candidate, '--version'], text=True).strip()
         print(f'Candidate: {version}', flush=True)

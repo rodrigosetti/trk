@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 import install_source as installer
@@ -81,6 +82,12 @@ class SourceInstall(unittest.TestCase):
         self.tool(self.tools / 'cargo', '''
 [ "$1 $2 $3 $4 $5" = "install --locked --path crates/trk-cli --root" ]
 [ "$6" != "$CARGO_HOME" ]
+case ":$PATH:" in
+    *":$6/bin:"*) ;;
+    *) echo "warning: be sure to add $6/bin to your PATH" >&2 ;;
+esac
+echo "Installing trk" >&2
+echo "warning: unrelated Cargo warning" >&2
 mkdir -p "$6/bin"
 cp "$HOME/candidate" "$6/bin/trk"
 ''')
@@ -103,6 +110,10 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.diagnostics = []
         self.risks = []
         self.output = io.StringIO()
+        self.error_bytes = io.BytesIO()
+        self.errors = io.TextIOWrapper(self.error_bytes, encoding='utf-8', write_through=True)
+        self.addCleanup(self.errors.close)
+        self.cargo_output = self.root / 'cargo-output'
 
     def git(self, *args):
         subprocess.run(['git', '-C', self.repo, *args], check=True)
@@ -120,6 +131,9 @@ cp "$HOME/candidate" "$6/bin/trk"
     def run_command(self, argv, **kwargs):
         # Keep real file replacement, backup and version invocations;
         # model only the service protocol. Never issue a real lifecycle action.
+        if argv[0] == 'cargo':
+            with self.cargo_output.open('w') as output:
+                return RUN(argv, stderr=output, **kwargs)
         if Path(argv[0]).name != 'trk' or '--json' not in argv:
             return RUN(argv, **kwargs)
         self.assertEqual(os.environ['TRK_HOME'], str(self.tracker))
@@ -223,8 +237,16 @@ cp "$HOME/candidate" "$6/bin/trk"
     def install(self, *options, answers=('upgrade', 'restart')):
         with patch.object(installer, 'ROOT', self.repo), patch.object(sys, 'argv', ['install.sh', *options]), \
                 patch.object(sys.stdin, 'isatty', return_value=True), patch('builtins.input', side_effect=answers), \
-                patch.object(subprocess, 'run', self.run_command), redirect_stdout(self.output):
+                patch.object(subprocess, 'run', self.run_command), redirect_stdout(self.output), \
+                redirect_stderr(self.errors):
             installer.main()
+
+    def assert_cargo_path_advice_suppressed(self):
+        output = self.cargo_output.read_text()
+        self.assertNotIn('be sure to add', output)
+        self.assertIn('Installing trk', output)
+        self.assertIn('warning: unrelated Cargo warning', output)
+        self.assertEqual(os.environ['PATH'], self.env['PATH'])
 
     def test_new_binary_does_not_initialize_a_tracker(self):
         os.environ['CARGO_INSTALL_ROOT'] = str(self.root / 'bin root')
@@ -232,6 +254,17 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.assertTrue((self.root / 'bin root/bin/trk').is_file())
         self.assertFalse(self.tracker.exists())
         self.assertIn('trk install', self.output.getvalue())
+        self.assert_cargo_path_advice_suppressed()
+        self.assertIn(f'Warning: put {self.root / "bin root/bin"} first on PATH'.encode(),
+                      self.error_bytes.getvalue())
+
+    def test_cargo_failure_preserves_diagnostic_and_does_not_install(self):
+        self.tool(self.tools / 'cargo', 'echo "error: build failed" >&2; exit 42')
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.install()
+        self.assertEqual(failure.exception.returncode, 42)
+        self.assertIn('error: build failed', self.cargo_output.read_text())
+        self.assertFalse(self.binary.exists())
 
     def test_cutover_order_backup_and_exact_restoration(self):
         self.existing()
@@ -315,6 +348,8 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.existing()
         self.server = False
         self.install()
+        self.assert_cargo_path_advice_suppressed()
+        self.assertNotIn(b'first on PATH', self.error_bytes.getvalue())
         self.assertFalse(self.server)
         self.assertTrue(self.queue and self.workers[REPO])
         self.assertFalse(any(' start' in c or ' stop' in c for c in self.commands))
