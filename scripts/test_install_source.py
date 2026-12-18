@@ -1,6 +1,6 @@
 """Exercise the attended installer with private Git, Cargo and tracker homes."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 import fcntl
 import hashlib
 import io
@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 import install_source as installer
