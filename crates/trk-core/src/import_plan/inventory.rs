@@ -19,6 +19,40 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    /// Check durable ownership on an admitted installation snapshot, without
+    /// opening a scheduler or requiring the new schema. Unlike import, an
+    /// in-place upgrade preserves enabled automation and its destinations.
+    ///
+    /// # Errors
+    /// Fails if any activity evidence cannot be read.
+    pub fn upgrade_blockers(db: &Connection) -> Result<Vec<String>> {
+        let mut blockers = Vec::new();
+        for &(reason, sql) in OWNERS.iter().chain(UNFINISHED) {
+            if db.prepare(sql)?.exists([])? {
+                blockers.push(reason.to_owned());
+            }
+        }
+        let sessions = format!(
+            "SELECT 1 FROM claim c JOIN actor a ON a.id=c.actor JOIN issue i ON i.id=c.issue_id
+             WHERE {} AND a.kind='agent'",
+            crate::store::SESSION_CLAIM_FILTER
+        );
+        if db.prepare(&sessions)?.exists([])? {
+            blockers.push("agent session".into());
+        }
+        if db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? == 30 {
+            if db
+                .prepare("SELECT 1 FROM sqlite_schema WHERE name='queue_execution' COLLATE NOCASE")?
+                .exists([])?
+            {
+                blockers.push("unexpected queue_execution before migration".into());
+            }
+        } else if db.prepare("SELECT 1 FROM queue_execution")?.exists([])? {
+            blockers.push("queue execution".into());
+        }
+        Ok(blockers)
+    }
+
     /// Both installations must be quiescent. Report even expired ownership:
     /// examining a copy neither sweeps leases nor proves a process is gone.
     ///
@@ -46,7 +80,12 @@ impl Inventory {
                 blockers.push(format!("queue execution: {id}"));
             }
         }
-        for &(reason, sql) in BLOCKER_QUERIES {
+        for &(reason, sql) in OWNERS
+            .iter()
+            .chain(ENABLED)
+            .chain(UNFINISHED)
+            .chain(BLOCKER_QUERIES)
+        {
             for key in strings(db, sql)? {
                 blockers.push(format!("{reason}: {key}"));
             }
@@ -219,41 +258,47 @@ fn validate_history(db: &Connection, installation: bool, blockers: &mut Vec<Stri
     Ok(())
 }
 
-const BLOCKER_QUERIES: &[(&str, &str)] = &[
-            (
-                "live claim",
-                "SELECT issue_id || ' by ' || actor FROM claim WHERE released_at IS NULL",
-            ),
-            (
-                "live run",
-                "SELECT id || ' (' || phase || ')' FROM run WHERE ended_at IS NULL",
-            ),
-            (
-                "recoverable session",
-                "SELECT run_id FROM run_session WHERE revoked=0 AND pid IS NOT NULL",
-            ),
-            (
-                "active worker attempt",
-                "SELECT id FROM worker_attempt WHERE phase <> 'ended'",
-            ),
-            ("queue lock", "SELECT CAST(pid AS TEXT) FROM check_lock"),
-            ("GC reservation", "SELECT issue_id FROM gc_reservation"),
-            (
-                "queue observer",
-                "SELECT CAST(pid AS TEXT) FROM check_watch",
-            ),
-            (
-                "queue supervisor",
-                "SELECT 'registered' FROM queue_supervisor WHERE supervisor IS NOT NULL",
-            ),
-            (
-                "enabled queue",
-                "SELECT 'disable before cutover' FROM queue_setting WHERE enabled",
-            ),
-            (
-                "enabled worker",
-                "SELECT name FROM worker_setting WHERE enabled",
-            ),
+const OWNERS: &[(&str, &str)] = &[
+    (
+        "live claim",
+        "SELECT issue_id || ' by ' || actor FROM claim WHERE released_at IS NULL",
+    ),
+    (
+        "live run",
+        "SELECT id || ' (' || phase || ')' FROM run WHERE ended_at IS NULL",
+    ),
+    (
+        "recoverable session",
+        "SELECT run_id FROM run_session WHERE revoked=0 AND pid IS NOT NULL",
+    ),
+    (
+        "active worker attempt",
+        "SELECT id FROM worker_attempt WHERE phase <> 'ended'",
+    ),
+    ("queue lock", "SELECT CAST(pid AS TEXT) FROM check_lock"),
+    ("GC reservation", "SELECT issue_id FROM gc_reservation"),
+    (
+        "queue observer",
+        "SELECT CAST(pid AS TEXT) FROM check_watch",
+    ),
+    (
+        "queue supervisor",
+        "SELECT 'registered' FROM queue_supervisor WHERE supervisor IS NOT NULL",
+    ),
+];
+
+const ENABLED: &[(&str, &str)] = &[
+    (
+        "enabled queue",
+        "SELECT 'disable before cutover' FROM queue_setting WHERE enabled",
+    ),
+    (
+        "enabled worker",
+        "SELECT name FROM worker_setting WHERE enabled",
+    ),
+];
+
+const UNFINISHED: &[(&str, &str)] = &[
             (
                 "pending launcher binding",
                 "SELECT owner_run FROM rex_binding WHERE session_id IS NULL",
@@ -284,6 +329,9 @@ const BLOCKER_QUERIES: &[(&str, &str)] = &[
                 "claim/state mismatch",
                 "SELECT id FROM issue i WHERE (state='claimed') <> (SELECT count(*) FROM claim WHERE issue_id=i.id AND released_at IS NULL)",
             ),
+];
+
+const BLOCKER_QUERIES: &[(&str, &str)] = &[
             (
                 "run/claim authority mismatch",
                 "SELECT r.id FROM run r JOIN claim c ON c.id=r.current_claim WHERE c.issue_id<>r.issue_id OR c.actor<>r.actor OR c.run_id IS NOT r.id OR c.authority_generation IS NOT r.authority_generation OR (r.phase IN ('reserved','launching','started')) <> (c.released_at IS NULL)",

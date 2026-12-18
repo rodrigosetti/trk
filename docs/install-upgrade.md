@@ -357,23 +357,61 @@ Keep other clients out until finished. Do not use a direct `cargo install
    uncommitted files, untouched at their existing paths. Use a separate
    [full offline backup](#stop-and-back-up) if you need to recover from loss of
    the home or worktrees. While offline, inspect `review.json`, including the
-   database, activity, resources and representative plans. Don't
+   database, `offline_blockers`, activity, resources and representative plans. Don't
    run ordinary commands such as `whoami` or `worker list` during review. Compare
    trusted contexts, defaults and launcher profiles against your prior plans.
-   Only type `upgrade` if compatible. Pending storage changes, unresolved plans
-   or unknown sources require the manual procedure. No semantic migration is
-   accepted. Active claims, sessions, launches, queue owners or locks block cutover.
-3. After replacement the script runs plain `trk install` to **refresh shared
-   guidance**, not reinitialize or rewrite settings. It preserves custom skills
-   and links; inspect warnings and [refresh stale guidance](#refreshing-stale-generated-guidance)
+   Only type `upgrade` if compatible. A supported SQLite migration (including
+   **30 → 31**) is part of this confirmation. The script checks durable owners
+   and unfinished effects on a private, unmigrated snapshot while both listeners
+   are fenced. A null `activity` is **not** clearance. Unresolved plans, changed
+   inputs, unknown sources or unsupported storage stop the upgrade. No semantic
+   migration is accepted.
+3. After replacement the script runs plain `trk install` offline to apply the
+   storage plan and refresh shared guidance. It checks `install.json` and a
+   fresh `after.json` for the same home, existing data, unchanged configuration,
+   current storage and preserved automation intent. For migrations it also
+   compares the new automatic snapshot in `backups/` and migrated rows with
+   the manual database backup. Keep both. It preserves custom skills and links;
+   inspect warnings and [refresh stale guidance](#refreshing-stale-generated-guidance)
    separately. For a previously running server, type `restart` only when ready
    for enabled workers and gates (including merges) to run immediately. The
    server owns resumption. Pair dashboards again after restart.
 
-**Source recovery:** if interrupted, read `.trk-upgrade-pending` beside the
-destination executable for the recovery directory. Keep it private. Check
-`intent.json` against `--version` and `server status` in the same home.
-Do not use ordinary reads until it is safe for automation to run. Before replacement
+**Source recovery:** if interrupted, keep `.trk-upgrade-pending` beside the
+destination executable and the private directory it names. Never delete the
+marker to force a retry. Check `intent.json` against `--version` and `server
+status` in the same home. Do not use ordinary reads until it is safe for
+automation to run.
+
+**Retrying the interrupted 30 → 31 source upgrade:** after the fix lands and
+the last session and landing have finished, exclude other installers, clients
+and new admissions. From the updated primary checkout in a human terminal:
+
+```sh
+export TRK_HOME="$HOME/.trk"  # use your original absolute path if different
+old="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/trk"
+command -v trk
+"$old" --version
+"$old" server status --json
+```
+
+Require the original destination, matching old build (for example `9f8145e057`,
+protocol 3, storage 30), queue and worker intent. Leave the marker and prior
+backup in place. Run `./install.sh`. It checks the archived binary, checksums,
+home, intent and pre-replacement review, then takes a **new** backup and review.
+The old pending review was refused before replacement; it never authorizes
+apply. Check the new directory and `review.json` (`30 → 31`, supported, no
+admission error, `offline_blockers: []`, no unexpected plan changes). Type
+`upgrade`, then `restart` only after successful verification if prompted.
+An already stopped server stays stopped. Check `"$old" server status --json`
+at the same destination for storage 31 and original intent. If running,
+check `trk queue status --json` and `trk worker list --json`. No separate
+migration, queue enable or worker enable is needed.
+
+**If refused:** a missing `install.json` alone does not prove a safe retry.
+An active installer, incomplete or mismatched evidence, `publishing` or an
+install receipt requires investigation. Check both directories if the new
+one contains `previous-pending`. Before replacement
 use the old CLI; afterward use the new one. For exit 4 or an unknown owner,
 recover its exact matching build and use that build's `server status`, `server
 logs` and `server stop`; never kill a PID or delete runtime files. Resolve active
@@ -1128,7 +1166,8 @@ absolute checkout, session and automation paths pointing at real resources.
 | Starting point | Safe route |
 | --- | --- |
 | Project release `v0.1.0` (SQLite 28), other project databases through 29 | Keep original binary and selectors. Use the [offline import runbook](#human-cutover-runbook), not `install` in that directory. |
-| Pre-server per-user `928e9e0` or first dashboard `7ff7194` (SQLite 30, JSON 12) | Manual drain and offline `install` below. The attended source installer requires an existing compatible lifecycle and current storage. |
+| Pre-server per-user `928e9e0` or first dashboard `7ff7194` (SQLite 30, JSON 12) | Manual drain and offline `install` below. The attended source installer requires a compatible server lifecycle. |
+| Per-user SQLite 30 with matching server lifecycle (e.g. `9f8145e057`) | [Attended source upgrade and interrupted upgrade recovery](#source--cargo-installation) for source installs; otherwise use the manual path. |
 | Current per-user SQLite 31 | Review configuration and exact binary compatibility too. Use the manual path or [attended source upgrade](#source--cargo-installation), not both. |
 
 1. **Drain with the original tools.** Follow [Stop and back up](#stop-and-back-up).
@@ -1331,7 +1370,10 @@ files. Unsupported configuration remains unsupported. JSON includes
 from database readiness.
 For current storage, `activity` reports claimed issues, sessions, outstanding
 worker attempts and queue ownership/lock indicators from the private snapshot.
-It is null for other storage states. This is a point-in-time check, not a lock.
+It is null for other storage states. For admitted current **and pending** storage,
+`offline_blockers` lists durable ownership, unfinished effects and inconsistent
+claim state independently of the scheduler; it is null on admission failure.
+Enabled automation alone is not activity. This is a point-in-time check, not a lock.
 An available-source report supplies an install command as an argument array, not
 an instruction to execute automatically. Review configuration errors before applying.
 The preview neither stops writers nor replaces the [full backup](#stop-and-back-up).

@@ -1,12 +1,15 @@
 """Attended source install. Never run the candidate against a live old owner."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import fcntl
 import hashlib
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -21,6 +24,12 @@ DRAIN = ('Finish active/waiting sessions and resolve uncertain launches, deliver
          'stop remote/foreground watchers on their hosts. Do not kill processes or clear locks.')
 OWNER = ('Recover the matching old executable at the original destination and check '
          'server status/logs with it. Do not replace an unknown owner or reseed the home.')
+RECOVERY = ('Unfinished upgrade: keep the marker, binaries and recovery directories. '
+            'Inspect intent.json, review.json, storage and the compatible server status; '
+            'see docs/install-upgrade.md (source recovery).')
+INCOMPATIBLE = ('Incomplete or incompatible upgrade. Follow docs/install-upgrade.md; '
+                'no migration accepted.')
+CHANGED = 'Reviewed inputs changed; keep the old binary and review again.'
 
 
 def require(condition, message):
@@ -93,6 +102,19 @@ def check_live(binary, home):
 
 
 @contextmanager
+def exclusive(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(f'Another installer owns {path}. {RECOVERY}') from error
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def offline(home):
     # Socket::bind takes an exclusive flock on each listener directory. Shared
     # locks fence both demand launch and foreground owners without faking a
@@ -124,29 +146,129 @@ def backup(binary, home, archive):
     with tarfile.open(archive_path, 'w:gz', compresslevel=6) as tar:
         tar.add(home, arcname=home.name, filter=exclude_worktrees)
     subprocess.run(['tar', '-tzf', archive_path], stdout=subprocess.DEVNULL, check=True)
-    files = [archive / 'trk', archive / 'intent.json', database, archive_path]
-    hashes = ''.join(f'{digest(path)}  {path.name}\n' for path in files)
+    hashes = checksums(archive)
     (archive / 'SHA256SUMS').write_text(hashes)
     print(hashes)
+    return hashes
 
 
-def review(candidate, home, archive, save=True):
-    report = archive / 'review.json'
-    preview = cli(candidate, 'upgrade', save=report if save else None)
-    if save:
-        print(f'Review {report} (database, resources, effective plans and authority).')
+def checksums(archive):
+    return ''.join(f'{digest(archive / name)}  {name}\n'
+                   for name in ('trk', 'intent.json', 'tracker.sqlite', 'home.tar.gz'))
+
+
+def validate(preview, home):
+    db = preview['database']
+    pending = db['status'] == 'pending'
     semantic = preview['semantic_migration']
+    config = semantic['candidate']
     require(preview['read_only'] is True and preview['home'] == str(home)
-            and preview['database']['status'] == 'current' and preview['apply']['supported'] is True
+            and preview['apply']['supported'] is True and db['admission_error'] is None
+            and db['backup_required'] is pending
+            and db['current_version'] >= db['minimum_supported_version']
+            and ((pending and db['current_version'] < db['target_version']
+                  and db['pending_migrations'] == db['target_version'] - db['current_version']
+                  and db['backup_directory'] == str(home / 'backups'))
+                 or (db['status'] == 'current' and db['current_version'] == db['target_version']
+                     and db['pending_migrations'] == 0))
             and preview['resources']['status'] == 'available'
-            and semantic['status'] == 'review_required' and semantic['candidate']['diagnostics'] == []
-            and all(t['new']['status'] == 'available' and not t['changes'] and not t['risks']
-                    for t in semantic['types']),
-            'Incomplete or incompatible upgrade. Follow docs/install-upgrade.md; no migration accepted.')
+            and semantic['status'] == 'review_required' and config['diagnostics'] == []
+            and config['input'] is None and config['mappings'] == []
+            and isinstance(config['config_toml'], str)
+            and config['config_toml'].encode() == (home / 'config.toml').read_bytes()
+            and all(semantic[key]['old'] == semantic[key]['new']
+                    for key in ('default_type', 'default_type_without_repository'))
+            and all(t['old']['status'] == t['new']['status'] == 'available'
+                    and t['changes'] == [] and t['risks'] == [] for t in semantic['types']),
+            INCOMPATIBLE)
+
+
+def previous_attempt(pending, home, binary):
+    # Older installers stopped unconditionally on a pending database. A
+    # current-schema legacy review, or missing install.json alone, proves nothing.
+    if not os.path.lexists(pending):
+        return None
+    try:
+        require(pending.is_file() and not pending.is_symlink(), RECOVERY)
+        archive = Path(pending.read_text())
+        require(archive.parent == Path(os.environ['HOME']) and archive.name.startswith('trk-before-upgrade.')
+                and not archive.is_symlink() and archive.is_dir() and not archive.stat().st_mode & 0o077
+                and all(p.is_file() and not p.is_symlink() for p in archive.iterdir())
+                and not any((archive / name).exists() for name in ('publishing', 'install.json', 'after.json'))
+                and checksums(archive) == (archive / 'SHA256SUMS').read_text()
+                and digest(binary) == digest(archive / 'trk'), RECOVERY)
+        saved = json.loads((archive / 'intent.json').read_bytes())
+        envelope = json.loads((archive / 'review.json').read_bytes())
+        preview = envelope['data']
+        validate(preview, home)
+        seal = archive / 'review.sha256'
+        require(envelope['ok'] is True and saved['socket'] == str(home / 'server/api.sock')
+                and isinstance(saved['running'], bool)
+                and saved['storage'] == preview['database']['current_version']
+                and (seal.read_text() == digest(archive / 'review.json') if seal.exists()
+                     else preview['database']['status'] == 'pending' and preview['activity'] is None),
+                RECOVERY)
+        print(f'Pre-replacement evidence: {archive}. Keeping it; taking a fresh backup and review.')
+        return archive, saved
+    except (OSError, RuntimeError, KeyError, TypeError, ValueError) as error:
+        raise RuntimeError(f'{RECOVERY} See {pending}.') from error
+
+
+def review(candidate, home, save=None):
+    preview = cli(candidate, 'upgrade', save=save)
+    validate(preview, home)
+    # Pending storage has no scheduler projection. The independent inventory
+    # reads the unmigrated snapshot (also when the old CLI predates activity).
+    blockers = preview.get('offline_blockers')
+    require(blockers == [], f'Offline blockers: {blockers}. {DRAIN}')
     activity = preview['activity']
-    require(activity['claimed'] == activity['sessions'] == activity['worker_attempts'] == 0
-            and activity['queue_locked'] is False and activity['queue_active'] is False, DRAIN)
-    return semantic['identities']['artifact_sha256']
+    if activity is not None or preview['database']['status'] == 'current':
+        require(activity is not None and activity['claimed'] == activity['sessions']
+                == activity['worker_attempts'] == 0 and activity['queue_locked'] is False
+                and activity['queue_active'] is False, DRAIN)
+    return preview
+
+
+def snapshots(home):
+    directory = home / 'backups'
+    require(not directory.is_symlink(), 'Refusing linked migration backup directory.')
+    return {p for p in directory.glob('trk.db.migration-*.db')
+            if re.fullmatch(r'trk\.db\.migration-[0-9]{20}-[0-9a-f]{16}\.db', p.name)}
+
+
+def verify_migration(home, archive, previous, plan):
+    added = snapshots(home) - previous
+    message = 'Missing or inconsistent automatic migration backup or data. Keep the server stopped.'
+    require(len(added) == 1, message)
+    automatic = added.pop()
+    # VACUUM INTO can change page layout and implicit rowids. Compare stored
+    # values in table scan order, including history and per-worker settings.
+    with ExitStack() as stack:
+        def connect(path):
+            require(path.is_file() and not path.is_symlink(), message)
+            # A read-only SQLite connection can still need writable shared
+            # memory for WAL. Only inspect immutable, checkpointed files.
+            for suffix in ('-wal', '-journal'):
+                sidecar = path.with_name(path.name + suffix)
+                require(not sidecar.is_symlink() and (not sidecar.exists() or not sidecar.stat().st_size),
+                        f'Uncheckpointed {path}; keep the server stopped and inspect recovery evidence.')
+            uri = path.as_uri() + '?mode=ro&immutable=1'
+            return stack.enter_context(closing(sqlite3.connect(uri, uri=True)))
+
+        manual = connect(archive / 'tracker.sqlite')
+        snapshot = connect(automatic)
+        installed = connect(home / 'trk.db')
+        for db in (manual, snapshot):
+            require(db.execute('PRAGMA user_version').fetchone() == (plan['current_version'],), message)
+        require(installed.execute('PRAGMA user_version').fetchone() == (plan['target_version'],), message)
+        tables = "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"
+        require(manual.execute(tables).fetchall() == snapshot.execute(tables).fetchall(), message)
+        for name, in manual.execute(tables):
+            sql = 'SELECT * FROM "' + name.replace('"', '""') + '" NOT INDEXED'
+            require(all(a == b == c for a, b, c in zip_longest(
+                manual.execute(sql), snapshot.execute(sql), installed.execute(sql))), message)
+    print(f'Verified automatic pre-migration backup: {automatic}')
+    return automatic
 
 
 def verify_intent(state, before):
@@ -184,7 +306,15 @@ def verify_version(binary, version):
 
 
 def upgrade(binary, candidate, home, pending, version):
+    prior = previous_attempt(pending, home, binary)
+    original = digest(binary)
+    staged = digest(candidate)
     before = status(binary, home)
+    if prior:
+        _, saved = prior
+        require(all(before[key] == saved[key] for key in ('binary', 'protocol', 'storage', 'installation'))
+                and (saved['running'] or not before['running']), RECOVERY)
+        verify_intent(before, saved)
     if before['running']:
         check_live(binary, home)
     config = digest(home / 'config.toml')
@@ -192,31 +322,67 @@ def upgrade(binary, candidate, home, pending, version):
     print(f'Private recovery directory: {archive}', flush=True)
     shutil.copy2(binary, archive / 'trk')
     (archive / 'intent.json').write_text(json.dumps(before, indent=2))
-    # Remember whether to start the server even if the upgrade is interrupted.
-    with pending.open('x') as marker:
-        marker.write(str(archive))
+    # Keep an uninterrupted chain to the prior evidence, including on failure.
+    if prior:
+        (archive / 'previous-pending').write_text(str(prior[0]))
+    else:
+        with pending.open('x') as marker:
+            marker.write(str(archive))
     try:
         if before['running']:
             cli(binary, 'server', 'stop')
         with offline(home):
-            require(not status(binary, home)['running'], OWNER)
-            backup(binary, home, archive)
-            reviewed = review(candidate, home, archive)
-            require(input('Check compatibility. Type upgrade to replace trk: ') == 'upgrade',
+            stopped = status(binary, home)
+            require(not stopped['running'] and stopped['storage'] == before['storage'], OWNER)
+            verify_intent(stopped, before)
+            # `backup` opens the old writable store. Never let it migrate.
+            old = cli(binary, 'upgrade')
+            require(old['read_only'] is True and old['home'] == str(home)
+                    and old['database']['status'] == 'current'
+                    and old['database']['current_version'] == before['storage'], OWNER)
+            hashes = backup(binary, home, archive)
+            report = archive / 'review.json'
+            reviewed = review(candidate, home, report)
+            db = reviewed['database']
+            require(db['current_version'] == before['storage'], OWNER)
+            migrating = db['backup_required']
+            previous = snapshots(home) if migrating else None
+            report_hash = digest(report)
+            (archive / 'review.sha256').write_text(report_hash)
+            print(f"Review {report} (SQLite {db['current_version']} -> {db['target_version']}, "
+                  "offline blockers, resources, effective plans and authority).")
+            require(input('Type upgrade to replace trk and apply the reviewed storage plan: ') == 'upgrade',
                     'Cancelled; old binary retained.')
-            require(digest(binary) == digest(archive / 'trk'), OWNER)
-            require(digest(home / 'config.toml') == config
-                    and review(candidate, home, archive, save=False) == reviewed,
-                    'Reviewed inputs changed; keep the old binary and review again.')
+            require(digest(binary) == original == digest(archive / 'trk') and digest(candidate) == staged
+                    and digest(home / 'config.toml') == config and digest(report) == report_hash
+                    and checksums(archive) == hashes == (archive / 'SHA256SUMS').read_text()
+                    and (not migrating or snapshots(home) == previous)
+                    and review(candidate, home) == reviewed, CHANGED)
+            require(not pending.is_symlink() and pending.read_text() == str(prior[0] if prior else archive),
+                    RECOVERY)
+            if prior:
+                replacement = candidate.with_name('pending')
+                replacement.write_text(str(archive))
+                os.replace(replacement, pending)
+            (archive / 'publishing').touch(exist_ok=False)
             os.replace(candidate, binary)
             verify_version(binary, version)
-            print(f'Replaced {binary}; refreshing shared guidance.', flush=True)
+            print(f'Replaced {binary}; applying offline install.', flush=True)
             result = cli(binary, 'install', save=archive / 'install.json')
-            require(result['home'] == str(home) and result['db_created'] is False
-                    and digest(home / 'config.toml') == config,
+            require(result['home'] == str(home) and result['db'] == str(home / 'trk.db')
+                    and result['db_created'] is False and digest(home / 'config.toml') == config,
                     'Unexpected installation change; inspect backup before continuing.')
             for warning in result['warnings']:
                 print(warning, file=sys.stderr)
+            after = review(binary, home, archive / 'after.json')
+            identities = reviewed['semantic_migration']['identities']
+            require(after['database']['status'] == 'current'
+                    and after['database']['current_version'] == db['target_version']
+                    and all(after['semantic_migration']['identities'][key] == identities[key]
+                            for key in ('issues_sha256', 'files')), 'Storage, data or configuration changed.')
+            if migrating:
+                automatic = verify_migration(home, archive, previous, db)
+                backup_hash = digest(automatic)
             state = status(binary, home)
             require(not state['running'], 'Unexpected server during offline installation.')
             verify_intent(state, before)
@@ -224,10 +390,15 @@ def upgrade(binary, candidate, home, pending, version):
             if before['running']:
                 require(input('Enabled work may run immediately. Type restart to start the server: ') == 'restart',
                         'Server left stopped.')
+                require(digest(binary) == staged and (not migrating or digest(automatic) == backup_hash)
+                        and not pending.is_symlink() and pending.read_text() == str(archive)
+                        and review(binary, home) == after,
+                        'Installation changed before restart; server left stopped.')
         if before['running']:
             restart(binary, home, before)
         else:
             print('Server left stopped. Ordinary reads may start enabled automation.')
+        require(not pending.is_symlink() and pending.read_text() == str(archive), RECOVERY)
         pending.unlink()
     finally:
         if pending.exists():
@@ -255,7 +426,6 @@ def main():
     binary = Path(os.environ.get('CARGO_INSTALL_ROOT', cargo)).resolve() / 'bin' / 'trk'
     pending = binary.with_name('.trk-upgrade-pending')
     print(f'TRK_HOME={home}\nDestination: {binary}', flush=True)
-    require(not pending.exists(), f'Unfinished upgrade: see {pending} and docs/install-upgrade.md.')
     require(not binary.is_symlink() and not (binary.parent / '.trk-package').exists(),
             'Use the original channel for linked or packaged executables.')
     require(not user.resolve().is_relative_to(home) and not binary.is_relative_to(home),
@@ -267,16 +437,20 @@ def main():
                 'Partial or legacy home. Preserve it for offline recovery or import.')
         require(binary.is_file() and os.access(binary, os.X_OK), OWNER)
     else:
+        require(not os.path.lexists(pending), RECOVERY)
         require(not binary.exists(), 'Existing binary but empty tracker. Check TRK_HOME before replacing anything.')
     binary.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=binary.parent, prefix='.trk-stage.') as stage:
+    with exclusive(binary.parent), tempfile.TemporaryDirectory(dir=binary.parent, prefix='.trk-stage.') as stage:
         subprocess.run(['cargo', 'install', '--locked', '--path', 'crates/trk-cli', '--root', stage],
                        cwd=ROOT, check=True)
         candidate = Path(stage) / 'bin/trk'
         version = subprocess.check_output([candidate, '--version'], text=True).strip()
         print(f'Candidate: {version}', flush=True)
         if existing:
-            upgrade(binary, candidate, home, pending, version)
+            # Serialize even two Cargo destinations targeting one tracker.
+            # home-version is reserved for trk's shared maintenance lock.
+            with exclusive(home / 'config.toml'):
+                upgrade(binary, candidate, home, pending, version)
         else:
             os.link(candidate, binary)
             verify_version(binary, version)
@@ -290,5 +464,5 @@ if __name__ == '__main__':
     try:
         main()
     except (OSError, RuntimeError, subprocess.CalledProcessError, KeyError, TypeError, ValueError,
-            EOFError, KeyboardInterrupt) as error:
+            sqlite3.Error, EOFError, KeyboardInterrupt) as error:
         sys.exit(f'Installation stopped: {error}')

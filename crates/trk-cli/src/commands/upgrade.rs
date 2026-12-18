@@ -241,10 +241,16 @@ fn inspect(loc: &Location, selected: Option<&Source>, candidate: Option<&Path>) 
     let activity = (status == "current")
         .then(|| activity(&database))
         .transpose()?;
+    // Ordinary activity needs the current scheduler schema. Check durable
+    // ownership separately, even on a pending, unmigrated snapshot.
+    let offline_blockers = admission
+        .is_ok()
+        .then(|| trk_core::import_plan::Inventory::upgrade_blockers(&conn))
+        .transpose()?;
     let data = json!({
         "read_only": true, "home": loc.home.dir, "dir": loc.home.dir,
         "install_source": provenance, "selected_source": selected,
-        "activity": activity,
+        "activity": activity, "offline_blockers": offline_blockers,
         "database": {"current_version": current, "target_version": target, "minimum_supported_version": minimum, "pending_migrations": pending, "status": status,
             "admission_error": admission.as_ref().err().map(trk_core::Error::to_json),
             "backup_required": backup_required, "backup_directory": loc.home.dir.join("backups"),
