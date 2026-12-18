@@ -174,15 +174,34 @@ pub struct CheckSection {
     pub gc_grace: String,
 }
 
+// The compiler verifies each capacity when evaluating the constant.
+#[allow(
+    clippy::expect_used,
+    reason = "a zero built-in capacity fails compilation, not execution"
+)]
+pub(crate) const DEFAULT_POOLS: [(&str, std::num::NonZeroUsize); 3] = [
+    (
+        "build",
+        std::num::NonZeroUsize::new(2).expect("positive build capacity"),
+    ),
+    (
+        "github",
+        std::num::NonZeroUsize::new(4).expect("positive GitHub capacity"),
+    ),
+    (
+        "production",
+        std::num::NonZeroUsize::new(2).expect("positive production capacity"),
+    ),
+];
+
 impl Default for CheckSection {
     fn default() -> Self {
         CheckSection {
             concurrency: 8,
-            pools: BTreeMap::from([
-                ("build".into(), 2),
-                ("github".into(), 4),
-                ("production".into(), 2),
-            ]),
+            pools: DEFAULT_POOLS
+                .into_iter()
+                .map(|(name, limit)| (name.into(), limit.get()))
+                .collect(),
             interval: default_check_interval(),
             timeout: default_check_timeout(),
             max_wakes: default_max_wakes(),
@@ -288,6 +307,9 @@ impl ConfigDir {
 }
 
 /// Parse a duration like `30m`, `2h`, `90s`, `1d`.
+///
+/// # Errors
+/// Rejects invalid numbers, unknown units and durations that overflow seconds.
 pub fn parse_duration(s: &str) -> Result<jiff::SignedDuration> {
     let s = s.trim();
     let bad = || {
@@ -314,6 +336,7 @@ pub fn parse_duration(s: &str) -> Result<jiff::SignedDuration> {
 }
 
 /// The shortest exact rendering of a number of seconds: `90s`, `5m`, `2h`, `1d`.
+#[must_use]
 pub fn fmt_duration(secs: i64) -> String {
     for (unit, n) in [("d", 86400), ("h", 3600), ("m", 60)] {
         if secs >= n && secs % n == 0 {

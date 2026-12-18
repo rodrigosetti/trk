@@ -62,8 +62,13 @@ pub struct Global {
     /// Shorthand for --format json
     #[arg(long, global = true)]
     json: bool,
-    /// Acting actor: human:<email> or agent:<harness>:<id>
-    #[arg(long = "as", global = true, env = "TRK_ACTOR", value_name = "ACTOR")]
+    #[arg(
+        long = "as",
+        global = true,
+        env = "TRK_ACTOR",
+        value_name = "ACTOR",
+        help = "Acting actor: human:<email> or agent:<harness>:<id>"
+    )]
     pub actor: Option<String>,
     /// Obsolete project selector, retained only for migration diagnostics.
     #[arg(long, global = true, hide = true, value_name = "DIR")]
@@ -75,7 +80,7 @@ pub struct Global {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Initialize or upgrade the user tracker (~/.trk or TRK_HOME)
+    /// Initialize or upgrade the user tracker (~/.trk or `TRK_HOME`)
     #[command(
         after_help = "Install the executable separately. Run once from any directory; no Git or launcher required.\n\
         Creates config.toml and trk.db under TRK_HOME (default ~/.trk) and shared guidance under HOME.\n\
@@ -99,7 +104,7 @@ enum Cmd {
         #[arg(long, conflicts_with_all = ["preset", "from", "minimal", "list_presets"])]
         guided: bool,
     },
-    /// Preview upgrades of TRK_HOME (default ~/.trk); never import project databases
+    /// Preview upgrades of `TRK_HOME` (default ~/.trk); never import project databases
     Upgrade {
         /// Compare with this standard composition instead of recorded provenance
         #[arg(long = "bundle", value_name = "NAME", conflicts_with_all = ["from", "minimal"])]
@@ -769,8 +774,8 @@ enum QueueCmd {
         #[arg(long)]
         all: bool,
         /// Keep running (human only); PAUSE bounds idle sleep and cleanup cadence (default 30s)
-        #[arg(long, value_name = "PAUSE", num_args = 0..=1)]
-        watch: Option<Option<String>>,
+        #[arg(long, value_name = "PAUSE", num_args = 0..=1, default_missing_value = "")]
+        watch: Option<String>,
         /// Show what would run and be cleaned up, without changing anything
         #[arg(long)]
         dry_run: bool,
@@ -855,15 +860,13 @@ struct DepArgs {
 }
 
 impl DepArgs {
-    fn endpoints(self) -> (String, String) {
-        if let Some(blocked) = self.blocks {
-            (self.id, blocked)
-        } else {
-            (
-                self.blocked_by
-                    .expect("clap requires exactly one direction"),
-                self.id,
-            )
+    fn endpoints(self) -> trk_core::Result<(String, String)> {
+        match (self.blocks, self.blocked_by) {
+            (Some(dependent), None) => Ok((self.id, dependent)),
+            (None, Some(prerequisite)) => Ok((prerequisite, self.id)),
+            _ => Err(trk_core::error::bad_args(
+                "specify exactly one of --blocks or --blocked-by",
+            )),
         }
     }
 }
@@ -1033,7 +1036,7 @@ fn main() {
         }
     );
     let result = server::terminal::take(&r)
-        .unwrap_or_else(|| commands::dispatch(&g, cli.cmd, completed, &r));
+        .unwrap_or_else(|| commands::dispatch(&g, cli.cmd, &completed, &r));
     match result {
         Ok(out) if !streaming => r.emit(out),
         Ok(_) => {}

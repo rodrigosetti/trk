@@ -17,13 +17,13 @@ fn conversion_pins_external_private_includes_even_if_rendering_is_unchanged() {
     let manifest = library.join("bundle.toml");
     fs::write(
         &manifest,
-        r#"schema = 2
+        r"schema = 2
 [exports.prompts]
 notes = 'prompts.notes'
 [prompts.notes]
 source = 'file'
 path = 'notes.j2'
-"#,
+",
     )
     .unwrap();
     let template = library.join("notes.j2");
@@ -31,7 +31,7 @@ path = 'notes.j2'
     fs::write(&template, "{% include 'rules.j2' %}").unwrap();
     fs::write(&private, "private guidance").unwrap();
     fs::write(dir.join("rules.j2"), "wrong owner").unwrap();
-    let original = r#"schema = 2
+    let original = r"schema = 2
 [imports]
 std = 'builtin:standard@1'
 lib = '../../shared/bundle.toml'
@@ -50,7 +50,7 @@ agent = 'agents.custom'
 workflow = 'std.workflows.notes'
 [views.release]
 query = 'epic=release'
-"#;
+";
     let path = dir.join("config.toml");
     fs::write(&path, original).unwrap();
     let mut blockers = Vec::new();

@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use serde_json::{Value, json};
 use trk_core::dashboard::{CheckPhase, CheckSchedule};
-use trk_core::error::Result;
+use trk_core::error::{Code, Error, Result};
 use trk_core::execution::Kind;
 use trk_core::scheduler::{Admission, SchedulerSnapshot};
 
@@ -25,7 +25,7 @@ fn inspect(env: &Env, include_groups: bool) -> Result<Out> {
         .read(None, |c| Ok((c.ts(), c.check_schedule()?)))?;
     let mut data = json!({"at": at, "runner": snapshot.runner, "scheduler": snapshot.scheduler});
     if include_groups {
-        groups(&mut data, &snapshot);
+        groups(&mut data, &snapshot)?;
     }
     let mut text = String::new();
     if let Some(runner) = &snapshot.runner {
@@ -56,12 +56,15 @@ const GROUPS: [(CheckPhase, &str); 4] = [
 
 // Preserve the schedule groups without flattening an accepted wait (which
 // includes the handler, context, typed inputs and potentially sensitive output).
-fn groups(data: &mut Value, snapshot: &CheckSchedule) {
+fn groups(data: &mut Value, snapshot: &CheckSchedule) -> Result<()> {
     for (phase, _) in GROUPS {
         data[phase.as_str()] = Value::Array(Vec::new());
     }
     for check in &snapshot.scheduler.checks {
-        let wait = &snapshot.waiting[&check.issue_id];
+        let wait = snapshot
+            .waiting
+            .get(&check.issue_id)
+            .ok_or_else(|| Error::new(Code::Internal, "scheduled check has no wait"))?;
         let elapsed = if check.phase == CheckPhase::Running {
             snapshot
                 .scheduler
@@ -76,7 +79,9 @@ fn groups(data: &mut Value, snapshot: &CheckSchedule) {
         } else {
             None
         };
-        let group = data[check.phase.as_str()].as_array_mut().unwrap();
+        let group = data[check.phase.as_str()]
+            .as_array_mut()
+            .ok_or_else(|| Error::new(Code::Internal, "unrecognized check phase"))?;
         group.push(json!({
             "issue": check.issue_id,
             "repository_id": check.repository_id,
@@ -91,6 +96,7 @@ fn groups(data: &mut Value, snapshot: &CheckSchedule) {
             "admission": check.admission,
         }));
     }
+    Ok(())
 }
 
 pub(crate) fn admission_state(text: &mut String, admission: &Admission) {

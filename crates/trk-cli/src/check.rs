@@ -17,9 +17,10 @@ pub(crate) use view::CheckView;
 use view::{CheckExecution, CheckOutcome, CheckPreview};
 
 use restart::Executable;
-pub(crate) use restart::resume;
+pub(crate) use restart::{inherited_file, resume};
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Value, json};
 use trk_core::config::parse_duration;
 use trk_core::error::{Code, Error, Result};
@@ -44,10 +46,14 @@ use trk_core::wake::{WakeDisposition, WakeStatus};
 use crate::env::Env;
 use crate::render::{Out, Renderer, until};
 
-pub struct CheckArgs {
+pub(crate) struct CheckArgs {
     pub id: Option<String>,
     pub all: bool,
     /// `Some(None)`: watch with the default maximum idle/GC interval.
+    #[allow(
+        clippy::option_option,
+        reason = "mirror the CLI's absent, bare and valued --watch forms"
+    )]
     pub watch: Option<Option<String>>,
     pub dry_run: bool,
     pub no_gc: bool,
@@ -67,7 +73,7 @@ struct Coordinator<'a> {
 /// One independently fenced execution, including its spawn barrier and group.
 struct Lock<'a> {
     coordinator: &'a Coordinator<'a>,
-    execution: Option<Execution>,
+    execution: Execution,
     child: Option<Child>,
     release_attempted: bool,
     #[cfg(test)]
@@ -109,16 +115,12 @@ impl<'a> Lock<'a> {
     fn new(coordinator: &'a Coordinator<'a>, execution: Execution) -> Self {
         Self {
             coordinator,
-            execution: Some(execution),
+            execution,
             child: None,
             release_attempted: false,
             #[cfg(test)]
             after_authorization: None,
         }
-    }
-
-    fn execution(&self) -> &Execution {
-        self.execution.as_ref().expect("gate execution reserved")
     }
 
     fn start_checked(
@@ -131,8 +133,7 @@ impl<'a> Lock<'a> {
         if Instant::now() >= deadline {
             return Ok(false);
         }
-        self.child = Some(cmd.spawn()?);
-        let child = self.child.as_mut().unwrap();
+        let child = self.child.insert(cmd.spawn()?);
         let pgid = i64::from(child.id());
         let identity = trk_core::system::process_identity(pgid)
             .ok_or_else(|| std::io::Error::other("cannot establish gate child birth"))?;
@@ -146,13 +147,13 @@ impl<'a> Lock<'a> {
                 s.conn().pragma_update(None, "synchronous", "FULL")?;
                 s.write(&self.coordinator.actor, false, |c| {
                     self.coordinator.admitted(c)?;
-                    self.execution().authorize(c, attempt, &identity)
+                    self.execution.authorize(c, attempt, &identity)
                 })
             })
             .map_err(std::io::Error::other)?;
         #[cfg(test)]
         if let Some(hook) = self.after_authorization.take() {
-            hook(pgid as u32);
+            hook(child.id());
         }
         // Authorization may have waited on SQLite. Never release the barrier
         // using a budget sampled before that transaction.
@@ -160,12 +161,10 @@ impl<'a> Lock<'a> {
         if Instant::now() >= deadline {
             return Ok(false);
         }
-        self.child
-            .as_mut()
-            .unwrap()
+        child
             .stdin
             .take()
-            .unwrap()
+            .ok_or_else(|| std::io::Error::other("gate authorization pipe missing"))?
             .write_all(b"run\n")?;
         Ok(true)
     }
@@ -175,7 +174,10 @@ impl<'a> Lock<'a> {
             return Ok(());
         };
         let pgid = child.id();
-        kill_group(pgid, libc::SIGTERM);
+        let group = Pid::from_child(child);
+        // A group can already be gone. Only the liveness probe below
+        // authorizes releasing the durable lock, never the signal result.
+        let _ = kill_process_group(group, Signal::TERM);
         let grace = Instant::now();
         loop {
             child.try_wait()?;
@@ -183,7 +185,7 @@ impl<'a> Lock<'a> {
                 break;
             }
             if grace.elapsed() >= Duration::from_secs(2) {
-                kill_group(pgid, libc::SIGKILL);
+                let _ = kill_process_group(group, Signal::KILL);
             }
             // If cleanup cannot establish safety, leave the durable lock for
             // recovery instead of ever starting another check.
@@ -199,7 +201,7 @@ impl<'a> Lock<'a> {
             .and_then(|mut s| {
                 s.write(&self.coordinator.actor, false, |c| {
                     self.coordinator.admitted(c)?;
-                    self.execution().child_stopped(c, i64::from(pgid))
+                    self.execution.child_stopped(c, i64::from(pgid))
                 })
             })
             .map_err(std::io::Error::other)?;
@@ -208,19 +210,19 @@ impl<'a> Lock<'a> {
     }
 
     fn release(&mut self) -> Result<()> {
+        if self.release_attempted {
+            return Ok(());
+        }
         self.release_attempted = true;
         cleanup(|| {
             self.finish()?;
-            if let Some(execution) = &self.execution {
-                self.coordinator
-                    .env
-                    .store()?
-                    .write(&self.coordinator.actor, false, |c| {
-                        self.coordinator.admitted(c)?;
-                        execution.release(c)
-                    })?;
-            }
-            Ok(())
+            self.coordinator
+                .env
+                .store()?
+                .write(&self.coordinator.actor, false, |c| {
+                    self.coordinator.admitted(c)?;
+                    self.execution.release(c)
+                })
         })
     }
 }
@@ -364,7 +366,9 @@ pub(crate) fn with_gc_lock<T>(
     };
     if dry_run {
         let host = hostname();
-        let previous = env.store()?.read(None, |c| c.check_lock())?;
+        let previous = env
+            .store()?
+            .read(None, |c: &trk_core::Ctx<'_>| c.check_lock())?;
         if let Some((pid, holder_host, started, pgid)) = previous
             && (host.is_none()
                 || holder_host.as_deref() != host
@@ -384,11 +388,6 @@ pub(crate) fn with_gc_lock<T>(
     let result = f();
     lock.release()?;
     result
-}
-
-fn kill_group(pgid: u32, signal: i32) {
-    // SAFETY: kill takes scalar arguments; a negative PID addresses the group.
-    unsafe { libc::kill(-(pgid as i32), signal) };
 }
 
 fn holder_alive(pid: i64, started: &str) -> bool {
@@ -439,7 +438,7 @@ impl Interrupt {
             interrupt.handlers.push(signal_hook::flag::register_usize(
                 signal,
                 Arc::clone(&interrupt.signal),
-                signal as usize,
+                usize::try_from(signal).map_err(std::io::Error::other)?,
             )?);
         }
         Ok(interrupt)
@@ -545,11 +544,8 @@ fn gc_lines(gc: Option<&Value>, seen_skips: &mut HashSet<String>, r: &Renderer) 
                             r.issue_id(id),
                             r.warning("gc: skipped")
                         ));
-                    } else {
-                        lines
-                            .last_mut()
-                            .unwrap()
-                            .push_str(&format!("; {} {reasons}", r.warning("skipped")));
+                    } else if let Some(line) = lines.last_mut() {
+                        let _ = write!(line, "; {} {reasons}", r.warning("skipped"));
                     }
                 }
             }
@@ -576,7 +572,9 @@ fn pass(
 ) -> Result<std::result::Result<Pass, Value>> {
     // Snapshot the queue only after ownership: a resume may have completed
     // between an earlier snapshot and lock acquisition.
-    let _guard = if !a.dry_run {
+    let _guard = if a.dry_run {
+        None
+    } else {
         match LOCAL_QUEUE.try_lock() {
             Ok(guard) => Some(guard),
             Err(std::sync::TryLockError::WouldBlock) => {
@@ -586,8 +584,6 @@ fn pass(
             }
             Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
         }
-    } else {
-        None
     };
     let mut queue_lock = if a.dry_run {
         None
@@ -640,7 +636,7 @@ fn pass(
             .into_iter()
             .filter(|i| !completed.iter().any(|r| r.issue == i.id))
             .collect();
-        if a.dry_run {
+        let Some(owner) = queue_lock.as_ref() else {
             let mut out = vec![];
             for i in &queue {
                 let accepted = store.read(None, |c| dispatch::eligible(c, i))?;
@@ -686,16 +682,9 @@ fn pass(
                 results: out,
                 gc: collect_gc.then(|| sweep(env, a)).flatten(),
             }));
-        }
+        };
         interrupt.check()?;
-        let result = dispatch::run(
-            queue_lock.as_ref().unwrap(),
-            &mut store,
-            queue,
-            interrupt,
-            executable,
-            progress,
-        )?;
+        let result = dispatch::run(owner, &mut store, queue, interrupt, executable, progress)?;
         let mut pass = match result {
             Ok(pass) => pass,
             Err(holder) => return Ok(Err(holder)),
@@ -720,11 +709,10 @@ fn run_gate(
     revision: i64,
 ) -> Result<CheckView> {
     let env = lock.coordinator.env;
-    let actor = &lock.coordinator.actor;
     let mut store = env.store()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     let trk_core::waits::WaitPayload::Gated { gate: pinned } = &accepted.payload else {
-        unreachable!("only gated waits can be reserved")
+        return Err(Error::new(Code::Internal, "reserved wait has no gate"));
     };
     let previous = accepted.original_claim.as_ref();
     interrupt.check()?;
@@ -737,7 +725,7 @@ fn run_gate(
             pinned,
         },
         &mut store,
-        actor,
+        &lock.coordinator.actor,
         lock,
         interrupt,
     )?;
@@ -766,8 +754,9 @@ fn run_gate(
             )
         },
     );
-    let duration_ms = started.elapsed().as_millis() as u64;
-    let execution = lock.execution();
+    let duration_ms =
+        u64::try_from(started.elapsed().as_millis()).map_err(std::io::Error::other)?;
+    let execution = &lock.execution;
     interrupt.check()?;
     let pass_wake = gate_record.as_ref().is_some_and(|record| {
         matches!(&record.evidence, GateEvidence::Observation { observation }
@@ -835,12 +824,65 @@ fn run_gate(
             run.output.trim_end(),
         );
         let (result, disposition) =
-            launch_gate_replacement(env, &store, request, &message, pass_wake);
+            launch_gate_replacement(env, &store, &request, &message, pass_wake);
         wake = disposition;
         Some(result)
     } else {
         None
     };
+    finish_gate(
+        lock,
+        &mut store,
+        i,
+        accepted,
+        GateResolution {
+            revision,
+            record: gate_record.as_ref(),
+            run: &run,
+            duration_ms,
+            gate_detail: &gate_detail,
+            failed,
+            session: session.as_ref(),
+            replacement,
+            wake,
+        },
+    )
+}
+
+struct GateResolution<'a> {
+    revision: i64,
+    record: Option<&'a trk_core::waits::GateResultRecord>,
+    run: &'a CheckRun,
+    duration_ms: u64,
+    gate_detail: &'a str,
+    failed: bool,
+    session: Option<&'a crate::run::WaitingSession>,
+    replacement: Option<CheckResult>,
+    wake: WakeDisposition,
+}
+
+fn finish_gate(
+    lock: &mut Lock<'_>,
+    store: &mut trk_core::Store,
+    i: &Issue,
+    accepted: &trk_core::waits::AcceptedWait,
+    resolution: GateResolution<'_>,
+) -> Result<CheckView> {
+    let GateResolution {
+        revision,
+        record: gate_record,
+        run,
+        duration_ms,
+        gate_detail,
+        failed,
+        session,
+        replacement,
+        mut wake,
+    } = resolution;
+    let env = lock.coordinator.env;
+    let actor = &lock.coordinator.actor;
+    let execution = &lock.execution;
+    let previous = accepted.original_claim.as_ref();
     let journal_actor = if replacement.is_some() {
         trk_core::wake::QUEUE_WAKE_ACTOR
     } else {
@@ -852,7 +894,7 @@ fn run_gate(
         if replacement.is_none() && !execution.current(c)? {
             return Ok((CheckResult::Skipped, current_revision));
         }
-        let result = match (replacement, &gate_record) {
+        let result = match (replacement, gate_record) {
             (Some(result), Some(record)) => {
                 if c.record_gate_replacement(&record.result_id, result, &wake.detail)? {
                     result
@@ -863,7 +905,7 @@ fn run_gate(
                 }
             }
             (None, Some(record)) => {
-                c.restore_gate_result(&i.id, &record.result_id, session.as_ref().map(|s| s.claim))?
+                c.restore_gate_result(&i.id, &record.result_id, session.map(|s| s.claim))?
             }
             (_, None) => CheckResult::Skipped,
         };
@@ -903,42 +945,32 @@ fn run_gate(
                 ),
             )
         };
-        match deliver_wake(
-            &store,
-            execution,
-            claim,
-            session.as_ref(),
-            env,
-            source,
-            &message,
-        ) {
-            Err(problem) => {
-                wake = problem;
-                let reopened = store.write(actor, false, |c| {
-                    execution.phase(c, "finished", Some(claim))?;
-                    let reopened = c.check_wake_failed(&i.id, claim)?;
-                    recorded_revision = c.issue_revision(&i.id)?;
-                    Ok(reopened)
-                })?;
-                result = match (reopened, passed) {
-                    (false, _) => CheckResult::Skipped,
-                    (true, true) => CheckResult::PassReopened,
-                    (true, false) => CheckResult::Failed,
-                };
-            }
-            Ok(()) => {
-                wake = delivered_wake();
-                store.write(actor, false, |c| {
-                    execution.phase(c, "finished", Some(claim))?;
-                    c.record_wait_delivery(
-                        &i.id,
-                        claim,
-                        "delivered",
-                        "Wake delivered to the original waiting session.",
-                    )?;
-                    Ok(())
-                })?;
-            }
+        if let Err(problem) = deliver_wake(store, execution, claim, session, env, source, &message)
+        {
+            wake = problem;
+            let reopened = store.write(actor, false, |c| {
+                execution.phase(c, "finished", Some(claim))?;
+                let reopened = c.check_wake_failed(&i.id, claim)?;
+                recorded_revision = c.issue_revision(&i.id)?;
+                Ok(reopened)
+            })?;
+            result = match (reopened, passed) {
+                (false, _) => CheckResult::Skipped,
+                (true, true) => CheckResult::PassReopened,
+                (true, false) => CheckResult::Failed,
+            };
+        } else {
+            wake = delivered_wake();
+            store.write(actor, false, |c| {
+                execution.phase(c, "finished", Some(claim))?;
+                c.record_wait_delivery(
+                    &i.id,
+                    claim,
+                    "delivered",
+                    "Wake delivered to the original waiting session.",
+                )?;
+                Ok(())
+            })?;
         }
     } else if result == CheckResult::Passed {
         // Passing UI updates remain advisory, including the Herdr marker.
@@ -979,11 +1011,12 @@ fn run_gate(
                 i.id
             ));
         }
-        c.check_run_record(&i.id, result, &run, duration_ms, Some(&wake))?;
+        c.check_run_record(&i.id, result, run, duration_ms, Some(&wake))?;
         execution.release(c)?;
         lock.coordinator.admitted(c)
     })?;
-    lock.execution = None;
+    // The journal transaction released the execution; cleanup must not retry it.
+    lock.release_attempted = true;
     let now = store.read(None, |c| c.issue(&i.id))?;
     Ok(CheckView {
         issue: i.id.clone(),
@@ -1006,7 +1039,7 @@ fn run_gate(
 fn launch_gate_replacement(
     env: &Env,
     store: &trk_core::Store,
-    request: trk_core::ops::GateReplacement<'_>,
+    request: &trk_core::ops::GateReplacement<'_>,
     message: &str,
     passed: bool,
 ) -> (CheckResult, WakeDisposition) {
@@ -1014,8 +1047,18 @@ fn launch_gate_replacement(
     match crate::run::replace_gate_session(env, store, request, message) {
         Ok(launch) => {
             let briefing_missing = launch["briefing_delivery"] == "not_delivered";
-            let run = launch["run_id"].as_str().expect("started run");
-            let terminal = launch["terminal"].as_str().expect("started terminal");
+            let (Some(run), Some(terminal)) =
+                (launch["run_id"].as_str(), launch["terminal"].as_str())
+            else {
+                return (
+                    if passed { CheckResult::PassReplaced } else { CheckResult::Replaced },
+                    WakeDisposition {
+                        status: WakeStatus::ReplacementStarted,
+                        detail: "Queue started a replacement but its run or terminal identity was missing.".into(),
+                        next_action: Some(format!("Inspect `trk show {id} --with notes,runs,claims`; do not start another run.")),
+                    },
+                );
+            };
             let detail = if briefing_missing {
                 format!(
                     "Queue started replacement run {run} in {terminal}, but the briefing was not delivered."
@@ -1085,7 +1128,12 @@ fn deliver_wake(
         });
     }
     session
-        .expect("restoration requires selected session")
+        .ok_or_else(|| WakeDisposition {
+            status: WakeStatus::Stale,
+            detail: "No waiting session was selected for the restored claim; no wake was sent."
+                .into(),
+            next_action: Some(format!("Inspect `trk show {issue}` before further action.")),
+        })?
         .deliver(env, execution, source, message)
 }
 
@@ -1158,7 +1206,8 @@ fn line(v: &CheckView, r: &Renderer) -> String {
                 r.activity("gate"),
                 preview.gate,
             );
-            s.push_str(&format!(
+            let _ = write!(
+                s,
                 "\n    locks: {}{}; queue limit: {}",
                 preview
                     .locks
@@ -1172,18 +1221,18 @@ fn line(v: &CheckView, r: &Renderer) -> String {
                     ""
                 },
                 preview.concurrency
-            ));
+            );
             if let Some(pool) = &preview.pool {
-                s.push_str(&format!("; pool: {pool}"));
+                let _ = write!(s, "; pool: {pool}");
                 if let Some(limit) = preview.pool_capacity {
-                    s.push_str(&format!(" (limit {limit})"));
+                    let _ = write!(s, " (limit {limit})");
                 }
             }
             if let Some(c) = &preview.cwd {
-                s.push_str(&format!("\n    {}     {}", r.activity("in"), c.display()));
+                let _ = write!(s, "\n    {}     {}", r.activity("in"), c.display());
             }
             if let Some(p) = &preview.problem {
-                s.push_str(&format!("\n    {} {p}", r.failure("✗")));
+                let _ = write!(s, "\n    {} {p}", r.failure("✗"));
             }
             s
         }
@@ -1195,9 +1244,9 @@ fn line(v: &CheckView, r: &Renderer) -> String {
     | CheckOutcome::ReplacementFailed(run) = &v.outcome
         && let Some(wake) = &run.wake
     {
-        text.push_str(&format!("\n    {}", wake.detail));
+        let _ = write!(text, "\n    {}", wake.detail);
         if let Some(action) = &wake.next_action {
-            text.push_str(&format!("\n    {action}"));
+            let _ = write!(text, "\n    {action}");
         }
     }
     text
@@ -1226,7 +1275,7 @@ fn busy_text(h: &Value) -> String {
     )
 }
 
-pub fn unlock(env: &Env) -> Result<Out> {
+pub(crate) fn unlock(env: &Env) -> Result<Out> {
     let actor = env.actor()?;
     if ActorId::parse(actor)?.is_agent() {
         return Err(Error::new(
@@ -1300,7 +1349,7 @@ pub fn unlock(env: &Env) -> Result<Out> {
 }
 
 /// Read-only queue inspection, including human waits and independent lock status.
-pub fn list(env: &Env) -> Result<Out> {
+pub(crate) fn list(env: &Env) -> Result<Out> {
     let store = env.store()?;
     let (issues, queue, lock, executions) = store.read(env.actor.as_deref(), |c| {
         Ok((
@@ -1323,16 +1372,18 @@ pub fn list(env: &Env) -> Result<Out> {
         None => "queue: runner not watching".to_owned(),
     };
     if let Some(lock) = &lock {
-        text.push_str(&format!(
-            "; locked by pid {} on {} since {} (pgid {})\n",
+        let _ = writeln!(
+            text,
+            "; locked by pid {} on {} since {} (pgid {})",
             lock["pid"], lock["host"], lock["started_at"], lock["pgid"],
-        ));
+        );
     } else {
         text.push_str("; unlocked\n");
     }
     for e in &executions {
-        text.push_str(&format!(
-            "{}  {:?} {} generation {} on {} pid {} pgid {:?} since {}: {:?}\n",
+        let _ = writeln!(
+            text,
+            "{}  {:?} {} generation {} on {} pid {} pgid {:?} since {}: {:?}",
             e.issue_id,
             e.owner.kind,
             e.phase,
@@ -1342,7 +1393,7 @@ pub fn list(env: &Env) -> Result<Out> {
             e.pgid,
             e.owner.started_at,
             e.owner.resources
-        ));
+        );
     }
     if issues.is_empty() {
         text.push_str("no waiting issues");
@@ -1351,10 +1402,10 @@ pub fn list(env: &Env) -> Result<Out> {
         table.load_style(comfy_table::presets::NOTHING);
         table.set_header(["ISSUE", "WAIT", "REASON", "NEXT RUN", "LAST CHECK", "QUEUE"]);
         for issue in &issues {
-            let waiting = issue
-                .waiting
-                .as_ref()
-                .expect("waiting issue has waiting details");
+            let waiting = issue.waiting.as_ref().ok_or_else(|| {
+                Error::new(Code::InvalidState, "waiting issue has no waiting details")
+                    .with_issue(&issue.id)
+            })?;
             let mut state = String::new();
             if let Some(phase) = waiting.phase {
                 state.push_str(phase.as_str());
@@ -1382,7 +1433,7 @@ pub fn list(env: &Env) -> Result<Out> {
     ))
 }
 
-pub fn check(
+pub(crate) fn check(
     env: &Env,
     a: CheckArgs,
     mut completed: Vec<CheckView>,
@@ -1470,7 +1521,7 @@ struct WatchRuntime<'a> {
 
 fn watch_loop(
     env: &Env,
-    a: CheckArgs,
+    mut a: CheckArgs,
     mut completed: Vec<CheckView>,
     renderer: &Renderer,
     runtime: WatchRuntime<'_>,
@@ -1482,14 +1533,12 @@ fn watch_loop(
         diagnostics,
     } = runtime;
     let mut seen_skips = HashSet::new();
-    let pause = parse_duration(
-        a.watch
-            .as_ref()
-            .and_then(Option::as_deref)
-            .unwrap_or(WATCH_PAUSE),
-    )?;
-    let pause = Duration::from_secs(pause.as_secs().max(1) as u64);
-    let watch = watch::Watch::register(env, pause, executable.is_none())?;
+    let pause = a.watch.take().flatten();
+    let seconds = parse_duration(pause.as_deref().unwrap_or(WATCH_PAUSE))?
+        .as_secs()
+        .max(1);
+    let pause = Duration::from_secs(seconds.unsigned_abs());
+    let watch = watch::Watch::register(env, seconds, executable.is_none())?;
     // Keep one read connection for cheap deadline/ownership polls.
     let store = env.store()?;
     let mut next_gc = Instant::now();

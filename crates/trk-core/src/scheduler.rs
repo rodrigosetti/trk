@@ -100,7 +100,10 @@ pub enum BlockKind {
     InvalidRequest,
 }
 
-use BlockKind::*;
+use BlockKind::{
+    Coordinator, DeadlineLane, Fairness, GlobalCapacity, InvalidRequest, Lock, MissingPool,
+    NoRunner, PoolCapacity, Recovery,
+};
 
 impl fmt::Display for Blocker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -142,6 +145,33 @@ impl Admission {
         })
     }
 
+    fn block_capacity(
+        &mut self,
+        limits: &CheckSection,
+        active: &[(&str, GateRequest)],
+        request: &GateRequest,
+    ) {
+        for kind in capacity_blocks(limits, active.iter().map(|(_, r)| r), request) {
+            if kind == MissingPool {
+                self.block(kind, request.pool.as_deref(), None);
+                continue;
+            }
+            for (holder, held) in active {
+                if kind == DeadlineLane && held.timer
+                    || kind == PoolCapacity && held.pool != request.pool
+                {
+                    continue;
+                }
+                let pool = if kind == PoolCapacity {
+                    request.pool.as_deref()
+                } else {
+                    None
+                };
+                self.block(kind, pool, Some(holder));
+            }
+        }
+    }
+
     fn block(&mut self, kind: BlockKind, key: Option<&str>, holder: Option<&str>) {
         let key = key.map(public_key);
         if let Some(id) = holder
@@ -180,7 +210,7 @@ fn non_timer_limit(limits: &CheckSection) -> usize {
 }
 
 /// Dispatch and explanation use the same lane and pool arithmetic. A timer
-/// must be authenticated by GateRequest, never by its name or a user input.
+/// must be authenticated by `GateRequest`, never by its name or a user input.
 pub fn capacity_blocks<'a>(
     limits: &CheckSection,
     active: impl Iterator<Item = &'a GateRequest>,
@@ -210,6 +240,70 @@ pub fn capacity_blocks<'a>(
     [capacity, pool].into_iter().flatten()
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ScanOrder {
+    Running(usize),
+    Reconcile(usize),
+    Due(usize),
+    Scheduled(Option<jiff::Timestamp>),
+}
+
+fn inconsistent_wait(id: &str) -> crate::Error {
+    crate::Error::new(crate::Code::Internal, "inconsistent gate schedule").with_issue(id)
+}
+
+fn rank_checks(
+    order: Vec<String>,
+    waiting: &HashMap<String, Waiting>,
+    running: &[crate::dashboard::RunningCheck],
+    executions: &[Execution],
+    intake: &HashMap<String, usize>,
+) -> Result<Vec<(ScanOrder, String)>> {
+    let mut ranked = Vec::with_capacity(order.len());
+    for id in order {
+        let Some(Waiting {
+            accepted: Some(accepted),
+            phase: Some(phase),
+            next_check_at,
+            ..
+        }) = waiting.get(&id)
+        else {
+            return Err(inconsistent_wait(&id));
+        };
+        let rank = match phase {
+            CheckPhase::Running => ScanOrder::Running(
+                running
+                    .iter()
+                    .position(|r| r.issue_id == id)
+                    .ok_or_else(|| inconsistent_wait(&id))?,
+            ),
+            CheckPhase::Scheduled => {
+                ScanOrder::Scheduled(next_check_at.as_deref().and_then(crate::model::parse_ts))
+            }
+            CheckPhase::Queued | CheckPhase::Stalled => {
+                // New arrivals follow the previously published intake.
+                let position = intake.get(&accepted.wait_id).copied().unwrap_or(usize::MAX);
+                if executions.iter().any(|e| {
+                    e.phase == "reconcile" && e.owner.wait_id.as_ref() == Some(&accepted.wait_id)
+                }) {
+                    ScanOrder::Reconcile(position)
+                } else {
+                    ScanOrder::Due(position)
+                }
+            }
+        };
+        ranked.push((rank, id));
+    }
+    // Tied future checks use issue ID; new intake keeps priority, instant, ID.
+    ranked.sort_by(|(a, left), (b, right)| match (a, b) {
+        (ScanOrder::Scheduled(_), ScanOrder::Scheduled(_)) => {
+            a.cmp(b).then_with(|| left.cmp(right))
+        }
+        _ => a.cmp(b),
+    });
+    Ok(ranked)
+}
+
 // Like the API operation journal, this optional v31 extension is installed
 // only by a writer. Order is advisory and dies with the exact coordinator.
 pub(crate) const INTAKE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS queue_intake (
@@ -218,6 +312,10 @@ pub(crate) const INTAKE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS queue_intake 
 )";
 
 impl Ctx<'_> {
+    /// Publish the coordinator's scan order for this pass.
+    ///
+    /// # Errors
+    /// Fails if the wait IDs cannot be encoded or saved under the queue lock.
     pub fn publish_intake<'a>(&self, waits: impl Iterator<Item = &'a str>) -> Result<()> {
         self.conn.execute_batch(INTAKE_SCHEMA)?;
         let ids = serde_json::to_string(&waits.collect::<Vec<_>>())?;
@@ -240,7 +338,7 @@ impl Ctx<'_> {
             .conn
             .prepare("SELECT j.value,j.key FROM queue_intake, json_each(waits) j")?;
         Ok(stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -327,7 +425,7 @@ impl Ctx<'_> {
         executions: &[Execution],
         runner: Option<&CheckRunner>,
         waiting: &mut HashMap<String, Waiting>,
-        mut order: Vec<String>,
+        order: Vec<String>,
     ) -> Result<SchedulerSnapshot> {
         let limits = &self.opts.queue;
         let running = runner.map_or(&[][..], |r| r.running.as_slice());
@@ -406,47 +504,16 @@ impl Ctx<'_> {
         } else {
             HashMap::new()
         };
-        // Stable sort preserves priority, instant, ID within each new intake.
-        order.sort_by_cached_key(|id| {
-            let wait = &waiting[id];
-            let accepted = wait.accepted.as_ref().unwrap();
-            match wait.phase.unwrap() {
-                CheckPhase::Running => (
-                    0,
-                    running.iter().position(|r| r.issue_id == *id).unwrap(),
-                    None,
-                    None,
-                ),
-                CheckPhase::Scheduled => (
-                    3,
-                    0,
-                    wait.next_check_at
-                        .as_deref()
-                        .and_then(crate::model::parse_ts),
-                    Some(id.clone()),
-                ),
-                _ => {
-                    let fence = executions.iter().any(|e| {
-                        e.phase == "reconcile"
-                            && e.owner.wait_id.as_ref() == Some(&accepted.wait_id)
-                    });
-                    (
-                        if fence { 1 } else { 2 },
-                        intake.get(&accepted.wait_id).copied().unwrap_or(usize::MAX),
-                        None,
-                        None,
-                    )
-                }
-            }
-        });
+        let ranked = rank_checks(order, waiting, running, executions, &intake)?;
         let mut earlier: Vec<(usize, BTreeSet<String>)> = Vec::new();
-        for id in order {
-            let wait = waiting.get_mut(&id).unwrap();
-            let accepted = wait.accepted.as_ref().unwrap();
-            let WaitPayload::Gated { gate } = &accepted.payload else {
-                unreachable!()
+        for (_, id) in ranked {
+            let wait = waiting.get_mut(&id).ok_or_else(|| inconsistent_wait(&id))?;
+            let (Some(accepted), Some(phase)) = (&wait.accepted, wait.phase) else {
+                return Err(inconsistent_wait(&id));
             };
-            let phase = wait.phase.unwrap();
+            let WaitPayload::Gated { gate } = &accepted.payload else {
+                return Err(inconsistent_wait(&id));
+            };
             let mut admission = Admission::default();
             let request = GateRequest::new(&id, accepted);
             if let Ok(req) = &request {
@@ -477,28 +544,7 @@ impl Ctx<'_> {
                     }
                     admission.order = Some(snapshot.counts.queued + snapshot.counts.stalled);
                     if let Ok(req) = request {
-                        for kind in capacity_blocks(limits, active.iter().map(|(_, r)| r), &req) {
-                            if kind == MissingPool {
-                                admission.block(kind, req.pool.as_deref(), None);
-                                continue;
-                            }
-                            for (holder, held) in &active {
-                                if kind == DeadlineLane && held.timer
-                                    || kind == PoolCapacity && held.pool != req.pool
-                                {
-                                    continue;
-                                }
-                                admission.block(
-                                    kind,
-                                    if kind == PoolCapacity {
-                                        req.pool.as_deref()
-                                    } else {
-                                        None
-                                    },
-                                    Some(holder),
-                                );
-                            }
-                        }
+                        admission.block_capacity(limits, &active, &req);
                         for (e, op) in executions.iter().zip(&snapshot.operations) {
                             if e.reconciles(&id, accepted, &req.resources)? {
                                 continue;
@@ -554,7 +600,8 @@ impl Ctx<'_> {
 }
 
 fn elapsed(now: i64, start: &str) -> Option<u64> {
-    Some((now - start.parse::<jiff::Timestamp>().ok()?.as_millisecond()).max(0) as u64)
+    let start = start.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+    Some(now.abs_diff(start.min(now)))
 }
 
 fn unknown(resources: BTreeSet<String>) -> GateRequest {

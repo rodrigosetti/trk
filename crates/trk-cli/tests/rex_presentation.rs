@@ -1,5 +1,10 @@
 //! Opt-in, real Rex transport trial. The reporting harness is a deterministic
 //! protocol fixture, NOT evidence that any particular native harness emits events.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -60,6 +65,85 @@ fn fixture_report(path: &Path, block: &str, state: &str) {
     wait_status(block, "fixture", Some(expected));
 }
 
+fn exercise_gate_wakes(
+    store: &mut Store,
+    actor: &str,
+    issue: &str,
+    block: &str,
+    record_id: &str,
+    status_path: &Path,
+) {
+    for wake in [true, false] {
+        store
+            .write(actor, false, |c| {
+                c.wait_gated(
+                    issue,
+                    "Automated CI",
+                    GatedWait {
+                        gate: "fixture".into(),
+                        definition_fingerprint: "fixture-v1".into(),
+                        inputs: json!({}),
+                        context: json!({}),
+                        handler: json!({}),
+                        display: DisplaySchema::default(),
+                        schedule: GateSchedule {
+                            interval_seconds: 1,
+                            timeout_ms: 1000,
+                            next_check_at: "2026-01-01T00:00:00Z".into(),
+                            deadline: None,
+                        },
+                        on_pass: OnPass::Wake,
+                        purpose: GatePurpose::Prerequisite,
+                        obligations: json!({}),
+                    },
+                )
+            })
+            .unwrap();
+        wait_status(block, record_id, None);
+        store
+            .write("human:fixture@example.test", false, |c| {
+                let wait = c.accepted_wait(issue)?.unwrap();
+                let (attempt, started, _) = c.begin_gate_attempt(issue, &wait.wait_id)?.unwrap();
+                let result = c
+                    .record_gate_result(
+                        issue,
+                        &wait.wait_id,
+                        &attempt,
+                        &started,
+                        GateEvidence::Observation {
+                            observation: GateObservation {
+                                protocol: GateProtocol::V1,
+                                outcome: GateOutcome::NeedsAttention,
+                                summary: "Fixture gate failure".into(),
+                                primary_link: None,
+                                facts: std::collections::BTreeMap::new(),
+                                receipt: None,
+                            },
+                        },
+                    )?
+                    .unwrap();
+                c.restore_gate_result(
+                    issue,
+                    &result.result_id,
+                    if wake {
+                        wait.original_claim.map(|c| c.id)
+                    } else {
+                        None
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        if wake {
+            fixture_report(status_path, block, "working");
+            wait_status(block, record_id, None);
+            fixture_report(status_path, block, "idle");
+        } else {
+            wait_status(block, record_id, Some("error"));
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a live local Rex session; creates and removes only isolated test tabs"]
 fn isolated_rex_lifecycle_presentation() {
@@ -73,11 +157,12 @@ fn isolated_rex_lifecycle_presentation() {
     let tracker = root.join(".trk");
     std::fs::create_dir(&tracker).unwrap();
     std::fs::write(tracker.join("home-version"), "1\n").unwrap();
-    let mut store = Store::install(&tracker.join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        Store::install(&tracker.join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     let script = root.join("harness.py");
     std::fs::write(
         &script,
-        r#"import os, sys, time
+        r"import os, sys, time
 from pathlib import Path
 root = Path(sys.argv[1])
 last = None
@@ -91,7 +176,7 @@ while not (root / 'exit').exists():
         last = state
     time.sleep(.02)
 sys.exit(int((root / 'exit').read_text()))
-"#,
+",
     )
     .unwrap();
     let config = json!({
@@ -111,9 +196,9 @@ sys.exit(int((root / 'exit').read_text()))
         toml::to_string(&config).unwrap(),
     )
     .unwrap();
-    let launcher = "agent:fixture:launcher";
+    let actor = "agent:fixture:launcher";
     let issue = store
-        .write(launcher, false, |c| {
+        .write(actor, false, |c| {
             c.create(NewIssue {
                 title: "Isolated Rex acceptance".into(),
                 ..Default::default()
@@ -126,7 +211,7 @@ sys.exit(int((root / 'exit').read_text()))
             .env_remove("TRK_DIR")
             .env("TRK_HOME", &tracker)
             .env("TRK_USER_DIR", root.join("user"))
-            .env("TRK_ACTOR", launcher)
+            .env("TRK_ACTOR", actor)
             .env_remove("TRK_RUN_ID")
             .env_remove("TRK_AUTHORITY_GENERATION")
             .env_remove("TRK_NOW")
@@ -196,75 +281,14 @@ sys.exit(int((root / 'exit').read_text()))
         })
         .unwrap();
     wait_status(block, &record_id, None);
-    for wake in [true, false] {
-        store
-            .write(&run.actor, false, |c| {
-                c.wait_gated(
-                    &issue,
-                    "Automated CI",
-                    GatedWait {
-                        gate: "fixture".into(),
-                        definition_fingerprint: "fixture-v1".into(),
-                        inputs: json!({}),
-                        context: json!({}),
-                        handler: json!({}),
-                        display: DisplaySchema::default(),
-                        schedule: GateSchedule {
-                            interval_seconds: 1,
-                            timeout_ms: 1000,
-                            next_check_at: "2026-01-01T00:00:00Z".into(),
-                            deadline: None,
-                        },
-                        on_pass: OnPass::Wake,
-                        purpose: GatePurpose::Prerequisite,
-                        obligations: json!({}),
-                    },
-                )
-            })
-            .unwrap();
-        wait_status(block, &record_id, None);
-        store
-            .write("human:fixture@example.test", false, |c| {
-                let wait = c.accepted_wait(&issue)?.unwrap();
-                let (attempt, started, _) = c.begin_gate_attempt(&issue, &wait.wait_id)?.unwrap();
-                let result = c
-                    .record_gate_result(
-                        &issue,
-                        &wait.wait_id,
-                        &attempt,
-                        &started,
-                        GateEvidence::Observation {
-                            observation: GateObservation {
-                                protocol: GateProtocol::V1,
-                                outcome: GateOutcome::NeedsAttention,
-                                summary: "Fixture gate failure".into(),
-                                primary_link: None,
-                                facts: Default::default(),
-                                receipt: None,
-                            },
-                        },
-                    )?
-                    .unwrap();
-                c.restore_gate_result(
-                    &issue,
-                    &result.result_id,
-                    if wake {
-                        wait.original_claim.map(|c| c.id)
-                    } else {
-                        None
-                    },
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        if wake {
-            fixture_report(&status_path, block, "working");
-            wait_status(block, &record_id, None);
-            fixture_report(&status_path, block, "idle");
-        } else {
-            wait_status(block, &record_id, Some("error"));
-        }
-    }
+    exercise_gate_wakes(
+        &mut store,
+        &run.actor,
+        &issue,
+        block,
+        &record_id,
+        &status_path,
+    );
     let windows = rex(&["session", "inspect", session, "--json"]);
     assert_eq!(windows["active_window_id"], before);
     assert!(

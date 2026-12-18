@@ -70,6 +70,7 @@ pub struct GateLock(
 );
 
 impl GateLock {
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -100,6 +101,7 @@ pub struct GateRequirements {
 }
 
 impl GateRequirements {
+    #[must_use]
     pub fn needs(&self, key: &str) -> bool {
         self.locks.iter().any(|lock| lock.as_str() == key)
     }
@@ -127,6 +129,7 @@ pub enum GateOnPass {
 }
 
 impl GatePurpose {
+    #[must_use]
     pub fn default_on_pass(self) -> GateOnPass {
         match self {
             Self::Completion => GateOnPass::Close,
@@ -134,6 +137,9 @@ impl GatePurpose {
         }
     }
 
+    ///
+    /// # Errors
+    /// Rejects an on-pass action incompatible with this gate purpose.
     pub fn validate_on_pass(self, on_pass: GateOnPass) -> Result<(), GateValidationError> {
         if self == Self::Prerequisite && on_pass == GateOnPass::Close {
             return Err(invalid(
@@ -215,6 +221,7 @@ impl GateParameter {
         }
     }
 
+    #[must_use]
     pub fn required(&self) -> bool {
         match self {
             Self::Integer { required, .. }
@@ -225,6 +232,7 @@ impl GateParameter {
         }
     }
 
+    #[must_use]
     pub fn description(&self) -> &str {
         match self {
             Self::Integer { description, .. }
@@ -235,6 +243,7 @@ impl GateParameter {
         }
     }
 
+    #[must_use]
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Integer { .. } => "integer",
@@ -501,14 +510,14 @@ fn unique<'a>(
     Ok(())
 }
 
-fn required<'a, T>(field: &str, value: &'a Option<Field<T>>) -> Result<&'a T, GateValidationError> {
+fn required<'a, T>(field: &str, value: Option<&'a Field<T>>) -> Result<&'a T, GateValidationError> {
     value
-        .as_ref()
         .map(|field| &field.value)
         .ok_or_else(|| invalid(field, "effective gate must declare or inherit this field"))
 }
 
 impl EffectiveGate {
+    #[must_use]
     pub fn requirements(&self) -> GateRequirements {
         let mut locks = self.locks.as_ref().map_or_else(
             || vec![GateLock("global".into())],
@@ -531,14 +540,20 @@ impl EffectiveGate {
     }
 
     /// Validate only effective fields: incomplete abstract parents are permitted.
+    ///
+    /// # Errors
+    /// Reports missing fields and inconsistent handler, input, schedule or receipt policy.
     pub fn validate_definition(&self) -> Result<(), GateValidationError> {
-        nonblank("description", required("description", &self.description)?)?;
+        nonblank(
+            "description",
+            required("description", self.description.as_ref())?,
+        )?;
         if let Some(locks) = &self.locks {
             unique("locks", locks.value.iter().map(GateLock::as_str))?;
         }
-        let parameters = required("parameters", &self.parameters)?;
-        let purpose = required("purpose", &self.purpose)?;
-        let permissions = required("permissions", &self.permissions)?;
+        let parameters = required("parameters", self.parameters.as_ref())?;
+        let purpose = required("purpose", self.purpose.as_ref())?;
+        let permissions = required("permissions", self.permissions.as_ref())?;
         unique("permissions", permissions.iter().map(String::as_str))?;
         for (name, parameter) in parameters {
             parameter.validate_declaration(&format!("parameters.{}", name.as_str()))?;
@@ -575,12 +590,25 @@ impl EffectiveGate {
                 ));
             }
         }
+        self.validate_handler(permissions)?;
+        self.validate_display()?;
+        self.validate_schedule(parameters)?;
+        self.validate_receipt(*purpose, permissions)?;
+        for (name, field) in [("interval", &self.interval), ("timeout", &self.timeout)] {
+            if let Some(field) = field {
+                parse_duration(&field.value).map_err(|e| invalid(name, e.message))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_handler(&self, permissions: &[String]) -> Result<(), GateValidationError> {
         let GateHandler::Executable {
             argv,
             context,
             brokers,
             ..
-        } = required("handler", &self.handler)?;
+        } = required("handler", self.handler.as_ref())?;
         let executable = argv
             .first()
             .ok_or_else(|| invalid("handler", "argv must contain an explicit executable path"))?;
@@ -640,7 +668,11 @@ impl EffectiveGate {
                 ));
             }
         }
-        let display = required("display", &self.display)?;
+        Ok(())
+    }
+
+    fn validate_display(&self) -> Result<(), GateValidationError> {
+        let display = required("display", self.display.as_ref())?;
         if display.fields.len() > 20 {
             return Err(invalid(
                 "display",
@@ -670,6 +702,13 @@ impl EffectiveGate {
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn validate_schedule(
+        &self,
+        parameters: &BTreeMap<Name, GateParameter>,
+    ) -> Result<(), GateValidationError> {
         if let Some(constraints) = &self.constraints {
             for group in &constraints.value.exactly_one {
                 unique("constraints", group.iter().map(String::as_str))?;
@@ -737,7 +776,15 @@ impl EffectiveGate {
                 ));
             }
         }
-        if *purpose == GatePurpose::Completion && self.receipt.is_none() {
+        Ok(())
+    }
+
+    fn validate_receipt(
+        &self,
+        purpose: GatePurpose,
+        permissions: &[String],
+    ) -> Result<(), GateValidationError> {
+        if purpose == GatePurpose::Completion && self.receipt.is_none() {
             return Err(invalid(
                 "receipt",
                 "completion gates require a receipt contract",
@@ -769,7 +816,7 @@ impl EffectiveGate {
                     "receipt bindings must name runner-owned context",
                 ));
             }
-            if *purpose == GatePurpose::Completion
+            if purpose == GatePurpose::Completion
                 && !["repository", "base", "head"]
                     .iter()
                     .all(|key| receipt.value.bindings.iter().any(|binding| binding == key))
@@ -797,22 +844,20 @@ impl EffectiveGate {
                 ));
             }
         }
-        for (name, field) in [("interval", &self.interval), ("timeout", &self.timeout)] {
-            if let Some(field) = field {
-                parse_duration(&field.value).map_err(|e| invalid(name, e.message))?;
-            }
-        }
         Ok(())
     }
 
     /// An iterator deliberately retains duplicate input names until validation.
     /// Values and defaults are normalized once for the accepted snapshot.
+    ///
+    /// # Errors
+    /// Rejects invalid definitions and missing, duplicate, unknown or invalid inputs.
     pub fn validate_inputs(
         &self,
         inputs: impl IntoIterator<Item = (String, Value)>,
     ) -> Result<BTreeMap<String, Value>, GateValidationError> {
         self.validate_definition()?;
-        let parameters = required("parameters", &self.parameters)?;
+        let parameters = required("parameters", self.parameters.as_ref())?;
         let mut values = BTreeMap::new();
         for (name, value) in inputs {
             let parameter = parameter(parameters, &name)
@@ -857,6 +902,9 @@ impl EffectiveGate {
 
     /// Compute a deadline from already validated inputs and the acceptance clock.
     /// Relative delays use checked arithmetic and are never recomputed on retry.
+    ///
+    /// # Errors
+    /// Rejects malformed or ambiguous deadlines and timestamps outside the supported range.
     pub fn deadline(
         &self,
         inputs: &BTreeMap<String, Value>,
@@ -894,6 +942,9 @@ impl EffectiveGate {
     }
 
     /// A nonrepeating deadline cannot become polling through a wait override.
+    ///
+    /// # Errors
+    /// Rejects invalid durations and polling overrides for nonrepeating gates.
     pub fn validate_every(
         &self,
         every: Option<&str>,
@@ -939,6 +990,9 @@ fn valid_host(host: &str) -> bool {
 
 /// Positive fixed durations, bounded by i64 milliseconds. Calendar units are not
 /// deadlines; integer ms/s/m/h/d/w units have checked conversion and no overflow.
+///
+/// # Errors
+/// Rejects malformed, nonpositive or overflowing millisecond durations.
 pub fn parse_duration(raw: &str) -> Result<jiff::SignedDuration, GateValidationError> {
     let end = raw.bytes().take_while(u8::is_ascii_digit).count();
     let amount = raw[..end].parse::<i64>().map_err(|_| {
@@ -969,6 +1023,9 @@ pub fn parse_duration(raw: &str) -> Result<jiff::SignedDuration, GateValidationE
 }
 
 /// Restrict Jiff's broader parser to RFC3339 with an explicit numeric offset/Z.
+///
+/// # Errors
+/// Rejects invalid or ambiguous instants, including leap seconds and unknown offsets.
 pub fn parse_instant(raw: &str) -> Result<jiff::Timestamp, GateValidationError> {
     let fail = || invalid("instant", "expected RFC3339 instant with explicit offset");
     let bytes = raw.as_bytes();
@@ -1004,7 +1061,7 @@ pub fn parse_instant(raw: &str) -> Result<jiff::Timestamp, GateValidationError> 
     if zone == b"-00:00" {
         return Err(fail());
     }
-    if !(matches!(zone, [b'Z'] | [b'z'])
+    if !(matches!(zone, [b'Z' | b'z'])
         || zone.len() == 6
             && matches!(zone[0], b'+' | b'-')
             && zone[3] == b':'

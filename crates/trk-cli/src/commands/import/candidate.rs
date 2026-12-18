@@ -27,13 +27,13 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub fn build(&self) -> PathBuf {
+    pub(super) fn build(&self) -> PathBuf {
         self.dir.join("build")
     }
-    pub fn sources(&self) -> &[Value] {
-        self.data["sources"].as_array().unwrap()
+    pub(super) fn sources(&self) -> Result<&[Value]> {
+        super::array(&self.data, "sources")
     }
-    pub fn outcome(&self, status: &str) -> Out {
+    pub(super) fn outcome(&self, status: &str) -> Out {
         let report = json!({"status":status, "plan":self.dir.join("plan.json"), "destination":self.home,
             "build":self.build(), "mappings":self.dir.join("mappings.json")});
         Out::Text(
@@ -48,7 +48,7 @@ impl Plan {
 
     fn refresh(&self, capture: &mut Capture) -> Result<Review> {
         let sources = self
-            .sources()
+            .sources()?
             .iter()
             .map(|p| serde_json::from_value(p["database"].clone()))
             .collect::<serde_json::Result<Vec<PathBuf>>>()?;
@@ -83,20 +83,22 @@ impl Plan {
             artifacts.insert(name, archive::hash(&path)?);
             Ok(())
         };
-        for source in self.sources() {
-            let token = source["token"].as_str().unwrap();
+        for source in self.sources()? {
+            let token = super::text(source, "token")?;
             record(format!("{token}.sqlite"))?;
             if source["status"] != "new" {
                 continue;
             }
-            let root = Path::new(source["root"].as_str().unwrap());
+            let root = Path::new(super::text(source, "root")?);
             let name = format!("{token}.toml");
             let path = dir.join(&name);
             if let Some(text) = config::conversion(&self.home, root, &source["configuration"])? {
                 let manifest = root.join(super::DIR_NAME).join("config.toml");
-                let key = manifest.to_str().unwrap();
+                let key = manifest
+                    .to_str()
+                    .ok_or_else(|| invalid("import manifest path must be UTF-8"))?;
                 if self
-                    .sources()
+                    .sources()?
                     .iter()
                     .chain([&self.data["destination"]])
                     .any(|other| {
@@ -216,29 +218,28 @@ impl Plan {
 }
 
 fn human(g: &Global) -> Result<()> {
-    let actor = match &g.actor {
-        Some(actor) => actor.clone(),
+    let installation;
+    let actor = if let Some(actor) = g.actor.as_deref() {
+        actor
+    } else {
         // During interrupted retirement trk.db can legitimately be absent.
-        None => {
-            let home = tracker_home()?;
-            Env::at(
-                Location {
-                    root: home.dir.clone(),
-                    home,
-                    git: None,
-                    project_git: None,
-                },
-                g,
-            )?
-            .actor()?
-            .to_owned()
-        }
+        let home = tracker_home()?;
+        installation = Env::at(
+            Location {
+                root: home.dir.clone(),
+                home,
+                git: None,
+                project_git: None,
+            },
+            g,
+        )?;
+        installation.actor()?
     };
     if std::env::var_os("TRK_RUN_ID").is_some()
         || std::env::var_os("TRK_AUTHORITY_GENERATION").is_some()
         || std::env::var("TRK_ACTOR")
             .is_ok_and(|id| !matches!(ActorId::parse(&id), Ok(ActorId::Human { .. })))
-        || !matches!(ActorId::parse(&actor)?, ActorId::Human { .. })
+        || !matches!(ActorId::parse(actor)?, ActorId::Human { .. })
     {
         return Err(Error::new(
             Code::NotPermitted,
@@ -253,7 +254,7 @@ pub(in crate::commands) fn run(g: &Global, cmd: &ImportCmd, path: &Path) -> Resu
     if !path.ends_with("plan.json") {
         return Err(invalid("select the reviewed plan.json"));
     }
-    let dir = path.parent().unwrap().to_path_buf();
+    let dir = super::parent(&path)?.to_owned();
     let lock = File::open(&dir)?;
     lock.try_lock()
         .map_err(|_| Error::new(Code::Busy, "review directory is busy"))?;

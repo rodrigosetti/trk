@@ -68,7 +68,7 @@ fn gc_paused_launcher_close_allows_unrelated_writes_but_reserves_its_target() {
             })
             .unwrap();
         assert_eq!(fixture.e.ok(&["show", &id])["state"], "closed");
-        assert!(fixture.closed_spaces().is_empty());
+        assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
         assert!(path.is_dir());
 
         fixture.finish_gc(&mut runner);

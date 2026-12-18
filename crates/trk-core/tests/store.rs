@@ -1,5 +1,10 @@
 //! Store-level tests of the four-state machine.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
 mod common;
 
 use trk_core::gate::{GateObservation, GateOutcome};
@@ -7,7 +12,7 @@ use trk_core::model::OnPass;
 use trk_core::ops::{CheckResult, ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::view::With;
 use trk_core::waits::GateEvidence;
-use trk_core::{Code, State, Store, StoreOpts};
+use trk_core::{Code, Ctx, State, Store, StoreOpts};
 
 const HUMAN: &str = "human:alice@example.com";
 const AGENT: &str = "agent:omp:s1";
@@ -100,6 +105,10 @@ fn ids(s: &Store, q: &str) -> Vec<String> {
         .into_iter()
         .map(|i| i.id)
         .collect()
+}
+
+fn check_lock(store: &Store) -> Option<trk_core::ops::CheckLock> {
+    store.read(None, |ctx: &Ctx<'_>| ctx.check_lock()).unwrap()
 }
 
 fn ops_of(s: &Store, id: &str) -> Vec<String> {
@@ -401,15 +410,15 @@ fn ready_means_open_with_every_blocker_completed() {
         .unwrap();
     assert_eq!(ids(&s, "ready"), vec![a.clone()]);
     assert_eq!(ids(&s, "blocked"), vec![b.clone()]);
-    let e = s
+    let error = s
         .write(HUMAN, false, |c| c.claim(&b, ClaimOpts::default()))
         .unwrap_err();
-    assert_eq!(e.code(), Code::Blocked);
+    assert_eq!(error.code(), Code::Blocked);
 
     // A waiting blocker still blocks: its work has not landed yet.
     claim(&mut s, HUMAN, &a);
     wait(&mut s, HUMAN, &a, Some("true"), None);
-    assert!(ids(&s, "ready").is_empty());
+    assert_eq!(ids(&s, "ready"), [] as [std::string::String; 0]);
     let v = s.read(None, |c| c.show(&b, With::default())).unwrap();
     assert_eq!(v["derived"]["ready"], false);
     assert_eq!(v["derived"]["blocked_by"][0], a.as_str());
@@ -468,7 +477,7 @@ fn claim_close_and_claimant_rules() {
     let id = create(&mut s, "Work");
     claim(&mut s, AGENT, &id);
     assert_eq!(state(&s, &id), State::Claimed);
-    assert!(ids(&s, "ready").is_empty());
+    assert_eq!(ids(&s, "ready"), [] as [std::string::String; 0]);
     let e = s
         .write(AGENT2, false, |c| c.claim(&id, ClaimOpts::default()))
         .unwrap_err();
@@ -725,7 +734,7 @@ fn waiting_ends_the_claim_and_keeps_the_worktree() {
     for legacy in ["check", "next_check_at", "last_check_at", "last_check_exit"] {
         assert!(v["waiting"].get(legacy).is_none(), "{legacy}");
     }
-    let runs = serde_json::to_value(s.read(None, |c| c.runs()).unwrap()).unwrap();
+    let runs = serde_json::to_value(s.read(None, |c: &Ctx<'_>| c.runs()).unwrap()).unwrap();
     assert_eq!(runs[0]["waiting"], v["waiting"]);
     let events = s.read(None, |c| c.events(&id)).unwrap();
     let waiting = events.iter().find(|event| event.op == "wait").unwrap();
@@ -787,7 +796,7 @@ fn waiting_ends_lifecycle_ownership_but_not_collaboration() {
             )
         })
         .unwrap();
-        let runs = s.read(None, |c| c.runs()).unwrap();
+        let runs = s.read(None, |c: &Ctx<'_>| c.runs()).unwrap();
         assert_eq!(runs[0].claim.actor, AGENT);
         assert_eq!(runs[0].state, State::Waiting);
         match transition {
@@ -814,7 +823,7 @@ fn waiting_ends_lifecycle_ownership_but_not_collaboration() {
             _ => unreachable!(),
         }
         assert!(s.read(None, |c| c.session_claim(&id)).unwrap().is_none());
-        assert!(s.read(None, |c| c.runs()).unwrap().is_empty());
+        assert!(s.read(None, |c: &Ctx<'_>| c.runs()).unwrap().is_empty());
         s.write(AGENT, false, |c| c.note(&id, "after waiting", None))
             .unwrap();
         s.write(AGENT, false, |c| c.create(follow())).unwrap();
@@ -841,7 +850,7 @@ fn collaboration_does_not_change_the_latest_waiting_session() {
         .unwrap();
     s.write(AGENT, false, |c| c.note(&id, "earlier collaborator", None))
         .unwrap();
-    let runs = s.read(None, |c| c.runs()).unwrap();
+    let runs = s.read(None, |c: &Ctx<'_>| c.runs()).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].claim.actor, AGENT2);
     assert_eq!(runs[0].state, State::Waiting);
@@ -873,7 +882,10 @@ fn a_gate_passes_retries_or_fails() {
     assert_eq!(issue.state, State::Waiting);
     assert_eq!(issue.next_check_at.as_deref(), Some("2026-11-20T10:06:00Z"));
     assert_eq!(issue.updated_at, "2026-11-20T10:00:00Z");
-    assert!(s.read(None, |c| c.check_queue(false)).unwrap().is_empty());
+    assert_eq!(
+        s.read(None, |c| c.check_queue(false)).unwrap(),
+        [] as [trk_core::model::Issue; 0]
+    );
     assert_eq!(s.read(None, |c| c.check_queue(true)).unwrap().len(), 1);
     s.opts.now = Some(ts("2026-11-20T10:06:00Z"));
     assert_eq!(s.read(None, |c| c.check_queue(false)).unwrap().len(), 1);
@@ -963,7 +975,7 @@ fn a_failed_check_restores_the_waiting_session_with_a_fresh_claim() {
     assert_eq!(active.terminal, original.terminal);
     assert_eq!(active.launcher, original.launcher);
     assert_eq!(
-        s.read(None, |c| c.runs()).unwrap()[0]
+        s.read(None, |c: &Ctx<'_>| c.runs()).unwrap()[0]
             .claim
             .launcher
             .as_deref(),
@@ -1304,8 +1316,11 @@ fn waiting_on_a_human_is_never_due() {
     assert_eq!(i.state, State::Waiting);
     assert_eq!(i.next_check_at, None);
     assert_eq!(i.check_interval, None);
-    assert!(s.read(None, |c| c.check_queue(true)).unwrap().is_empty());
-    assert!(ids(&s, "due").is_empty());
+    assert_eq!(
+        s.read(None, |c| c.check_queue(true)).unwrap(),
+        [] as [trk_core::model::Issue; 0]
+    );
+    assert_eq!(ids(&s, "due"), [] as [std::string::String; 0]);
     assert_eq!(ids(&s, "state=waiting"), vec![id.clone()]);
     // The human answers and reopens, or closes.
     s.write(HUMAN, false, |c| c.reopen(&id, Some("SQLite")))
@@ -1349,24 +1364,27 @@ fn the_check_queue_runs_higher_priority_first() {
 #[test]
 fn the_check_lock_has_one_holder() {
     let (_d, mut s) = setup();
-    assert!(s.read(None, |c| c.check_lock()).unwrap().is_none());
+    assert!(check_lock(&s).is_none());
     s.write(HUMAN, false, |c| c.check_lock_take(41, Some("host")))
         .unwrap();
-    let (pid, host, _, pgid) = s.read(None, |c| c.check_lock()).unwrap().unwrap();
-    assert_eq!((pid, host.as_deref(), pgid), (41, Some("host"), None));
+    let (pid, host, _, process_group) = check_lock(&s).unwrap();
+    assert_eq!(
+        (pid, host.as_deref(), process_group),
+        (41, Some("host"), None)
+    );
     s.write(HUMAN, false, |c| c.check_lock_group(41, Some(51)))
         .unwrap();
     // Another pid cannot change or release the holder's subprocess group.
     s.write(HUMAN, false, |c| c.check_lock_group(42, Some(52)))
         .unwrap();
     s.write(HUMAN, false, |c| c.check_lock_release(42)).unwrap();
-    let lock = s.read(None, |c| c.check_lock()).unwrap().unwrap();
+    let lock = check_lock(&s).unwrap();
     assert_eq!((lock.0, lock.3), (41, Some(51)));
     s.write(HUMAN, false, |c| c.check_lock_group(41, None))
         .unwrap();
-    assert_eq!(s.read(None, |c| c.check_lock()).unwrap().unwrap().3, None);
+    assert_eq!(check_lock(&s).unwrap().3, None);
     s.write(HUMAN, false, |c| c.check_lock_release(41)).unwrap();
-    assert!(s.read(None, |c| c.check_lock()).unwrap().is_none());
+    assert!(check_lock(&s).is_none());
 }
 
 #[test]
@@ -1428,7 +1446,7 @@ fn check_watch_reregistration_preserves_exec_identity_and_release_is_scoped() {
             .unwrap(),
         "other.watch.invalid"
     );
-    assert!(s.read(None, |c| c.check_lock()).unwrap().is_some());
+    assert!(check_lock(&s).is_some());
 }
 
 #[test]
@@ -1489,7 +1507,7 @@ fn expired_unknown_host_registration_resets_start_and_empty_host_is_normalized()
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert!(host.is_empty());
+    assert_eq!(host, "");
     assert_ne!(started, "2000-01-01T00:00:00Z");
     assert_eq!(started, heartbeat);
     s.write(HUMAN, false, |c| c.check_watch_release(41, None))
@@ -1513,7 +1531,7 @@ fn the_check_lock_group_persists_and_replacement_clears_it() {
     .unwrap();
     drop(s);
     let mut s = Store::open(&d.path().join("trk.db"), StoreOpts::default()).unwrap();
-    let lock = s.read(None, |c| c.check_lock()).unwrap().unwrap();
+    let lock = check_lock(&s).unwrap();
     assert_eq!(
         (lock.0, lock.1.as_deref(), lock.3),
         (41, Some("host"), Some(51))
@@ -1524,7 +1542,7 @@ fn the_check_lock_group_persists_and_replacement_clears_it() {
     s.write(HUMAN, false, |c| c.check_lock_group(41, None))
         .unwrap();
     s.write(HUMAN, false, |c| c.check_lock_release(41)).unwrap();
-    let lock = s.read(None, |c| c.check_lock()).unwrap().unwrap();
+    let lock = check_lock(&s).unwrap();
     assert_eq!((lock.0, lock.1, lock.3), (42, None, None));
 }
 
@@ -1539,7 +1557,7 @@ fn check_unlock_refuses_agents_and_changed_holders() {
     );
     s.write(HUMAN, false, |c| c.check_lock_take(41, Some("host")))
         .unwrap();
-    let original = s.read(None, |c| c.check_lock()).unwrap().unwrap();
+    let original = check_lock(&s).unwrap();
     s.write(HUMAN, false, |c| c.check_lock_group(41, Some(51)))
         .unwrap();
     assert_eq!(
@@ -1548,9 +1566,12 @@ fn check_unlock_refuses_agents_and_changed_holders() {
             .code(),
         Code::InvalidState,
     );
-    let holder = s.read(None, |c| c.check_lock()).unwrap().unwrap();
+    let holder = check_lock(&s).unwrap();
     assert_eq!(holder.3, Some(51));
-    assert!(s.read(None, |c| c.all_events()).unwrap().is_empty());
+    assert_eq!(
+        s.read(None, |c: &Ctx<'_>| c.all_events()).unwrap(),
+        [] as [trk_core::model::Event; 0]
+    );
     assert_eq!(
         s.write(AGENT, false, |c| c.check_lock_unlock(Some(&holder)))
             .unwrap_err()
@@ -1561,8 +1582,8 @@ fn check_unlock_refuses_agents_and_changed_holders() {
         s.write(HUMAN, false, |c| c.check_lock_unlock(Some(&holder)))
             .unwrap()
     );
-    assert!(s.read(None, |c| c.check_lock()).unwrap().is_none());
-    let events = s.read(None, |c| c.all_events()).unwrap();
+    assert!(check_lock(&s).is_none());
+    let events = s.read(None, |c: &Ctx<'_>| c.all_events()).unwrap();
     assert_eq!(events[0].actor, HUMAN);
     assert_eq!(events[0].payload["queue_unlock"]["pgid"], 51);
 }
@@ -1707,9 +1728,9 @@ fn blocks_edges_are_acyclic() {
     assert_eq!(e.code(), Code::Cycle);
     assert_eq!(ids(&s, &format!("blocks={b}")), vec![a.clone()]);
     assert_eq!(ids(&s, &format!("blocked-by={b}")), vec![c3.clone()]);
-    let v = s.read(None, |c| c.show(&b, With::parse("deps"))).unwrap();
-    assert_eq!(v["deps"]["blocked_by"][0]["id"], a.as_str());
-    assert_eq!(v["deps"]["blocks"][0]["id"], c3.as_str());
+    let details = s.read(None, |c| c.show(&b, With::parse("deps"))).unwrap();
+    assert_eq!(details["deps"]["blocked_by"][0]["id"], a.as_str());
+    assert_eq!(details["deps"]["blocks"][0]["id"], c3.as_str());
     s.write(HUMAN, false, |c| c.dep_rm(&a, &b)).unwrap();
     let e = s.write(HUMAN, false, |c| c.dep_rm(&a, &b)).unwrap_err();
     assert_eq!(e.code(), Code::NotFound);
@@ -1754,7 +1775,7 @@ fn notes_search_and_amendments() {
         .unwrap();
     assert_eq!(ids(&s, "text~heartbeat"), vec![id.clone()]);
     assert_eq!(ids(&s, "text~leases"), vec![id.clone()]);
-    assert!(ids(&s, "text~nothing").is_empty());
+    assert_eq!(ids(&s, "text~nothing"), [] as [std::string::String; 0]);
     let notes = s.read(None, |c| c.notes(&id)).unwrap();
     assert_eq!(notes.len(), 2);
     assert_eq!(notes[0]["body"], "consider a heartbeat");
@@ -1775,7 +1796,7 @@ fn counts_and_dry_run() {
     assert_eq!(state(&s, &a), State::Open);
     s.write(HUMAN, false, |c| c.close(&a, "done", None, false))
         .unwrap();
-    let n = s.read(None, |c| c.counts()).unwrap();
+    let n = s.read(None, |c: &Ctx<'_>| c.counts()).unwrap();
     assert_eq!(n["open"], 1);
     assert_eq!(n["closed"], 1);
 }
@@ -1972,12 +1993,12 @@ fn dashboard_groups_issues_by_what_they_need() {
     assert_eq!(d.activity.len(), 3);
     assert!(d.activity[0].seq > d.activity[1].seq);
 
-    let b = d.issues.iter().find(|i| i.id == blocked).unwrap();
-    assert_eq!(b.blocked_by[0].id, ready);
-    let l = d.issues.iter().find(|i| i.id == landing).unwrap();
-    let session = l.session.as_ref().unwrap();
+    let blocked_row = d.issues.iter().find(|i| i.id == blocked).unwrap();
+    assert_eq!(blocked_row.blocked_by[0].id, ready);
+    let landing_row = d.issues.iter().find(|i| i.id == landing).unwrap();
+    let session = landing_row.session.as_ref().unwrap();
     assert!(!session.active && session.actor == AGENT);
-    assert!(l.waiting.as_ref().unwrap().due);
+    assert!(landing_row.waiting.as_ref().unwrap().due);
     let bounce = d.issues.iter().find(|i| i.id == bounced).unwrap();
     assert_eq!(bounce.group, Group::Attention);
 
@@ -2048,11 +2069,11 @@ fn dashboard_tracks_terminal_liveness_for_active_and_waiting_sessions() {
             assert_eq!(a.attention, ["session ended; reap to release"]);
         } else {
             assert_eq!(a.group, Group::Running);
-            assert!(a.attention.is_empty());
+            assert_eq!(a.attention, [] as [std::string::String; 0]);
         }
         let w = d.issues.iter().find(|i| i.id == waiting).unwrap();
         assert_eq!(w.group, Group::Waiting);
-        assert!(w.attention.is_empty());
+        assert_eq!(w.attention, [] as [std::string::String; 0]);
         assert!(!w.session.as_ref().unwrap().active);
     }
     assert_eq!(state(&s, &active), State::Claimed);
@@ -2132,7 +2153,10 @@ fn links_are_stored_shown_and_recorded_without_being_interpreted() {
     let d = s.read(None, |c| c.dashboard(0, &|_, _, _| None)).unwrap();
     let row = d.issues.iter().find(|i| i.id == id).unwrap();
     assert_eq!(
-        row.links.iter().map(|l| l.text()).collect::<Vec<_>>(),
+        row.links
+            .iter()
+            .map(trk_core::model::Link::text)
+            .collect::<Vec<_>>(),
         ["PR #12 (draft)", "preview.example.com/", "CI"]
     );
     assert_eq!(
@@ -2170,6 +2194,10 @@ fn links_are_stored_shown_and_recorded_without_being_interpreted() {
     );
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "Routable claim fixtures require a local hostname"
+)]
 fn routable_claim(s: &mut Store, id: &str, actor: &str) {
     s.write(actor, false, |c| {
         c.claim(
@@ -2257,7 +2285,7 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
     assert_eq!(s.read(None, |c| c.issue_revision(&id)).unwrap(), revision);
     let shown = s.read(None, |c| c.show(&id, With::default())).unwrap();
     assert_eq!(shown["waiting"]["on_pass"], "wake");
-    let runs = serde_json::to_value(s.read(None, |c| c.runs()).unwrap()).unwrap();
+    let runs = serde_json::to_value(s.read(None, |c: &Ctx<'_>| c.runs()).unwrap()).unwrap();
     assert_eq!(runs[0]["waiting"]["on_pass"], "wake");
     let dashboard =
         serde_json::to_value(s.read(None, |c| c.dashboard(0, &|_, _, _| None)).unwrap()).unwrap();

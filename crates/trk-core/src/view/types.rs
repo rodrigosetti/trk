@@ -18,9 +18,9 @@ pub struct ClaimView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
+    pub run_id: Option<crate::identity::RunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority_generation: Option<i64>,
+    pub authority_generation: Option<crate::identity::AuthorityGeneration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,9 +88,6 @@ impl Serialize for WaitingView {
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        let accepted = self.accepted.as_ref().ok_or_else(|| {
-            <S::Error as serde::ser::Error>::custom("waiting projection lacks an accepted wait")
-        })?;
         #[derive(Serialize)]
         struct Execution<'a> {
             reason: &'a Option<String>,
@@ -115,6 +112,9 @@ impl Serialize for WaitingView {
             #[serde(skip_serializing_if = "Option::is_none")]
             result: Option<&'a crate::waits::GateResultRecord>,
         }
+        let accepted = self.accepted.as_ref().ok_or_else(|| {
+            <S::Error as serde::ser::Error>::custom("waiting projection lacks an accepted wait")
+        })?;
         Projection {
             accepted,
             result: matches!(&accepted.payload, crate::waits::WaitPayload::Gated { .. })
@@ -143,12 +143,6 @@ impl<'de> Deserialize<'de> for WaitingView {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let mut value = Value::deserialize(deserializer)?;
-        let accepted = crate::waits::AcceptedWait::deserialize(&value)
-            .map_err(<D::Error as serde::de::Error>::custom)?;
-        let fields = value
-            .as_object_mut()
-            .ok_or_else(|| <D::Error as serde::de::Error>::custom("expected a waiting object"))?;
         fn take<T: serde::de::DeserializeOwned + Default, E: serde::de::Error>(
             fields: &mut serde_json::Map<String, Value>,
             name: &str,
@@ -157,9 +151,15 @@ impl<'de> Deserialize<'de> for WaitingView {
                 .remove(name)
                 .map(serde_json::from_value)
                 .transpose()
-                .map(|value| value.unwrap_or_default())
+                .map(std::option::Option::unwrap_or_default)
                 .map_err(E::custom)
         }
+        let mut value = Value::deserialize(deserializer)?;
+        let accepted = crate::waits::AcceptedWait::deserialize(&value)
+            .map_err(<D::Error as serde::de::Error>::custom)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| <D::Error as serde::de::Error>::custom("expected a waiting object"))?;
         Ok(Self {
             reason: Some(accepted.pending_work.clone()),
             on_pass: take::<_, D::Error>(fields, "on_pass")?,

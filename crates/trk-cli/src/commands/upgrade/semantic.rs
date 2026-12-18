@@ -161,12 +161,14 @@ fn compile(
             toplevel: root.to_owned(),
         }),
     };
-    let paths = context.run_paths(
-        schema,
-        "migration-preview",
-        issue["repository"]["id"].as_str(),
-        "migration-preview",
-    );
+    let paths = context
+        .run_paths(
+            schema,
+            "migration-preview",
+            issue["repository"]["id"].as_str(),
+            "migration-preview",
+        )
+        .map_err(|error| error.to_string())?;
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
     let env = BTreeMap::from([(
         "TRK_HOME".into(),
@@ -247,13 +249,51 @@ fn template_identities(plan: &Value, identities: &mut BTreeMap<String, Value>) {
     }
 }
 
+fn plan_changes(old: &Value, new: &Value) -> Vec<Value> {
+    let mut changes = Vec::new();
+    for field in [
+        "meaning",
+        "fields",
+        "instructions",
+        "briefing",
+        "guidance",
+        "fragments",
+        "templates",
+        "repository",
+        "base",
+        "tools",
+        "integrations",
+        "integration_identity",
+        "integration_configuration",
+        "execution",
+        "model",
+        "reasoning",
+        "workspace",
+        "deliverable",
+        "landing",
+        "landing_kind",
+        "provenance",
+        "routing",
+        "agent",
+        "workflow",
+        "compute",
+        "harness",
+        "type",
+    ] {
+        if old[field] != new[field] {
+            changes.push(json!({"field":field,"old":old[field],"new":new[field]}));
+        }
+    }
+    changes
+}
+
 pub(super) fn preview(
     loc: &Location,
     conn: &rusqlite::Connection,
     selected: Option<&Source>,
     provenance: &Status,
     candidate_path: Option<&Path>,
-) -> Value {
+) -> trk_core::Result<Value> {
     let config = ConfigDir::new(&loc.home.dir);
     let text = std::fs::read_to_string(config.path.join("config.toml"));
     let existing = Schema2::load(&config).map_err(|e| e.to_string());
@@ -295,7 +335,7 @@ pub(super) fn preview(
             .map_err(|e| e.to_string())
     } else {
         text.as_ref()
-            .map_err(|e| e.to_string())
+            .map_err(ToString::to_string)
             .map(|text| (text.clone(), Vec::<Value>::new()))
     };
     let mut identities = BTreeMap::new();
@@ -364,41 +404,7 @@ pub(super) fn preview(
         let new = review(&proposed);
         template_identities(&old["plan"], &mut identities);
         template_identities(&new["plan"], &mut identities);
-        let mut changes = Vec::new();
-        for field in [
-            "meaning",
-            "fields",
-            "instructions",
-            "briefing",
-            "guidance",
-            "fragments",
-            "templates",
-            "repository",
-            "base",
-            "tools",
-            "integrations",
-            "integration_identity",
-            "integration_configuration",
-            "execution",
-            "model",
-            "reasoning",
-            "workspace",
-            "deliverable",
-            "landing",
-            "landing_kind",
-            "provenance",
-            "routing",
-            "agent",
-            "workflow",
-            "compute",
-            "harness",
-            "type",
-        ] {
-            if old["plan"][field] != new["plan"][field] {
-                changes
-                    .push(json!({"field":field,"old":old["plan"][field],"new":new["plan"][field]}));
-            }
-        }
+        let changes = plan_changes(&old["plan"], &new["plan"]);
         let mut risks = Vec::new();
         if old["status"] != "available" {
             risks.push("missing or invalid existing definition/plan; historical type is retained, mapping unresolved".to_owned());
@@ -427,7 +433,7 @@ pub(super) fn preview(
         "candidate":{"input":candidate_input,"config_toml":candidate.as_ref().ok().map(|c| &c.0),"mappings":candidate.as_ref().ok().map(|c| &c.1),"diagnostics":diagnostics},
         "default_type":{"old":old_default,"new":new_default.map(|f| &f.value),"origin":new_default.map(|f| &f.origins),"scope":"new issues with a repository"},
         "default_type_without_repository":{"old":independent_default(&existing),"new":independent_default(&proposed)},
-        "types":types,"identities":{"files":identities,"issues_sha256":digest(&serde_json::to_vec(&persisted).expect("issue JSON")),"database_snapshot":conn.path().map(|path| {
+        "types":types,"identities":{"files":identities,"issues_sha256":digest(&serde_json::to_vec(&persisted)?),"database_snapshot":conn.path().map(|path| {
             ["", "-wal", "-journal"].into_iter().map(|suffix| {
                 let file = std::fs::read(format!("{path}{suffix}"));
                 json!({"part":format!("database{suffix}"),"sha256":file.ok().map(|bytes| digest(&bytes))})
@@ -439,10 +445,8 @@ pub(super) fn preview(
             "conversion":{"automatic":false,"proposed":[],"requires":"explicit author-supplied valid complete named answers and acceptance; retain original description in history"}},
         "apply":{"supported":true,"review_required":true,"requirements":["review and accept candidate configuration and every type/workflow/authority change", "resolve all diagnostics and missing definitions", "recompute this artifact and reject any changed source, config, binary or database identity; hash is content identity, not authorization", "custom files and historical content are never removed or rewritten", "ordinary install apply above is NOT semantic migration"]}
     });
-    artifact["identities"]["artifact_sha256"] = json!(digest(
-        &serde_json::to_vec(&artifact).expect("review artifact JSON")
-    ));
-    artifact
+    artifact["identities"]["artifact_sha256"] = json!(digest(&serde_json::to_vec(&artifact)?));
+    Ok(artifact)
 }
 
 #[cfg(test)]

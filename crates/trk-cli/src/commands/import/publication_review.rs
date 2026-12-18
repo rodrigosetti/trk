@@ -152,6 +152,16 @@ struct History {
     evidence: Value,
 }
 
+fn landing_pin(pin: &str) -> Result<&str> {
+    pin.strip_prefix("sha256:")
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(|| invalid("invalid local landing pin"))
+}
+
 impl History {
     fn read(
         db: &Connection,
@@ -179,14 +189,7 @@ impl History {
         let handler = &wait["handler"];
         let broker = &handler["brokers"]["branch:land"];
         let pin = text(&handler["pin"], "sha256")?;
-        let pin_hex = pin
-            .strip_prefix("sha256:")
-            .filter(|s| {
-                s.len() == 64
-                    && s.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
-            .ok_or_else(|| invalid("invalid local landing pin"))?;
+        let pin_hex = landing_pin(pin)?;
         let tracker = Path::new(&repo.primary_root).join(DIR_NAME);
         let pin_rel = Path::new("checks/artifacts")
             .join(pin_hex)
@@ -258,11 +261,15 @@ impl History {
             "SELECT result_id,attempt_id,finished_at,snapshot FROM gate_result WHERE wait_id=?1",
         )?;
         let mut rows = stmt.query([id])?;
-        let row = rows
+        let snapshot = rows
             .next()?
             .ok_or_else(|| invalid("missing durable gate result"))?;
-        let (result, attempt, finished_at, result_raw): (String, String, String, String) =
-            (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+        let (result, attempt, finished_at, result_raw): (String, String, String, String) = (
+            snapshot.get(0)?,
+            snapshot.get(1)?,
+            snapshot.get(2)?,
+            snapshot.get(3)?,
+        );
         require(
             rows.next()?.is_none(),
             "ambiguous gate result for publication wait",
@@ -754,7 +761,9 @@ impl Entry {
                     db,
                     &old,
                     &self.effect_notes,
-                    later["history"]["bindings"]["revision"].as_i64().unwrap(),
+                    later["history"]["bindings"]["revision"]
+                        .as_i64()
+                        .ok_or_else(|| invalid("missing later publication revision"))?,
                 )?;
             } else {
                 require(

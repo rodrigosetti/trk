@@ -1,5 +1,6 @@
 //! Cached host identity and local process-existence probes.
 
+use rustix::process::{Pid, test_kill_process, test_kill_process_group};
 use std::sync::LazyLock;
 
 /// Existence, not whether a process is running (zombies still exist).
@@ -12,9 +13,10 @@ pub enum Liveness {
 
 /// Probe one positive PID. Invalid or unrepresentable IDs are unknown, never
 /// interpreted as process groups or truncated to a different process.
+#[must_use]
 pub fn process_liveness(pid: i64) -> Liveness {
     match positive_pid(pid) {
-        Some(pid) => probe(pid),
+        Some(pid) => probe(test_kill_process(pid)),
         None => Liveness::Unknown,
     }
 }
@@ -22,6 +24,7 @@ pub fn process_liveness(pid: i64) -> Liveness {
 /// Whether a process can still be the one recorded at `started`.
 /// Unknown probes conservatively preserve ownership; only proven PID reuse
 /// or a vanished process returns false.
+#[must_use]
 pub fn process_started_before(pid: i64, started: &str) -> bool {
     match process_liveness(pid) {
         Liveness::Gone => return false,
@@ -82,10 +85,12 @@ pub struct ProcessIdentity {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code, reason = "macOS process birth time requires proc_pidinfo")]
+#[must_use]
 pub fn process_identity(pid: i64) -> Option<ProcessIdentity> {
-    let pid = positive_pid(pid)?;
+    let pid = positive_pid(pid)?.as_raw_pid();
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>();
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
     // SAFETY: proc_pidinfo writes at most the supplied buffer size, which is the
     // exact BSD process-info struct. We only read it after a full-size result.
     let read = unsafe {
@@ -94,15 +99,15 @@ pub fn process_identity(pid: i64) -> Option<ProcessIdentity> {
             libc::PROC_PIDTBSDINFO,
             0,
             info.as_mut_ptr().cast(),
-            size as libc::c_int,
+            size,
         )
     };
-    if read != size as libc::c_int {
+    if read != size {
         return None;
     }
     // SAFETY: the kernel initialized the complete struct above.
     let info = unsafe { info.assume_init() };
-    if info.pbi_pid != pid as u32 || info.pbi_status == libc::SZOMB {
+    if i64::from(info.pbi_pid) != i64::from(pid) || info.pbi_status == libc::SZOMB {
         return None;
     }
     Some(ProcessIdentity {
@@ -112,14 +117,15 @@ pub fn process_identity(pid: i64) -> Option<ProcessIdentity> {
 }
 
 #[cfg(target_os = "linux")]
+#[must_use]
 pub fn process_identity(pid: i64) -> Option<ProcessIdentity> {
-    let pid = positive_pid(pid)?;
     static BOOT: LazyLock<Option<String>> = LazyLock::new(|| {
         std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
             .ok()
             .map(|id| id.trim().to_owned())
             .filter(|id| !id.is_empty())
     });
+    let pid = positive_pid(pid)?.as_raw_pid();
     let boot = BOOT.as_deref()?;
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (_, fields) = stat.rsplit_once(") ")?;
@@ -136,28 +142,28 @@ pub fn process_identity(pid: i64) -> Option<ProcessIdentity> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[must_use]
 pub fn process_identity(_pid: i64) -> Option<ProcessIdentity> {
     None
 }
 
 /// Probe a process group by its positive group ID. This includes zombies.
+#[must_use]
 pub fn group_liveness(pgid: i64) -> Liveness {
     match positive_pid(pgid) {
-        Some(pgid) => probe(-pgid),
+        Some(pgid) => probe(test_kill_process_group(pgid)),
         None => Liveness::Unknown,
     }
 }
 
-fn positive_pid(pid: i64) -> Option<libc::pid_t> {
-    libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)
+fn positive_pid(pid: i64) -> Option<Pid> {
+    Pid::from_raw(i32::try_from(pid).ok().filter(|pid| *pid > 0)?)
 }
 
-fn probe(pid: libc::pid_t) -> Liveness {
-    // SAFETY: kill takes scalar arguments; signal 0 delivers no signal.
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        Liveness::Alive
-    } else {
-        probe_error(std::io::Error::last_os_error().raw_os_error())
+fn probe(result: rustix::io::Result<()>) -> Liveness {
+    match result {
+        Ok(()) => Liveness::Alive,
+        Err(error) => probe_error(Some(error.raw_os_error())),
     }
 }
 
@@ -177,13 +183,7 @@ pub fn hostname() -> Option<&'static str> {
 }
 
 fn read_hostname() -> Option<String> {
-    // Linux permits 64 bytes and macOS 255, excluding the terminating NUL.
-    let mut buffer = [0u8; 256];
-    // SAFETY: buffer is writable for exactly the size passed to gethostname.
-    if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
-        return None;
-    }
-    hostname_from_bytes(&buffer)
+    hostname_from_bytes(rustix::system::uname().nodename().to_bytes_with_nul())
 }
 
 fn hostname_from_bytes(buffer: &[u8]) -> Option<String> {
@@ -219,8 +219,7 @@ mod tests {
 
     #[test]
     fn own_group_is_alive() {
-        // SAFETY: getpgrp takes no arguments and does not modify process state.
-        let pgid = unsafe { libc::getpgrp() };
+        let pgid = rustix::process::getpgrp().as_raw_pid();
         assert_eq!(group_liveness(i64::from(pgid)), Liveness::Alive);
     }
 

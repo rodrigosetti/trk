@@ -33,11 +33,17 @@ pub(super) fn files<'a>(
     for report in reports {
         let manifests = report["graph"].as_array().into_iter().flatten();
         for asset in manifests.chain(resources(report)) {
-            let path = asset["source"].as_str().expect("inventoried source");
+            let Some(path) = asset["source"].as_str() else {
+                blockers.push("missing source path in configuration inventory".into());
+                continue;
+            };
             if !Path::new(path).is_absolute() {
                 continue;
             }
-            let hash = asset["sha256"].as_str().expect("inventoried hash");
+            let Some(hash) = asset["sha256"].as_str() else {
+                blockers.push(format!("{path}: missing digest in configuration inventory"));
+                continue;
+            };
             if let Some(previous) = files.insert(path, hash)
                 && previous != hash
             {
@@ -81,11 +87,7 @@ pub(super) fn problem(path: &Path, error: &GraphError, blockers: &mut Vec<String
     let location = error.origin.as_ref().map_or_else(
         || path.display().to_string(),
         |origin| {
-            let section = origin
-                .field
-                .first()
-                .map(String::as_str)
-                .unwrap_or("manifest");
+            let section = origin.field.first().map_or("manifest", String::as_str);
             format!(
                 "{}:{}:{} ({section})",
                 owner(&origin.bundle),
@@ -141,7 +143,7 @@ pub(super) fn load(
             ));
             return None;
         };
-        if doc.get("schema").and_then(|item| item.as_integer()) != Some(2) {
+        if doc.get("schema").and_then(toml_edit::Item::as_integer) != Some(2) {
             blockers.push(format!("{}: unsupported or unversioned configuration; convert to schema = 2 with a compatible trk", path.display()));
             return None;
         }

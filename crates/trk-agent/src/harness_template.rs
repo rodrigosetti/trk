@@ -1,4 +1,4 @@
-//! Render harness profiles with MiniJinja without re-expanding inserted data.
+//! Render harness profiles with `MiniJinja` without re-expanding inserted data.
 
 use minijinja::{Environment, ErrorKind, UndefinedBehavior, Value};
 use trk_core::error::{Code, Error, Result};
@@ -16,14 +16,14 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new() -> Result<Self> {
         let mut env = Environment::new();
         env.set_undefined_behavior(UndefinedBehavior::Strict);
         env.set_syntax(
             minijinja::syntax::SyntaxConfig::builder()
                 .keep_trailing_newline(true)
                 .build()
-                .expect("valid default template syntax"),
+                .map_err(|error| template_error(&error))?,
         );
         // Harness config is not HTML: keep compact JSON and literal Unicode/HTML characters.
         env.add_filter("tojson", |value: Value| {
@@ -36,24 +36,23 @@ impl Renderer {
                 .map_err(filter_error)?;
             Ok::<_, minijinja::Error>(out)
         });
-        Self { env }
+        Ok(Self { env })
     }
 
     pub(crate) fn render(&self, source: &str, context: &Value) -> Result<String> {
         self.env
             .template_from_str(source)
             .and_then(|template| template.render(context))
-            .map_err(template_error)
+            .map_err(|error| template_error(&error))
     }
 }
 
-fn template_error(error: minijinja::Error) -> Error {
+fn template_error(error: &minijinja::Error) -> Error {
     Error::new(Code::ConfigInvalid, format!("harness template: {error:#}"))
 }
 
 pub(crate) fn uses_briefing(source: &str) -> bool {
     Environment::new()
         .template_from_str(source)
-        .map(|template| template.undeclared_variables(false).contains("briefing"))
-        .unwrap_or(false)
+        .is_ok_and(|template| template.undeclared_variables(false).contains("briefing"))
 }

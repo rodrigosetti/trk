@@ -163,11 +163,14 @@ impl Coordinator {
         if !self.acquire(&home.dir)? {
             return Ok(());
         }
-        if let Some(current) = &mut self.admission {
-            let Some(exit) = current.child.try_wait()? else {
-                return Ok(());
+        if let Some(mut current) = self.admission.take() {
+            let exit = match current.child.try_wait() {
+                Ok(Some(exit)) => exit,
+                result => {
+                    self.admission = Some(current);
+                    return result.map(|_| ()).map_err(Error::from);
+                }
             };
-            let current = self.admission.take().unwrap();
             if !exit.success() {
                 // Keep the executor's specific diagnostic. Only synthesize one
                 // for an interrupted admission that didn't record its own.
@@ -187,7 +190,7 @@ impl Coordinator {
                 }
             }
         }
-        let workers = store.read(None, |c| c.worker_settings())?;
+        let workers = store.read(None, |c: &trk_core::Ctx<'_>| c.worker_settings())?;
         let eligible = || workers.iter().filter(|w| w.enabled && !retry_pending(w));
         let Some(worker) = eligible()
             .find(|w| w.name > self.last)
@@ -208,7 +211,7 @@ impl Coordinator {
                     actor: actor.into(),
                     child,
                     started_at,
-                })
+                });
             }
             Err(e) => record_failure(
                 env,

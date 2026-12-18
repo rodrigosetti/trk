@@ -27,6 +27,9 @@ pub struct VersionedIssue {
 
 impl VersionedIssue {
     /// Follow exactly the same canonical and historical mentions as the terminal.
+    ///
+    /// # Errors
+    /// Propagates lookup failures while resolving references in issue text and notes.
     pub fn references(&self, c: &Ctx<'_>) -> Result<Vec<trk_core::mentions::IssueReference>> {
         use trk_core::content::IssueContent;
         let issue = &self.issue;
@@ -68,6 +71,10 @@ fn revision(c: &Ctx, issue: &IssueView) -> Result<String> {
     fingerprint(&(&issue.id, seq, &issue.epic, &issue.repository, &issue.deps))
 }
 
+/// Read issue details and the revision needed for a subsequent guarded change.
+///
+/// # Errors
+/// Returns an error if the issue, related records or revision cannot be retrieved.
 pub fn inspect(c: &Ctx, id: &str) -> Result<VersionedIssue> {
     let issue = crate::detail(
         c,
@@ -136,21 +143,29 @@ impl Catalog {
         })
     }
 
+    /// # Errors
+    /// Returns an error for a relative or undiscoverable checkout, or if the
+    /// selected catalog cannot be loaded or fingerprinted.
     pub fn select(
         selection: Selection,
         load: impl FnOnce(Option<&Checkout>) -> Result<StoreOpts>,
     ) -> Result<Self> {
         Self::load(
-            selection.checkout.as_deref().map(discover).transpose()?,
+            selection.checkout.map(|path| discover(&path)).transpose()?,
             load,
         )
     }
 
+    /// # Errors
+    /// Returns an error if the checkout cannot be identified, the catalog has
+    /// no resolved issue types, or active epics cannot be read.
     pub fn describe(&self, c: &Ctx) -> Result<Discovery<'_>> {
         if let Some(checkout) = &self.checkout {
             c.repository_id(checkout)?;
         }
-        let types = self.opts.type_fields.as_ref().expect("resolved catalog");
+        let types = self.opts.type_fields.as_ref().ok_or_else(|| {
+            Error::new(Code::ConfigInvalid, "catalog has no resolved issue types")
+        })?;
         Ok(Discovery {
             checkout: self.checkout.as_ref().map(|r| r.primary_root.as_str()),
             catalog: &self.token,
@@ -331,6 +346,11 @@ impl IssueChange {
         Catalog::load(checkout, load).map(Some)
     }
 
+    /// Apply the change in a transaction that rolls back after inspection.
+    ///
+    /// # Errors
+    /// Returns an error if catalog discovery, session or revision checks,
+    /// the proposed change, or the resulting issue lookup fails.
     pub fn preview(
         &self,
         store: &mut Store,
@@ -354,6 +374,9 @@ impl IssueChange {
     }
 
     pub(crate) fn apply(&self, c: &Ctx, selected: Option<&Catalog>) -> Result<String> {
+        let require_catalog = || {
+            selected.ok_or_else(|| Error::new(Code::StaleCatalog, "reload the destination catalog"))
+        };
         let (id, expected) = match self {
             Self::Create {
                 catalog,
@@ -369,7 +392,7 @@ impl IssueChange {
                 blocks,
                 ..
             } => {
-                let selected = selected.expect("creation catalog");
+                let selected = require_catalog()?;
                 return selected.context(c, catalog)?.create(NewIssue {
                     repository: selected.checkout.clone(),
                     title: title.clone(),
@@ -424,7 +447,7 @@ impl IssueChange {
                 blocker_mode,
                 ..
             } => {
-                let selected = selected.expect("edit catalog");
+                let selected = require_catalog()?;
                 if checkout.is_none()
                     && current.repository.as_ref().map(|r| &r.checkout)
                         != selected.checkout.as_ref()

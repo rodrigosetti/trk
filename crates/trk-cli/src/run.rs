@@ -7,9 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use trk_agent::harness;
@@ -82,7 +80,7 @@ fn herdr_launch_error(
         )
     };
     Ok(Error::new(Code::Internal, message)
-        .with_issue(&run.issue_id)
+        .with_issue(run.issue_id.as_str())
         .with_detail("run_id", run.id.as_str())
         .with_detail(
             "launch_outcome",
@@ -115,7 +113,7 @@ fn rex_start(
         "session".into(),
         "supervise".into(),
         "--issue".into(),
-        run.issue_id.clone(),
+        run.issue_id.to_string(),
         "--actor".into(),
         run.actor.clone(),
         "--".into(),
@@ -150,7 +148,7 @@ fn rex_start(
                 }
                 Ok(false)
             })?;
-            Err(failure.error.with_issue(&run.issue_id)
+            Err(failure.error.with_issue(run.issue_id.as_str())
                 .with_detail("run_id", run.id.as_str())
                 .with_detail("launch_outcome", if failure.uncertain { "unconfirmed" } else { "not_launched" })
                 .with_hint(if released {
@@ -162,6 +160,7 @@ fn rex_start(
     }
 }
 
+#[derive(Clone, Copy)]
 struct RexInput<'a> {
     argv: &'a [String],
     environment: &'a BTreeMap<String, String>,
@@ -187,7 +186,7 @@ fn delivery(source: &str, actor: &str, text: &str) -> String {
 
 /// A launcher can outlive the sending CLI. Persist its group before allowing
 /// it to deliver any instructions, even on a configured retry.
-fn send_command(env: &Env, execution: &Execution, command: Command) -> Result<(bool, String)> {
+fn send_command(env: &Env, execution: &Execution, command: &Command) -> Result<(bool, String)> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
@@ -217,8 +216,14 @@ fn send_command(env: &Env, execution: &Execution, command: Command) -> Result<(b
             .ok_or_else(|| Error::new(Code::Busy, "cannot establish delivery process birth"))?;
         store.write(actor, false, |c| execution.delivery(c, Some(&identity)))
     };
-    let authorized =
-        authorize().and_then(|()| Ok(child.stdin.take().unwrap().write_all(b"run\n")?));
+    let authorized = authorize().and_then(|()| {
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| Error::new(Code::Internal, "delivery barrier has no input pipe"))?
+            .write_all(b"run\n")?;
+        Ok(())
+    });
     // Closing stdin on refusal makes the barrier exit without executing argv.
     let output = child.wait_with_output()?;
     if crate::check::group_alive(pid) {
@@ -229,7 +234,7 @@ fn send_command(env: &Env, execution: &Execution, command: Command) -> Result<(b
     }
     store.write(actor, false, |c| execution.child_stopped(c, pid))?;
     authorized?;
-    let output = launcher::captured(output);
+    let output = launcher::captured(&output);
     Ok((output.success, output.text))
 }
 
@@ -249,9 +254,11 @@ fn send_with_retry(
             std::thread::sleep(delay);
         }
         last = match reservation {
-            Some((env, execution)) => {
-                send_command(env, execution, launcher::template_command(tmpl, vars, cwd)?)?
-            }
+            Some((env, execution)) => send_command(
+                env,
+                execution,
+                &launcher::template_command(tmpl, vars, cwd)?,
+            )?,
             None => run_template(tmpl, vars, false, cwd)?,
         };
         if last.0 {
@@ -261,8 +268,12 @@ fn send_with_retry(
     Ok(last)
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirror the CLI flags before validating launch combinations"
+)]
 #[derive(Default)]
-pub struct RunArgs {
+pub(crate) struct RunArgs {
     pub id: Option<String>,
     pub note: Option<String>,
     pub query: Option<String>,
@@ -465,8 +476,7 @@ fn select_worktree(checkout: &Path, path: &Path, id: &str, branch: &str) -> Resu
                     "target is registered on {}, not {branch_ref}",
                     entry
                         .branch
-                        .map(String::from_utf8_lossy)
-                        .unwrap_or_else(|| "a detached HEAD".into())
+                        .map_or_else(|| "a detached HEAD".into(), String::from_utf8_lossy)
                 ),
                 "choose a different [run].worktrees directory or resolve the target checkout manually; trk will not switch its branch",
             ));
@@ -565,44 +575,18 @@ fn trk_bin() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|p| std::fs::canonicalize(p).ok())
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "trk".into())
+        .map_or_else(|| "trk".into(), |p| p.to_string_lossy().to_string())
 }
 
 /// Keep terminal ownership unchanged, but allow trk to clean up after interruption.
 fn foreground_status(shell_command: &str) -> std::io::Result<ExitStatus> {
-    struct Signals(Vec<signal_hook::SigId>);
-    impl Drop for Signals {
-        fn drop(&mut self) {
-            for handler in self.0.drain(..) {
-                signal_hook::low_level::unregister(handler);
-            }
-        }
-    }
-
-    let signal = Arc::new(AtomicUsize::new(0));
-    let mut handlers = Signals(Vec::with_capacity(3));
-    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        handlers.0.push(signal_hook::flag::register_usize(
-            sig,
-            Arc::clone(&signal),
-            sig as usize,
-        )?);
-    }
+    let mut signals = crate::session::Signals::register()?;
     let mut child = Command::new("sh").arg("-c").arg(shell_command).spawn()?;
-    let mut interrupted = None;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        let sig = signal.load(Ordering::Relaxed);
-        if sig != 0 && interrupted.is_none() {
-            // The launch command execs the harness. It may already have received
-            // the terminal's signal; forwarding also covers signals sent only to trk.
-            unsafe { libc::kill(child.id() as libc::pid_t, sig as libc::c_int) };
-            interrupted = Some(Instant::now());
-        }
-        if interrupted.is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) {
+        if signals.escalate(&child, Duration::from_secs(2)).is_some() {
             child.kill()?;
             return child.wait();
         }
@@ -621,7 +605,7 @@ fn launch_store(env: &Env, browser: bool) -> Result<trk_core::Store> {
     trk_core::Store::open(&env.loc.home.db, opts)
 }
 
-pub fn run(env: &Env, store: &trk_core::Store, a: RunArgs) -> Result<Out> {
+pub(crate) fn run(env: &Env, store: &trk_core::Store, a: &RunArgs) -> Result<Out> {
     let limit = a.limit.unwrap_or(1);
     if limit == 0 {
         return Err(trk_core::error::bad_args("--limit must be positive"));
@@ -636,21 +620,9 @@ pub fn run(env: &Env, store: &trk_core::Store, a: RunArgs) -> Result<Out> {
             "--foreground cannot be combined with --limit greater than one",
         ));
     }
-    let human = env.actor()?.to_string();
-    let selection = if a.id.is_none() {
-        Some(crate::query::resolve(
-            env,
-            a.query.as_deref().unwrap_or(""),
-            None,
-            None,
-            None,
-            true,
-        )?)
-    } else {
-        None
-    };
-    let issues = if let Some(id) = a.id.as_deref() {
-        vec![store.read(Some(&human), |c| {
+    let human = env.actor()?;
+    if let Some(id) = a.id.as_deref() {
+        let issue = store.read(Some(human), |c| {
             let id = c.resolve_id(id)?;
             c.issue_view(
                 &c.issue(&id)?,
@@ -659,34 +631,32 @@ pub fn run(env: &Env, store: &trk_core::Store, a: RunArgs) -> Result<Out> {
                     ..Default::default()
                 },
             )
-        })?]
-    } else {
-        let query = selection.as_ref().expect("ready selection");
-        let issues = store.read(Some(&human), |c| {
-            c.list(
-                &query.query,
-                query.sort.as_deref(),
-                Some(query.limit.unwrap_or(limit).min(limit)),
-            )
         })?;
-        if issues.is_empty() {
-            return Err(
-                Error::new(Code::NotFound, "no ready issues match the query")
-                    .with_hint("use `trk ready QUERY` to inspect matching ready work"),
-            );
-        }
-        issues
-    };
-
-    if limit == 1 {
-        return run_one(
-            env,
-            store,
-            &a,
-            issues.into_iter().next().expect("selected issue"),
-            None,
-            selection.as_ref().map(|query| query.query.as_str()),
+        return run_one(env, store, a, &issue, None, None);
+    }
+    let query = crate::query::resolve(
+        env,
+        a.query.as_deref().unwrap_or(""),
+        None,
+        None,
+        None,
+        true,
+    )?;
+    let issues = store.read(Some(human), |c| {
+        c.list(
+            &query.query,
+            query.sort.as_deref(),
+            Some(query.limit.unwrap_or(limit).min(limit)),
+        )
+    })?;
+    let Some(first) = issues.first() else {
+        return Err(
+            Error::new(Code::NotFound, "no ready issues match the query")
+                .with_hint("use `trk ready QUERY` to inspect matching ready work"),
         );
+    };
+    if limit == 1 {
+        return run_one(env, store, a, first, None, Some(&query.query));
     }
 
     // Fix the ordered selection once. Each attempt claims independently; a lost
@@ -701,15 +671,8 @@ pub fn run(env: &Env, store: &trk_core::Store, a: RunArgs) -> Result<Out> {
     let mut results = Vec::with_capacity(issues.len());
     let mut first_error = None;
     for issue in issues {
-        let id = issue.id.clone();
-        match run_one(
-            env,
-            store,
-            &a,
-            issue,
-            None,
-            selection.as_ref().map(|query| query.query.as_str()),
-        ) {
+        let id = &issue.id;
+        match run_one(env, store, a, &issue, None, Some(&query.query)) {
             Ok(Out::Data(data) | Out::Text(_, data)) => {
                 results.push(json!({"issue": id, "status": status, "data": data}));
             }
@@ -738,11 +701,11 @@ pub(crate) fn run_one(
     env: &Env,
     store: &trk_core::Store,
     a: &RunArgs,
-    issue: IssueView,
+    issue: &IssueView,
     worker: Option<crate::worker::Launch<'_>>,
     selection_query: Option<&str>,
 ) -> Result<Out> {
-    require_ready(&issue)?;
+    require_ready(issue)?;
     schema2::run(env, store, a, &issue.id, worker, selection_query, None)
 }
 
@@ -784,7 +747,7 @@ fn require_ready(issue: &IssueView) -> Result<()> {
 }
 
 /// Recorded-launcher terminal presence, not harness readiness or claim authority.
-pub fn session_alive(
+pub(crate) fn session_alive(
     launcher: &Launcher,
     host: Option<&str>,
     terminal: Option<&str>,
@@ -849,7 +812,7 @@ pub(crate) struct RunStatus {
 pub(crate) fn session_rows(env: &Env, store: &trk_core::Store) -> Result<Vec<RunStatus>> {
     let now = store.now();
     store
-        .read(None, |c| c.runs())?
+        .read(None, |c: &trk_core::Ctx<'_>| c.runs())?
         .into_iter()
         .map(|run| {
             let diagnostics = run
@@ -903,7 +866,7 @@ pub(crate) fn session_rows(env: &Env, store: &trk_core::Store) -> Result<Vec<Run
         .collect()
 }
 
-pub fn sessions(env: &Env) -> Result<Out> {
+pub(crate) fn sessions(env: &Env) -> Result<Out> {
     let runs = session_rows(env, &env.store()?)?;
     let mut t = comfy_table::Table::new();
     t.load_style(comfy_table::presets::NOTHING);
@@ -927,7 +890,7 @@ pub fn sessions(env: &Env) -> Result<Out> {
     for r in &runs {
         t.add_row([
             r.run.issue.clone(),
-            r.run.claim.run_id.clone().unwrap_or_default(),
+            r.run.claim.run_id.as_deref().unwrap_or_default().to_owned(),
             r.run.claim.launcher.clone().unwrap_or_default(),
             r.run.state.to_string(),
             match r.run.waiting.as_ref().filter(|waiting| {
@@ -976,7 +939,7 @@ pub fn sessions(env: &Env) -> Result<Out> {
 }
 
 /// Durable history does not depend on a live claim or a reachable terminal.
-pub fn history(env: &Env, id: &str) -> Result<Out> {
+pub(crate) fn history(env: &Env, id: &str) -> Result<Out> {
     let runs: Vec<Value> = crate::server::read(
         env,
         trk_app::tracking::queries::Read::Runs { id: id.to_owned() },
@@ -1063,12 +1026,12 @@ fn terminal_of(env: &Env, id: &str) -> Result<(String, Claim, Launcher)> {
     Ok((id, claim, launcher))
 }
 
-pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
+pub(crate) fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
     let (id, run_id, terminal, l) = if let Some(run_id) = run_id {
         let (id, record) = env.store()?.read(None, |c| {
             let id = c.resolve_id(id)?;
             let record = c.run_record(run_id)?;
-            if record.issue_id != id {
+            if record.issue_id.as_str() != id {
                 return Err(Error::new(
                     Code::BadArgs,
                     "run does not belong to the requested issue",
@@ -1092,7 +1055,9 @@ pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
         (
             id,
             claim.run_id,
-            claim.terminal.expect("filtered terminal"),
+            claim
+                .terminal
+                .ok_or_else(|| Error::new(Code::NotFound, "claim has no terminal"))?,
             launcher,
         )
     };
@@ -1126,17 +1091,17 @@ pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
     ))
 }
 
-pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
+pub(crate) fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     let (id, claim, l) = terminal_of(env, id)?;
-    send_to(env, id, claim, l, text)
+    send_to(env, &id, claim, &l, text)
 }
 
-pub(crate) fn send_to(env: &Env, id: String, claim: Claim, l: Launcher, text: &str) -> Result<Out> {
+pub(crate) fn send_to(env: &Env, id: &str, claim: Claim, l: &Launcher, text: &str) -> Result<Out> {
     let mut store = env.store()?;
     let actor = env.actor()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     let execution = store.write(actor, false, |c| {
-        if c.session_claim(&id)?.is_none_or(|current| {
+        if c.session_claim(id)?.is_none_or(|current| {
             current.id != claim.id
                 || current.run_id != claim.run_id
                 || current.authority_generation != claim.authority_generation
@@ -1144,10 +1109,10 @@ pub(crate) fn send_to(env: &Env, id: String, claim: Claim, l: Launcher, text: &s
                 || current.launcher != claim.launcher
         }) {
             return Err(
-                Error::new(Code::InvalidState, "session changed before delivery").with_issue(&id),
+                Error::new(Code::InvalidState, "session changed before delivery").with_issue(id),
             );
         }
-        let execution = c.reserve_execution(&id, trk_core::execution::Kind::Send, None)?;
+        let execution = c.reserve_execution(id, trk_core::execution::Kind::Send, None)?;
         execution.phase(c, "delivering", Some(claim.id))?;
         Ok(execution)
     })?;
@@ -1162,9 +1127,9 @@ pub(crate) fn send_to(env: &Env, id: String, claim: Claim, l: Launcher, text: &s
 fn send_reserved(
     env: &Env,
     execution: &Execution,
-    id: String,
+    id: &str,
     claim: Claim,
-    l: Launcher,
+    l: &Launcher,
     text: &str,
 ) -> Result<Out> {
     if let Some(record) = direct_rex(env, claim.run_id.as_deref())? {
@@ -1178,7 +1143,9 @@ fn send_reserved(
     if l.is_rex() {
         return Err(unsupported_rex_harness());
     }
-    let name = claim.terminal.expect("filtered terminal");
+    let name = claim
+        .terminal
+        .ok_or_else(|| Error::new(Code::NotFound, "claim has no terminal"))?;
     let Some(tmpl) = l.profile.send.as_deref().filter(|tmpl| !tmpl.is_empty()) else {
         return Ok(Out::Silent(
             json!({"issue": id, "terminal": name, "supported": false}),
@@ -1197,7 +1164,7 @@ fn send_reserved(
     )?;
     if !ok {
         return Err(
-            Error::new(Code::Internal, format!("send to {name} failed: {out}")).with_issue(&id),
+            Error::new(Code::Internal, format!("send to {name} failed: {out}")).with_issue(id),
         );
     }
     Ok(Out::Text(
@@ -1381,12 +1348,15 @@ pub(crate) fn resume(
 pub(crate) fn replace_gate_session(
     env: &Env,
     store: &trk_core::Store,
-    request: trk_core::ops::GateReplacement<'_>,
+    request: &trk_core::ops::GateReplacement<'_>,
     message: &str,
 ) -> Result<Value> {
     let previous = request.previous;
-    let id = &previous.issue_id;
-    let run_id = previous.run_id.as_deref().expect("tracked original");
+    let id = previous.issue_id.as_str();
+    let run_id = previous
+        .run_id
+        .as_deref()
+        .ok_or_else(|| Error::new(Code::InvalidState, "original claim has no tracked run"))?;
     let run = store.read(None, |c| c.run_record(run_id))?;
     if run.branch.is_some() != previous.worktree.is_some() {
         return Err(Error::new(
@@ -1398,7 +1368,7 @@ pub(crate) fn replace_gate_session(
         .worker
         .as_deref()
         .zip(crate::worker::original_slots(env, &run)?.map(|slots| slots.worker));
-    let request = trk_core::ops::GateReplacement { worker, ..request };
+    let request = trk_core::ops::GateReplacement { worker, ..*request };
     let args = RunArgs {
         note: Some(delivery(
             "queue-gate-replacement",
@@ -1423,7 +1393,7 @@ pub(crate) fn replace_gate_session(
 }
 
 /// A live original waiting session, selected before restoring its claim.
-pub struct WaitingSession {
+pub(crate) struct WaitingSession {
     pub claim: i64,
     terminal: String,
     launcher: Launcher,
@@ -1440,18 +1410,17 @@ impl WaitingSession {
         let mut vars = BTreeMap::new();
         vars.insert("name", self.terminal.clone());
         vars.insert("text", delivery(source, actor, text));
-        let (ok, out) = send_with_retry(
-            self.launcher
-                .profile
-                .send
-                .as_deref()
-                .expect("validated send route"),
-            &vars,
-            self.launcher.send_retries,
-            self.launcher.send_retry_delay,
-            self.launcher.cwd.as_deref(),
-            Some((env, execution)),
-        )?;
+        let (ok, out) =
+            send_with_retry(
+                self.launcher.profile.send.as_deref().ok_or_else(|| {
+                    Error::new(Code::ConfigInvalid, "launcher has no send operation")
+                })?,
+                &vars,
+                self.launcher.send_retries,
+                self.launcher.send_retry_delay,
+                self.launcher.cwd.as_deref(),
+                Some((env, execution)),
+            )?;
         if !ok {
             return Err(Error::new(
                 Code::Internal,
@@ -1462,7 +1431,7 @@ impl WaitingSession {
     }
 
     /// The terminal may disappear between route selection and claim restoration.
-    pub fn deliver(
+    pub(crate) fn deliver(
         &self,
         env: &Env,
         execution: &Execution,
@@ -1519,7 +1488,7 @@ fn terminal_ready(
 }
 
 fn session_terminal(claim: &Claim) -> std::result::Result<&str, WakeDisposition> {
-    let issue = &claim.issue_id;
+    let issue = claim.issue_id.as_str();
     let name = claim
         .terminal
         .as_deref()
@@ -1591,7 +1560,7 @@ fn routed_session(
     launcher: Launcher,
     name: &str,
 ) -> std::result::Result<WaitingSession, WakeDisposition> {
-    let issue = &claim.issue_id;
+    let issue = claim.issue_id.as_str();
     if launcher.is_rex()
         && let Some(record) = direct_rex(env, claim.run_id.as_deref())
             .map_err(|error| wake_problem(issue, WakeStatus::SendUnavailable, error.to_string()))?
@@ -1627,12 +1596,7 @@ fn routed_session(
             unsupported_rex_harness().to_string(),
         ));
     }
-    if launcher
-        .profile
-        .send
-        .as_ref()
-        .is_none_or(|send| send.is_empty())
-    {
+    if launcher.profile.send.as_ref().is_none_or(Vec::is_empty) {
         return Err(wake_problem(
             issue,
             WakeStatus::SendUnavailable,
@@ -1717,13 +1681,13 @@ pub(crate) fn mark_closed_issue(env: &Env, issue: &str) -> Result<()> {
 /// Best-effort UI update and notification to the session that left an issue waiting.
 ///
 /// A concurrent reopen must not redirect the notification to another session.
-pub fn notify_waiting_session(
+pub(crate) fn notify_waiting_session(
     env: &Env,
     execution: &Execution,
     claim: &Claim,
     text: &str,
 ) -> Result<()> {
-    let issue = &claim.issue_id;
+    let issue = claim.issue_id.as_str();
     let title = env.store()?.read(None, |c| {
         let current = c.issue(issue)?;
         Ok((current.is_closed()
@@ -1752,10 +1716,10 @@ pub fn notify_waiting_session(
 }
 
 /// Release claims whose terminal is known to be gone, recording it as a note.
-pub fn reap(env: &Env) -> Result<Out> {
+pub(crate) fn reap(env: &Env) -> Result<Out> {
     let actor = env.actor()?.to_string();
     let mut store = env.store()?;
-    let runs = store.read(None, |c| c.runs())?;
+    let runs = store.read(None, |c: &trk_core::Ctx<'_>| c.runs())?;
     let mut reaped = vec![];
     for r in runs {
         if r.state != State::Claimed || claim_session_alive(env, &r.claim)? != Some(false) {

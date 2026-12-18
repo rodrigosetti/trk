@@ -14,7 +14,7 @@ use trk_core::model::Claim;
 use crate::env::Env;
 
 #[derive(Debug, Clone, Default)]
-pub struct Launcher {
+pub(crate) struct Launcher {
     /// Selected profile key, distinct from the profile's terminal name template.
     pub name: Option<String>,
     pub profile: settings::LauncherProfile,
@@ -178,7 +178,7 @@ fn user_profiles(env: &Env) -> &settings::Launcher {
 }
 
 /// Pre-run claims have no repository binding. Never borrow an overlay's commands.
-pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
+pub(crate) fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
     let Some(name) = name.filter(|name| !name.is_empty()) else {
         return Ok(None);
     };
@@ -190,16 +190,16 @@ pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
 
 /// Preserve the original repository-only digest format. Startup, selection and
 /// naming rules are irrelevant once a terminal is bound. Never log argv or secrets.
-fn control_pin(p: &settings::LauncherProfile) -> String {
+fn control_pin(p: &settings::LauncherProfile) -> Result<String> {
     use sha2::{Digest, Sha256};
 
     let route = (
         &p.driver, &p.server, &p.attach, &p.send, &p.exists, &p.focus, &p.close, &p.rename,
     );
-    let bytes = serde_json::to_vec(&route).expect("serializable launcher operations");
+    let bytes = serde_json::to_vec(&route)?;
     let mut pin = String::from("sha256:");
     data_encoding::HEXLOWER.encode_append(&Sha256::digest(bytes), &mut pin);
-    pin
+    Ok(pin)
 }
 
 #[derive(serde::Serialize, Deserialize)]
@@ -214,17 +214,23 @@ pub(crate) enum Pin {
     },
 }
 
-pub(crate) fn pin(env: &Env, launcher: &Launcher, repository_id: Option<&str>) -> Pin {
-    let control = control_pin(&launcher.profile);
+pub(crate) fn pin(env: &Env, launcher: &Launcher, repository_id: Option<&str>) -> Result<Pin> {
+    let control = control_pin(&launcher.profile)?;
     if let Some(id) = repository_id
-        && repository_profile(env, launcher.name.as_deref().expect("selected profile"))
+        && repository_profile(
+            env,
+            launcher
+                .name
+                .as_deref()
+                .ok_or_else(|| invalid("missing selected launcher name"))?,
+        )
     {
-        Pin::Repository {
+        Ok(Pin::Repository {
             repository_id: id.to_owned(),
             control,
-        }
+        })
     } else {
-        Pin::User { control }
+        Ok(Pin::User { control })
     }
 }
 
@@ -245,7 +251,7 @@ fn recorded_pin(
          FROM event WHERE issue_id = ?1 AND op = 'set'
          AND json_extract(payload, '$.launch_plan.run_id') = ?2",
     )?;
-    let mut rows = stmt.query([&run.issue_id, &run.id])?;
+    let mut rows = stmt.query((&run.issue_id, &run.id))?;
     let Some(row) = rows.next()? else {
         if run.launch_intent.is_some() {
             return Err(invalid("missing recorded launcher identity"));
@@ -334,7 +340,7 @@ pub(crate) fn for_run(
             return named(user_profiles(env), name, cwd).map(Some);
         }
     };
-    if control_pin(&launcher.profile) != control {
+    if control_pin(&launcher.profile)? != control {
         return Err(invalid(format!(
             "recorded launcher {name} changed; restore the original control operations"
         )));
@@ -373,7 +379,7 @@ impl Launcher {
         Ok(())
     }
 
-    pub fn is_available(&self, caller: Option<&Caller>) -> bool {
+    pub(crate) fn is_available(&self, caller: Option<&Caller>) -> bool {
         if let Some(probe) = &self.profile.available {
             let vars = BTreeMap::from([
                 ("name", String::new()),
@@ -391,7 +397,7 @@ impl Launcher {
                     command.env("TRK_ACTOR", actor);
                 }
                 if let Some(run) = &caller.authority {
-                    command.env("TRK_RUN_ID", &run.run_id);
+                    command.env("TRK_RUN_ID", run.run_id.as_str());
                     if let Some(generation) = run.generation {
                         command.env("TRK_AUTHORITY_GENERATION", generation.to_string());
                     }
@@ -410,7 +416,7 @@ impl Launcher {
         }
     }
 
-    pub fn terminal_name(&self, vars: &[(&str, &str)]) -> String {
+    pub(crate) fn terminal_name(&self, vars: &[(&str, &str)]) -> String {
         let template = self.profile.name.as_deref().unwrap_or("trk-{id}");
         let allowed = self.profile.name_chars.as_deref().unwrap_or("a-z0-9_-");
         let max = self.profile.name_max.unwrap_or(32);
@@ -443,15 +449,15 @@ impl Launcher {
         name
     }
 
-    pub fn is_herdr(&self) -> bool {
+    pub(crate) fn is_herdr(&self) -> bool {
         matches!(self.profile.driver, Some(settings::LauncherDriver::Herdr))
     }
 
-    pub fn is_rex(&self) -> bool {
+    pub(crate) fn is_rex(&self) -> bool {
         matches!(self.profile.driver, Some(settings::LauncherDriver::Rex))
     }
 
-    pub fn start_address(&self, stdout: &str) -> Result<Option<String>> {
+    pub(crate) fn start_address(&self, stdout: &str) -> Result<Option<String>> {
         match self
             .profile
             .start_output
@@ -485,7 +491,7 @@ impl Launcher {
         }
     }
 
-    pub fn operation(
+    pub(crate) fn operation(
         &self,
         template: Option<&[String]>,
         name: &str,
@@ -503,7 +509,7 @@ impl Launcher {
         run_template(template, &vars, inherit, self.cwd.as_deref()).map(Some)
     }
 
-    pub fn exists(&self, name: &str) -> Option<bool> {
+    pub(crate) fn exists(&self, name: &str) -> Option<bool> {
         if let Some(template) = &self.profile.exists {
             let vars = BTreeMap::from([("name", name.to_owned())]);
             let status = template_command(template, &vars, self.cwd.as_deref())
@@ -519,7 +525,7 @@ impl Launcher {
             .flatten()
     }
 
-    pub fn focus(&self, name: &str) -> Result<bool> {
+    pub(crate) fn focus(&self, name: &str) -> Result<bool> {
         if self.profile.focus.is_some() {
             return self
                 .operation(self.profile.focus.as_deref(), name, None, false)
@@ -531,7 +537,7 @@ impl Launcher {
         Ok(false)
     }
 
-    pub fn rename(&self, env: &Env, claim: &Claim, name: &str, title: &str) -> Result<()> {
+    pub(crate) fn rename(&self, env: &Env, claim: &Claim, name: &str, title: &str) -> Result<()> {
         if let Some((ok, out)) =
             self.operation(self.profile.rename.as_deref(), name, Some(title), false)?
         {
@@ -569,7 +575,7 @@ fn name_char_allowed(spec: &str, c: char) -> bool {
     false
 }
 
-pub struct Output {
+pub(crate) struct Output {
     pub success: bool,
     pub stdout: String,
     pub text: String,
@@ -591,17 +597,17 @@ pub(crate) fn template_command(
     Ok(command)
 }
 
-pub fn capture(
+pub(crate) fn capture(
     tmpl: &[String],
     vars: &BTreeMap<&str, String>,
     cwd: Option<&Path>,
 ) -> Result<Output> {
     let mut command = template_command(tmpl, vars, cwd)?;
-    let out = command.output().map_err(|e| command_error(&command, e))?;
-    Ok(captured(out))
+    let out = command.output().map_err(|e| command_error(&command, &e))?;
+    Ok(captured(&out))
 }
 
-pub(crate) fn captured(out: std::process::Output) -> Output {
+pub(crate) fn captured(out: &std::process::Output) -> Output {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut text = stdout.trim().to_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -618,12 +624,12 @@ pub(crate) fn captured(out: std::process::Output) -> Output {
     }
 }
 
-fn command_error(command: &Command, error: std::io::Error) -> Error {
+fn command_error(command: &Command, error: &std::io::Error) -> Error {
     let program = command.get_program().to_string_lossy();
     Error::new(Code::Internal, format!("cannot run {program}: {error}"))
 }
 
-pub fn run_template(
+pub(crate) fn run_template(
     tmpl: &[String],
     vars: &BTreeMap<&str, String>,
     inherit: bool,
@@ -634,7 +640,7 @@ pub fn run_template(
         return Ok((out.success, out.text));
     }
     let mut command = template_command(tmpl, vars, cwd)?;
-    let status = command.status().map_err(|e| command_error(&command, e))?;
+    let status = command.status().map_err(|e| command_error(&command, &e))?;
     Ok((status.success(), String::new()))
 }
 

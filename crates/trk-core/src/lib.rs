@@ -10,6 +10,7 @@ pub mod epic;
 pub mod error;
 pub mod execution;
 pub mod gate;
+pub mod identity;
 pub mod import_plan;
 pub mod import_snapshot;
 pub mod inbox;

@@ -510,11 +510,9 @@ fn difficulty_editor_rejects_invalid_create_and_edit_atomically() {
 fn section_doc(title: &str, issue_type: &str, answers: &[(&str, &str)], body: &str) -> String {
     let mut doc = format!("+++\ntitle = \"{title}\"\npriority = \"P2\"\ntype = \"{issue_type}\"\n");
     for (name, text) in answers {
-        doc.push_str(&format!(
-            "[[fields]]\nname = \"{name}\"\ntext = '''\n{text}'''\n"
-        ));
+        writeln!(doc, "[[fields]]\nname = \"{name}\"\ntext = '''\n{text}'''").unwrap();
     }
-    doc.push_str(&format!("+++\n{body}"));
+    write!(doc, "+++\n{body}").unwrap();
     doc
 }
 

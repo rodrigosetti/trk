@@ -14,6 +14,10 @@ struct Fixture {
     provider: BTreeMap<String, EmbeddedBundle>,
 }
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 impl Fixture {
     fn new() -> Self {
         Self {
@@ -35,12 +39,6 @@ impl Fixture {
 
 fn key(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()
-}
-
-fn names(names: &Option<Vec<trk_core::config_v2::Name>>) -> Option<Vec<&str>> {
-    names
-        .as_ref()
-        .map(|names| names.iter().map(|name| name.as_str()).collect())
 }
 
 fn source(graph: &ImportGraph<'_>, field: &[&str]) -> SettingOrigin {
@@ -154,7 +152,7 @@ send_delay = 9
             .issues
             .default_type
             .as_ref()
-            .map(|name| name.as_str()),
+            .map(trk_core::config_v2::Name::as_str),
         Some("investigation")
     );
     assert_eq!(settings.claims.agent_lease.as_deref(), Some("2h"));
@@ -265,7 +263,10 @@ limit = 0
     assert_eq!(settings.run.verify.as_deref(), Some(""));
     assert_eq!(settings.skill.path.as_deref(), Some(""));
     assert_eq!(settings.skill.links, Some(vec![]));
-    assert_eq!(names(&settings.launcher.use_profiles), Some(vec![]));
+    assert!(matches!(
+        settings.launcher.use_profiles.as_deref(),
+        Some([])
+    ));
     assert_eq!(settings.launcher.send_delay, Some(0));
     assert_eq!(settings.launcher.send_retries, Some(0));
     assert_eq!(settings.launcher.send_retry_delay, Some(0));
@@ -411,7 +412,9 @@ limit = 0
     );
     let settings = resolve_settings(Some(&user), &project);
     assert_eq!(settings.skill.links, Some(vec!["replacement".into()]));
-    assert_eq!(names(&settings.launcher.use_profiles), Some(vec!["same"]));
+    assert!(
+        matches!(settings.launcher.use_profiles.as_deref(), Some([profile]) if profile.as_str() == "same")
+    );
     let profile = settings
         .launcher
         .profiles
@@ -507,10 +510,10 @@ start = ["start"]
     );
     let project = fixture.graph(
         "project.toml",
-        r#"
+        r"
 schema = 2
 [launcher.profiles.shared]
-"#,
+",
     );
     let before = resolve_settings(None, &user);
     assert!(matches!(
@@ -538,7 +541,7 @@ fn cleared_profile_timing_uses_final_global_values_with_layer_ordered_origins() 
     let fixture = Fixture::new();
     let user = fixture.graph(
         "user.toml",
-        r#"
+        r"
 schema = 2
 [launcher]
 send_delay = 8
@@ -547,16 +550,16 @@ send_delay = 99
 [launcher.profiles.explicit]
 send_delay = 11
 [launcher.profiles.fallback]
-"#,
+",
     );
     let project = fixture.graph(
         "project.toml",
-        r#"
+        r"
 schema = 2
 [launcher]
 send_delay = 2
 [launcher.profiles.cleared]
-"#,
+",
     );
     let settings = resolve_settings(Some(&user), &project);
     let profile = |name: &str| {

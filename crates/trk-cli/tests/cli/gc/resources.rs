@@ -104,7 +104,7 @@ fn gc_only_collects_abandoned_issues_when_requested() {
     fixture.run(&["gc", &id]);
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert_eq!(fixture.notes(&id), notes);
 
     let data = fixture.run(&["gc", &id, "--abandoned"]);
@@ -136,7 +136,7 @@ fn gc_never_collects_claimed_or_waiting_issues_even_with_explicit_ids() {
         assert!(path.exists());
         assert!(fixture.branch_exists(id));
     }
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert_eq!(fixture.notes(&claimed), claimed_notes);
     assert_eq!(fixture.notes(&waiting), waiting_notes);
     assert_eq!(fixture.e.ok(&["show", &claimed])["state"], "claimed");
@@ -202,7 +202,7 @@ fn gc_does_not_touch_resources_recorded_on_a_foreign_host() {
     }
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert_eq!(fixture.notes(&id), notes);
 }
 
@@ -258,7 +258,7 @@ fn gc_protects_the_callers_entire_space_not_just_its_terminal() {
     let issue = gc_issue(&data, &id);
     gc_status(issue, "session", "skipped");
     gc_status(issue, "worktree", "removed");
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert!(!path.exists());
 }
 
@@ -280,7 +280,7 @@ fn gc_protects_spaces_shared_with_another_claimed_or_waiting_issue() {
         gc_status(issue, "session", "skipped");
         gc_status(issue, "worktree", "removed");
         assert!(!path.exists());
-        assert!(fixture.closed_spaces().is_empty());
+        assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
         assert_eq!(fixture.e.ok(&["show", &active])["state"], state);
     }
 }
@@ -345,7 +345,7 @@ fn gc_dry_run_reports_removals_without_changing_resources_or_notes() {
     }
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert_eq!(fixture.notes(&id), notes);
 }
 
@@ -414,7 +414,7 @@ fn gc_respects_the_check_queue_lock_including_previews() {
         assert_eq!(value["error"]["code"], "invalid_state");
         assert!(path.exists());
         assert!(fixture.branch_exists(&id));
-        assert!(fixture.closed_spaces().is_empty());
+        assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
         assert_eq!(fixture.notes(&id), json!([]));
     }
 }
@@ -469,7 +469,7 @@ fn gc_still_collects_git_resources_when_the_terminal_is_gone() {
     gc_status(issue, "worktree", "removed");
     gc_status(issue, "branch", "removed");
     assert!(!path.exists());
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
 }
 
 #[test]

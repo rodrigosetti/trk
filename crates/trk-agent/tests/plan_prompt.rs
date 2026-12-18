@@ -1,4 +1,11 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "test helpers require readable fixtures and resolvable prompts"
+)]
+
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -37,13 +44,13 @@ fn project_and_user_cannot_shadow_bundle_includes() {
     put(
         dir.path(),
         "library/bundle.toml",
-        r#"schema = 2
+        r"schema = 2
 [exports.prompts]
 public = 'prompts.private'
 [prompts.private]
 source = 'file'
 path = 'templates/main.j2'
-"#,
+",
     );
     let main = put(
         dir.path(),
@@ -145,7 +152,7 @@ fn recursive_guidance_is_depth_first_ordered_and_allows_shared_fragments() {
     let path = put(
         dir.path(),
         "config.toml",
-        r#"schema = 2
+        r"schema = 2
 [prompts.root]
 source = 'inline'
 text = 'root'
@@ -161,7 +168,7 @@ append_guidance = ['prompts.shared']
 [prompts.shared]
 source = 'inline'
 text = 'shared'
-"#,
+",
     );
     let graph = ImportGraph::load(&path, &()).unwrap();
     let fragments = PlanRenderer::new(None, &graph)
@@ -182,7 +189,7 @@ fn guidance_cycles_report_the_complete_reference_path_and_origin() {
     let path = put(
         dir.path(),
         "config.toml",
-        r#"schema = 2
+        r"schema = 2
 [prompts.first]
 source = 'inline'
 text = 'first'
@@ -191,7 +198,7 @@ append_guidance = ['prompts.second']
 source = 'inline'
 text = 'second'
 append_guidance = ['prompts.first']
-"#,
+",
     );
     let graph = ImportGraph::load(&path, &()).unwrap();
     let error = PlanRenderer::new(None, &graph)
@@ -250,7 +257,10 @@ path = 'missing.j2'
             error.to_string().contains("agents.writer.instructions"),
             "{error}"
         );
-        assert!(!error.to_json()["origins"].as_array().unwrap().is_empty());
+        assert_ne!(
+            error.to_json()["origins"].as_array().unwrap(),
+            &Vec::<Value>::new()
+        );
     }
 }
 
@@ -332,7 +342,7 @@ fn briefing(issue: &Value, template: &str) -> String {
     PlanRenderer::new(None, &graph)
         .render(
             &selected(&graph, "prompts.briefing"),
-            &rendering_context(issue, json!({})),
+            &rendering_context(issue, json!({})).unwrap(),
         )
         .unwrap()[0]
         .text
@@ -353,7 +363,7 @@ fn named_answers_preserve_originals_order_and_literal_template_text_without_desc
     assert!(context.get("description").is_none());
     assert_eq!(issue["description"], "must not leak");
     assert_eq!(
-        rendering_context(&issue, json!({"issue": "stale", "actor": "agent:test"}))["issue"],
+        rendering_context(&issue, json!({"issue": "stale", "actor": "agent:test"})).unwrap()["issue"],
         context
     );
     let text = format!(
@@ -434,7 +444,7 @@ fn issue_content_is_inserted_as_unescaped_data_in_plan_templates() {
             format!("Old reader|legacy_description|{original}|{original}"),
         ),
     ] {
-        let context = rendering_context(&issue, json!({}));
+        let context = rendering_context(&issue, json!({})).unwrap();
         let fragments = PlanRenderer::new(None, &graph)
             .render(&selected(&graph, "prompts.main"), &context)
             .unwrap();
@@ -447,14 +457,13 @@ fn guidance_expansion_has_no_arbitrary_depth_cutoff() {
     let dir = tempfile::tempdir().unwrap();
     let mut manifest = String::from("schema = 2\n");
     for index in 0..160 {
-        manifest.push_str(&format!(
-            "[prompts.step_{index}]\nsource = 'inline'\ntext = '{index}'\n"
-        ));
+        writeln!(
+            manifest,
+            "[prompts.step_{index}]\nsource = 'inline'\ntext = '{index}'"
+        )
+        .unwrap();
         if index < 159 {
-            manifest.push_str(&format!(
-                "append_guidance = ['prompts.step_{}']\n",
-                index + 1
-            ));
+            writeln!(manifest, "append_guidance = ['prompts.step_{}']", index + 1).unwrap();
         }
     }
     let path = put(dir.path(), "config.toml", &manifest);

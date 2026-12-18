@@ -1,6 +1,9 @@
 //! The admission lock has one owner. Only this thread allocates slots; scoped
-//! tasks own their SQLite connection, execution credential and child group.
-use super::*;
+//! tasks own their `SQLite` connection, execution credential and child group.
+use super::{
+    Code, Coordinator, Duration, Error, Executable, HashSet, Interrupt, Issue, Kind, Lock, Pass,
+    Renderer, Result, State, Value, Write, line, run_gate, watch,
+};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc;
 use trk_core::config::CheckSection;
@@ -94,6 +97,22 @@ fn fits(
             .all(|held| !conflicts(&held.resources, &request.resources))
 }
 
+fn initial_intake(c: &Ctx<'_>, active: &Active, queue: Vec<Issue>) -> Result<VecDeque<Pending>> {
+    let mut pending = VecDeque::new();
+    enqueue(c, &mut pending, active, queue)?;
+    // A parked publisher already owns its keys. It must be able to
+    // reconcile even if an earlier candidate or exclusive needs them.
+    let fences = c.executions()?;
+    if !fences.is_empty() {
+        pending.make_contiguous().sort_by_key(|p| {
+            !fences
+                .iter()
+                .any(|e| e.phase == "reconcile" && e.owner.wait_id.as_ref() == Some(&p.wait_id))
+        });
+    }
+    Ok(pending)
+}
+
 pub(super) fn run(
     owner: &Coordinator<'_>,
     store: &mut Store,
@@ -115,21 +134,7 @@ pub(super) fn run(
     let mut limits = std::borrow::Cow::Borrowed(&owner.env.user.check);
     let continuous = progress.as_ref().is_some_and(|p| p.continuous);
     let mut active = Active::new();
-    let mut pending = VecDeque::new();
-    store.read(None, |c| {
-        enqueue(c, &mut pending, &active, queue)?;
-        // A parked publisher already owns its keys. It must be able to
-        // reconcile even if an earlier candidate or exclusive needs them.
-        let fences = c.executions()?;
-        if !fences.is_empty() {
-            pending.make_contiguous().sort_by_key(|p| {
-                !fences
-                    .iter()
-                    .any(|e| e.phase == "reconcile" && e.owner.wait_id.as_ref() == Some(&p.wait_id))
-            });
-        }
-        Ok(())
-    })?;
+    let mut pending = store.read(None, |c| initial_intake(c, &active, queue))?;
     // Publish only on intake changes, never on a heartbeat or a reader's
     // behalf. Running and retired waits are filtered by the snapshot.
     let publish = |store: &mut Store, pending: &VecDeque<Pending>| {
@@ -177,7 +182,9 @@ pub(super) fn run(
                     break;
                 }
                 interrupt.check()?;
-                let candidate = pending.pop_front().unwrap();
+                let Some(candidate) = pending.pop_front() else {
+                    break;
+                };
                 if let Some(pool) = &candidate.request.pool
                     && !limits.pools.contains_key(pool)
                 {
@@ -310,7 +317,7 @@ mod tests {
             pool: pool.map(str::to_owned),
             timer: false,
             locks_defaulted: false,
-            resources: keys.iter().map(|s| s.to_string()).collect(),
+            resources: keys.iter().map(|s| (*s).to_owned()).collect(),
         }
     }
 

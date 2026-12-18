@@ -6,19 +6,22 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 
 use crate::error::{Code, Error, Result};
-use crate::model::{Claim, State, fmt_ts};
+use crate::model::{Claim, State};
 use crate::store::Ctx;
 
 impl Ctx<'_> {
     /// Bind the original supervisor's kernel identity once. Legacy runs and
     /// unsupported process probes remain usable, but cannot recover expired claims.
+    ///
+    /// # Errors
+    /// Rejects mismatched initial session authority and propagates storage errors.
     pub fn bind_run_session(&self, run_id: &str) -> Result<bool> {
-        if !self.actor().is_agent()
+        if !self.actor()?.is_agent()
             || self.opts.run_authority.as_ref().is_some_and(|authority| {
-                authority.run_id != run_id
-                    || authority
-                        .generation
-                        .is_some_and(|generation| generation != 1)
+                authority.run_id.as_str() != run_id
+                    || authority.generation.is_some_and(|generation| {
+                        generation != crate::identity::AuthorityGeneration::INITIAL
+                    })
             })
         {
             return Err(Error::new(
@@ -37,7 +40,7 @@ impl Ctx<'_> {
              FROM run_session s JOIN run r ON r.id = s.run_id
              JOIN claim c ON c.id = r.current_claim JOIN issue i ON i.id = r.issue_id
              WHERE s.run_id = ?1",
-                params![run_id, self.actor_str()],
+                params![run_id, self.actor_str()?],
                 |row| row.get(0),
             )
             .optional()?;
@@ -64,7 +67,10 @@ impl Ctx<'_> {
     }
 
     /// Recover only the latest expired claim of the caller's original live run.
-    /// Store::write serializes process evidence, admission, capacity and restoration.
+    /// `Store::write` serializes process evidence, admission, capacity and restoration.
+    ///
+    /// # Errors
+    /// Requires the original live supervisor, an expired claim and available capacity.
     pub fn recover_claim(&self, id: &str, worker_slots: &BTreeMap<String, usize>) -> Result<Claim> {
         let authority = self.opts.run_authority.as_ref().ok_or_else(|| {
             Error::new(
@@ -72,7 +78,7 @@ impl Ctx<'_> {
                 "recovery requires the original run authority",
             )
         })?;
-        if !self.actor().is_agent() {
+        if !self.actor()?.is_agent() {
             return Err(Error::new(
                 Code::NotPermitted,
                 "only the original agent may recover its claim",
@@ -99,10 +105,10 @@ impl Ctx<'_> {
             )
             .with_issue(&id)
         })?;
-        if previous.actor != self.actor_str()
+        if previous.actor != self.actor_str()?
             || previous.released_at.is_none()
             || previous.release_reason.as_deref() != Some("expired")
-            || previous.run_id.as_deref() != Some(authority.run_id.as_str())
+            || previous.run_id.as_ref() != Some(&authority.run_id)
             || authority
                 .generation
                 .is_some_and(|generation| previous.authority_generation != Some(generation))
@@ -191,8 +197,11 @@ impl Ctx<'_> {
         };
         // The matching run row above proves this generation exists. Keep the
         // previous claim immutable, including its expiry and routing evidence.
-        let generation = previous.authority_generation.unwrap() + 1;
-        let lease_until = fmt_ts(self.now + self.opts.agent_lease);
+        let generation = previous
+            .authority_generation
+            .ok_or_else(|| Error::new(Code::InvalidState, "missing run authority generation"))?
+            .successor()?;
+        let lease_until = self.lease_deadline(self.opts.agent_lease)?;
         let cause = self.restoration_cause(&id, previous.id)?;
         self.check_gc_overlap(previous.worktree.as_deref(), previous.terminal.as_deref())?;
         self.conn.execute(

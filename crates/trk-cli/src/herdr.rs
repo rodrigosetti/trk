@@ -11,7 +11,7 @@ pub(crate) use cleanup::{close_session, mark_closed, record_session};
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub enum Placement {
+pub(crate) enum Placement {
     Visible {
         space: String,
         tab: String,
@@ -57,8 +57,7 @@ fn visible_pane<'a>(
         let folder_matches = space["folder"] == cwd
             || space["folder"].as_str().is_some_and(|folder| {
                 std::fs::canonicalize(folder)
-                    .ok()
-                    .is_some_and(|path| std::fs::canonicalize(cwd).is_ok_and(|root| root == path))
+                    .is_ok_and(|path| std::fs::canonicalize(cwd).is_ok_and(|root| root == path))
             });
         if !folder_matches || space["name"] != title {
             return None;
@@ -77,7 +76,7 @@ fn visible_pane<'a>(
     None
 }
 
-pub fn available() -> Result<(), String> {
+pub(crate) fn available() -> Result<(), String> {
     json_command("herdr-app", &["ls"]).map(|_| ())
 }
 
@@ -93,7 +92,7 @@ pub(crate) fn terminal_space<'a>(ui: &'a Value, terminal: &str) -> Option<&'a Va
     })
 }
 
-pub fn has_terminal(terminal: &str) -> Result<bool, String> {
+pub(crate) fn has_terminal(terminal: &str) -> Result<bool, String> {
     let ui = json_command("herdr-app", &["ls"])?;
     Ok(terminal_space(&ui, terminal).is_some())
 }
@@ -101,7 +100,7 @@ pub fn has_terminal(terminal: &str) -> Result<bool, String> {
 /// Show the pane of `terminal` in the Herdr window. Only when this process
 /// runs in a pane of that window, so the person is looking at it: `false`
 /// means the caller should reach the terminal another way.
-pub fn focus(terminal: &str) -> Result<bool, String> {
+pub(crate) fn focus(terminal: &str) -> Result<bool, String> {
     let Ok(own) = std::env::var("HC_TERMINAL_ID") else {
         return Ok(false);
     };
@@ -203,7 +202,7 @@ fn project_space<'a>(
 }
 
 /// Evidence is determined at the creation boundary, never from error wording.
-pub enum LaunchFailure {
+pub(crate) enum LaunchFailure {
     NotLaunched(String),
     Unconfirmed(String),
 }
@@ -221,7 +220,7 @@ impl From<&str> for LaunchFailure {
 }
 
 /// Never retry creation: an uncertain reply may already have started the session.
-pub fn start(
+pub(crate) fn start(
     title: &str,
     cwd: &str,
     shell_command: &str,

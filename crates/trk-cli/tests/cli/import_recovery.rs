@@ -111,7 +111,7 @@ fn rollback_restores_original_wal_and_destination_without_partial_publication() 
     busy.lock_shared().unwrap();
     e.err(&["import", "activate", path], 5, "busy");
     drop(busy);
-    assert!(upgrade::snapshot(&m.old) == before);
+    assert_eq!(upgrade::snapshot(&m.old), before);
     m.step("activate");
     assert!(!m.old.join("trk.db").exists());
     assert!(!m.old.join("trk.db-wal").exists());
@@ -139,7 +139,7 @@ fn rollback_restores_original_wal_and_destination_without_partial_publication() 
     );
     assert_eq!(m.step("rollback")["status"], "rolled_back");
     assert_eq!(fs::read(e.trk_dir().join("trk.db")).unwrap(), dest);
-    assert!(upgrade::snapshot(&m.old) == before);
+    assert_eq!(upgrade::snapshot(&m.old), before);
     e.err(&["import", "lookup", "old-123"], 3, "not_found");
     assert_eq!(e.ok(&["show", "01234"])["title"], "Existing");
 }

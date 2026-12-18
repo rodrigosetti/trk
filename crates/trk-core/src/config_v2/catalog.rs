@@ -62,6 +62,9 @@ pub struct Catalog {
 
 impl Catalog {
     /// No implicit imports, filesystem discovery, legacy fallback or launch.
+    ///
+    /// # Errors
+    /// Rejects user-only project settings and invalid resource selections or bindings.
     pub fn resolve(
         user: Option<&ImportGraph<'_>>,
         project: &ImportGraph<'_>,
@@ -92,6 +95,9 @@ impl Catalog {
     /// A checkout is trusted to supply execution policy for its own issues,
     /// not to change installation identity, storage or supervisor policy.
     /// Imported manifests never contribute ordinary settings.
+    ///
+    /// # Errors
+    /// Rejects installation settings in the repository and invalid catalog selections.
     pub fn for_repository(
         user: &ImportGraph<'_>,
         repository: &ImportGraph<'_>,
@@ -128,6 +134,9 @@ impl Catalog {
         Self::resolve(Some(user), repository)
     }
 
+    ///
+    /// # Errors
+    /// Rejects unauthorized workflows, missing origins and invalid executor profiles.
     pub fn gate_execution_binding(
         &self,
         gate: &ResourceId,
@@ -154,12 +163,13 @@ impl Catalog {
             origin: profile
                 .origins
                 .last()
-                .expect("project executor origin")
+                .ok_or("project executor profile has no origin")?
                 .clone(),
         })
     }
 
     /// Fallback is by policy, never by route, name or catalog iteration order.
+    #[must_use]
     pub fn default_for(&self, has_repository: bool) -> Option<&Field<String>> {
         if has_repository {
             return self.default_type.as_ref();
@@ -175,6 +185,9 @@ impl Catalog {
     }
 
     /// Unlike introspection, filing and execution require a compatible context.
+    ///
+    /// # Errors
+    /// Rejects unavailable types or types incompatible with the repository context.
     pub fn select_for_filing(
         &self,
         name: Option<&str>,
@@ -200,6 +213,9 @@ impl Catalog {
 
     /// Explicit and default selection share exactly the same required-field list.
     /// There is no fallback to another type when a name/default disappears.
+    ///
+    /// # Errors
+    /// Reports a missing default or a type that is not active.
     pub fn select_type(
         &self,
         name: Option<&str>,
@@ -245,9 +261,13 @@ fn error(origin: Option<SourceLocation>, message: impl Into<String>) -> GraphErr
 }
 
 fn replace<T>(slot: &mut Option<Field<T>>, value: T, origin: SourceLocation) {
-    let mut origins = slot.take().map_or_else(Vec::new, |old| old.origins);
+    *slot = Some(replacement(slot.take(), value, origin));
+}
+
+fn replacement<T>(previous: Option<Field<T>>, value: T, origin: SourceLocation) -> Field<T> {
+    let mut origins = previous.map_or_else(Vec::new, |old| old.origins);
     origins.push(origin);
-    *slot = Some(Field { value, origins });
+    Field { value, origins }
 }
 
 struct Builder<'g, 'p> {
@@ -301,7 +321,7 @@ impl<'g, 'p> Builder<'g, 'p> {
         }
     }
 
-    fn activate(
+    fn resolve_gate_policy(
         &mut self,
         user: Option<&'g ImportGraph<'p>>,
         project: &'g ImportGraph<'p>,
@@ -364,6 +384,15 @@ impl<'g, 'p> Builder<'g, 'p> {
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn activate(
+        &mut self,
+        user: Option<&'g ImportGraph<'p>>,
+        project: &'g ImportGraph<'p>,
+    ) -> Result<(), GraphError> {
+        self.resolve_gate_policy(user, project)?;
         let mut types: BTreeMap<String, Field<ResolvedReference>> = BTreeMap::new();
         let mut routes: BTreeMap<String, Field<EffectiveRoute>> = BTreeMap::new();
         // Retain both use declarations when project explicitly replaces user use.
@@ -485,6 +514,14 @@ impl<'g, 'p> Builder<'g, 'p> {
             }
         }
 
+        self.load_selections(types, routes)
+    }
+
+    fn load_selections(
+        &mut self,
+        types: BTreeMap<String, Field<ResolvedReference>>,
+        mut routes: BTreeMap<String, Field<EffectiveRoute>>,
+    ) -> Result<(), GraphError> {
         for (name, selection) in types {
             let route = routes.remove(&name).ok_or_else(|| {
                 error(
@@ -581,12 +618,21 @@ impl<'g, 'p> Builder<'g, 'p> {
                 }
             }
         }
+        self.validate_routes()
+    }
+
+    fn validate_routes(&self) -> Result<(), GraphError> {
         for (name, active) in &self.catalog.types {
             let reference = &active.route.value.workflow;
             let workflow = &self.catalog.resources.workflows[&reference.identity];
             let policy =
                 self.catalog.resources.types[&active.selection.value.identity].repository_policy();
-            let workspace = workflow.workspace.as_ref().expect("validated workflow");
+            let workspace = workflow.workspace.as_ref().ok_or_else(|| {
+                error(
+                    Some(reference.origin.clone()),
+                    "workflow must declare a workspace",
+                )
+            })?;
             if policy.allows(false)
                 && matches!(
                     workspace.value,
@@ -598,7 +644,8 @@ impl<'g, 'p> Builder<'g, 'p> {
                     format!(
                         "type {name:?} (repository = {}) permits filing without a repository, but workspace {} requires one",
                         policy.as_str(),
-                        serde_json::to_value(workspace.value).unwrap()
+                        serde_json::to_string(&workspace.value)
+                            .map_err(|e| error(workspace.origins.last().cloned(), e.to_string()))?
                     ),
                 ));
             }
@@ -621,7 +668,17 @@ impl<'g, 'p> Builder<'g, 'p> {
                 ));
             }
             let agent = &self.catalog.resources.agents[&active.route.value.agent.identity];
-            let mode = agent.tools.as_ref().expect("validated agent").value.mode();
+            let mode = agent
+                .tools
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        Some(active.route.value.agent.origin.clone()),
+                        "agent must declare a tool policy",
+                    )
+                })?
+                .value
+                .mode();
             for harness in self.catalog.resources.harnesses.values() {
                 let transports = agent
                     .integrations
@@ -654,9 +711,9 @@ impl<'g, 'p> Builder<'g, 'p> {
         // An implicit route preserves the selected type and records no invented
         // type replacement. Its complete binding has separate provenance.
         if let Some(reference) = &route.issue_type {
-            let mut previous = types.remove(name);
-            replace(&mut previous, reference.clone(), reference.origin.clone());
-            types.insert(name.into(), previous.unwrap());
+            let previous = types.remove(name);
+            let updated = replacement(previous, reference.clone(), reference.origin.clone());
+            types.insert(name.into(), updated);
         } else if !types.contains_key(name) {
             let graph = self.graphs[&route.origin.bundle];
             let reference = graph.resolve(
@@ -673,18 +730,18 @@ impl<'g, 'p> Builder<'g, 'p> {
                 },
             );
         }
-        let mut previous = routes.remove(name);
+        let previous = routes.remove(name);
         let origin = route.origin.clone();
-        replace(&mut previous, route, origin);
-        routes.insert(name.into(), previous.unwrap());
+        let updated = replacement(previous, route, origin);
+        routes.insert(name.into(), updated);
         Ok(())
     }
 
     fn apply_binding(&mut self, workflow: ResourceId, binding: EffectiveLandingBinding) {
-        let mut previous = self.catalog.bindings.remove(&workflow);
+        let previous = self.catalog.bindings.remove(&workflow);
         let origin = binding.landing.origin.clone();
-        replace(&mut previous, binding, origin);
-        self.catalog.bindings.insert(workflow, previous.unwrap());
+        let updated = replacement(previous, binding, origin);
+        self.catalog.bindings.insert(workflow, updated);
     }
 
     fn load_type(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
@@ -936,6 +993,9 @@ impl<'g, 'p> Builder<'g, 'p> {
 }
 
 /// Shared by activation and final (possibly overridden) plan compilation.
+///
+/// # Errors
+/// Rejects tool modes and integration transports the adapter cannot enforce.
 pub fn validate_execution(
     policies: Option<&BTreeMap<super::ToolMode, Vec<String>>>,
     supported: Option<&[super::IntegrationTransport]>,

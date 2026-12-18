@@ -59,7 +59,7 @@ fn historical_lookup_uses_exact_source_tokens_and_ignores_cwd() {
         original: None,
     };
     let db = e.trk_dir().join("trk.db");
-    let mut store = trk_core::Store::open(&db, Default::default()).unwrap();
+    let mut store = trk_core::Store::open(&db, trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:alice@example.com", false, |c| {
             c.record_import(
@@ -217,11 +217,12 @@ fn prose_mentions_are_explicit_and_do_not_change_links_or_graph() {
             );
         }
     }
-    assert!(
+    assert_eq!(
         e.ok(&["show", "00001", "--with", "deps", "--mentions"])["mentions"]["notes"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .as_slice(),
+        [] as [serde_json::Value; 0]
     );
     assert_eq!(e.ok(&["show", "004kq"]), referenced);
     assert_eq!(e.ok(&["log"]), timeline);
@@ -230,7 +231,8 @@ fn prose_mentions_are_explicit_and_do_not_change_links_or_graph() {
     // Seed a legacy description through core's legacy filing contract, which
     // the current CLI deliberately no longer exposes on create.
     let body = "Legacy description #004kq.";
-    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
         .write("human:alice@example.com", false, |c| {
             c.create(trk_core::ops::NewIssue {
@@ -386,6 +388,6 @@ fn shell_completion_uses_installation_ids_without_enabling_partial_lookup() {
     ] {
         assert_eq!(complete(args), "004kq\n004kr");
     }
-    assert!(complete(&["trk", "show", "../repo:004k"]).is_empty());
+    assert_eq!(complete(&["trk", "show", "../repo:004k"]), "");
     e.err(&["show", "004k"], 3, "not_found");
 }

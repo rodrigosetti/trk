@@ -55,78 +55,95 @@ struct Fixture {
     manifest: Value,
 }
 
-impl Fixture {
-    fn new() -> Self {
-        let env = Env::new();
-        let root = project(env.dir.path(), "legacy-publication", true);
-        let tracker = root.join(".trk");
-        fs::write(root.join(".gitignore"), "/.trk/\n").unwrap();
-        git(&root, &["add", ".gitignore"]);
-        let base = commit(&root, "base");
-        git(&root, &["checkout", "-qb", "historical"]);
-        let old = commit(&root, "verified attempt");
-        let landed = commit(&root, "verified replacement");
-        git(&root, &["checkout", "-qb", "abandoned", &base]);
-        let abandoned = commit(&root, "not delivered");
-        git(&root, &["checkout", "-q", "main"]);
-        git(&root, &["merge", "--ff-only", &landed]);
-        let verify = format!(
-            "touch {}/verification-must-not-run",
-            env.dir.path().display()
-        );
-        let bytes = include_bytes!("../../../../../bundles/standard/bin/local-merged");
-        let sha = hash(bytes);
-        let pin = tracker
-            .join("checks/artifacts")
-            .join(&sha)
-            .join("local-merged");
-        fs::create_dir_all(pin.parent().unwrap()).unwrap();
-        fs::write(&pin, bytes).unwrap();
+fn publication_status(class: &str, root: &Path) -> (&'static str, String) {
+    match class {
+        "pre" => (
+            "blocked",
+            format!("Dirty index or worktree: {}", root.display()),
+        ),
+        "partial" => (
+            "publishing",
+            "Primary checkout changed during publication".into(),
+        ),
+        "abandoned" => (
+            "publishing",
+            "Git read-tree: error: Entry 'test' not uptodate. Cannot merge.".into(),
+        ),
+        _ => (
+            "published",
+            "Accepted issue revision verified and landed".into(),
+        ),
+    }
+}
 
-        let db = Connection::open(tracker.join("trk.db")).unwrap();
-        db.execute_batch(
-            "UPDATE issue SET close_reason='abandoned' WHERE id='app-4kq';
+fn seed_history(env: &Env, root: &Path, tracker: &Path) {
+    fs::write(root.join(".gitignore"), "/.trk/\n").unwrap();
+    git(root, &["add", ".gitignore"]);
+    let base = commit(root, "base");
+    git(root, &["checkout", "-qb", "historical"]);
+    let old = commit(root, "verified attempt");
+    let landed = commit(root, "verified replacement");
+    git(root, &["checkout", "-qb", "abandoned", &base]);
+    let abandoned = commit(root, "not delivered");
+    git(root, &["checkout", "-q", "main"]);
+    git(root, &["merge", "--ff-only", &landed]);
+    let verify = format!(
+        "touch {}/verification-must-not-run",
+        env.dir.path().display()
+    );
+    let bytes = include_bytes!("../../../../../bundles/standard/bin/local-merged");
+    let sha = hash(bytes);
+    let pin = tracker
+        .join("checks/artifacts")
+        .join(&sha)
+        .join("local-merged");
+    fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    fs::write(&pin, bytes).unwrap();
+
+    let db = Connection::open(tracker.join("trk.db")).unwrap();
+    db.execute_batch(
+        "UPDATE issue SET close_reason='abandoned' WHERE id='app-4kq';
             INSERT INTO claim(id,issue_id,actor,claimed_at,released_at,release_reason) VALUES
             (8,'app-4kq','human:test','2026-01-01','2026-01-02','closed'),
             (9,'web-4kq','human:test','2026-01-01','2026-01-02','closed');",
+    )
+    .unwrap();
+    let event = |seq, issue, op, payload: Value| {
+        db.execute(
+            "INSERT INTO event VALUES(?1,?2,'human:test',?3,?4,?5)",
+            rusqlite::params![seq, issue, AT, op, payload.to_string()],
         )
-        .unwrap();
-        let event = |seq, issue, op, payload: Value| {
-            db.execute(
-                "INSERT INTO event VALUES(?1,?2,'human:test',?3,?4,?5)",
-                rusqlite::params![seq, issue, AT, op, payload.to_string()],
-            )
-            .unwrap()
+        .unwrap()
+    };
+    for (wait, issue, revision, claim, accepted, verified, class) in [
+        (PRE, "web-4kq", 20, 9, &old, &old, "pre"),
+        (SUPERSEDED, "web-4kq", 30, 9, &old, &old, "partial"),
+        (
+            ABANDONED,
+            "app-4kq",
+            40,
+            8,
+            &abandoned,
+            &abandoned,
+            "abandoned",
+        ),
+        (LATER, "web-4kq", 60, 9, &old, &landed, "passed"),
+        (ANOTHER, "web-4kq", 70, 9, &old, &landed, "passed"),
+    ] {
+        let op = tracker.join("checks/operations").join(wait);
+        fs::create_dir_all(&op).unwrap();
+        fs::write(op.join("operation.lock"), []).unwrap();
+        let head = if class == "abandoned" {
+            "abandoned"
+        } else {
+            "historical"
         };
-        for (wait, issue, revision, claim, accepted, verified, class) in [
-            (PRE, "web-4kq", 20, 9, &old, &old, "pre"),
-            (SUPERSEDED, "web-4kq", 30, 9, &old, &old, "partial"),
-            (
-                ABANDONED,
-                "app-4kq",
-                40,
-                8,
-                &abandoned,
-                &abandoned,
-                "abandoned",
-            ),
-            (LATER, "web-4kq", 60, 9, &old, &landed, "passed"),
-            (ANOTHER, "web-4kq", 70, 9, &old, &landed, "passed"),
-        ] {
-            let op = tracker.join("checks/operations").join(wait);
-            fs::create_dir_all(&op).unwrap();
-            fs::write(op.join("operation.lock"), []).unwrap();
-            let head = if class == "abandoned" {
-                "abandoned"
-            } else {
-                "historical"
-            };
-            let pin_ref = json!({"path":pin,"sha256":format!("sha256:{sha}")});
-            let mut context = json!({"issue":issue,"repository":root.join(".git"),"primary_worktree":root,
+        let pin_ref = json!({"path":pin,"sha256":format!("sha256:{sha}")});
+        let mut context = json!({"issue":issue,"repository":root.join(".git"),"primary_worktree":root,
                 "worktree":root.join(".trk/worktrees").join(head),"base":"main","head":head,"branch":head,
                 "head_oid":accepted,"verify":verify,"definition_fingerprint":"sha256:gate","landing":"landings.local_merge",
                 "policy":{"delivery":"verified-local"}});
-            let accepted_snapshot = json!({"wait_id":wait,"revision":revision,"kind":"gated","gate":"std.gates.local-merged",
+        let accepted_snapshot = json!({"wait_id":wait,"revision":revision,"kind":"gated","gate":"std.gates.local-merged",
                 "purpose":"completion","on_pass":"close","inputs":{},"definition_fingerprint":"sha256:gate",
                 "accepted_at":AT,"pending_work":"land",
                 "display":{"fields":[
@@ -143,110 +160,102 @@ impl Fixture {
                                 "published_oid":"string","verification":"string","verified_oid":"string"},
                     "attestations":["branch:land"]}},"handler":{"kind":"executable","protocol":"gate-v1","cwd":pin.parent(),
                     "pin":pin_ref,"argv":[pin],"brokers":{"branch:land":{"pin":pin_ref,"cwd":pin.parent(),"argv":[pin,"--reconcile"],"recoverable":true}}}});
-            db.execute(
-                "INSERT INTO accepted_wait VALUES (?1,?2,?3,?4,?5)",
-                rusqlite::params![wait, issue, revision, claim, accepted_snapshot.to_string()],
-            )
-            .unwrap();
-            let result = format!("result-{revision}");
-            let attempt = format!("attempt-{revision}");
-            let operation = format!("00000000-0000-0000-0000-{revision:012}");
-            let passed = class == "passed";
-            let (stage, summary) = match class {
-                "pre" => (
-                    "blocked",
-                    format!("Dirty index or worktree: {}", root.display()),
-                ),
-                "partial" => (
-                    "publishing",
-                    "Primary checkout changed during publication".into(),
-                ),
-                "abandoned" => (
-                    "publishing",
-                    "Git read-tree: error: Entry 'test' not uptodate. Cannot merge.".into(),
-                ),
-                _ => (
-                    "published",
-                    "Accepted issue revision verified and landed".into(),
-                ),
-            };
-            let bindings = json!({"wait_id":wait,"revision":revision,"base":"main","head":head,"repository":root.join(".git")});
-            context["operation_dir"] = json!(op);
-            let identity = digest(
-                json!({"context":context,"bindings":bindings,"definition":"sha256:gate","issue":issue}),
-            );
-            let verification = digest(json!(verify));
-            let facts = json!({"stage":{"type":"string","value":stage},
+        db.execute(
+            "INSERT INTO accepted_wait VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![wait, issue, revision, claim, accepted_snapshot.to_string()],
+        )
+        .unwrap();
+        let result = format!("result-{revision}");
+        let attempt = format!("attempt-{revision}");
+        let operation = format!("00000000-0000-0000-0000-{revision:012}");
+        let passed = class == "passed";
+        let (stage, summary) = publication_status(class, root);
+
+        let bindings = json!({"wait_id":wait,"revision":revision,"base":"main","head":head,"repository":root.join(".git")});
+        context["operation_dir"] = json!(op);
+        let identity = digest(
+            json!({"context":context,"bindings":bindings,"definition":"sha256:gate","issue":issue}),
+        );
+        let verification = digest(json!(verify));
+        let facts = json!({"stage":{"type":"string","value":stage},
                 "base_oid":{"type":"string","value":(class!="pre").then_some(&base)},
                 "verified_oid":{"type":"string","value":(class!="pre").then_some(verified)},
                 "published_oid":{"type":"string","value":passed.then_some(verified)}});
-            let mut observation = json!({"protocol":"gate-v1","summary":summary,"facts":facts,
+        let mut observation = json!({"protocol":"gate-v1","summary":summary,"facts":facts,
                 "outcome":if passed {"satisfied"} else {"needs_attention"}});
-            let mut attestations = json!({});
-            if passed {
-                let evidence = json!({"accepted_oid":accepted,"base_oid":base,"verified_oid":verified,
+        let mut attestations = json!({});
+        if passed {
+            let evidence = json!({"accepted_oid":accepted,"base_oid":base,"verified_oid":verified,
                     "published_oid":verified,"operation_id":operation,"verification":verification});
-                let wrapped: serde_json::Map<_, _> = evidence
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .map(|(key, value)| (key.clone(), json!({"value":value,"type":"string"})))
-                    .collect();
-                let reference = format!("attestation-{revision}");
-                observation["receipt"] =
-                    json!({"bindings":bindings,"evidence":wrapped,"attestations":[reference]});
-                attestations["branch:land"] = json!({"bindings":bindings,"evidence":evidence,"reference":reference,
+            let wrapped: serde_json::Map<_, _> = evidence
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, value)| (key.clone(), json!({"value":value,"type":"string"})))
+                .collect();
+            let reference = format!("attestation-{revision}");
+            observation["receipt"] =
+                json!({"bindings":bindings,"evidence":wrapped,"attestations":[reference]});
+            attestations["branch:land"] = json!({"bindings":bindings,"evidence":evidence,"reference":reference,
                     "operation":{"id":operation,"stage":"published","identity":identity,"verification_result":0}});
-            } else {
-                attestations["branch:land"] = json!({"error":summary,"facts":facts});
-            }
-            if class != "pre" {
-                save(
-                    &op.join("operation.json"),
-                    &json!({"stage":stage,"operation_id":operation,"identity":identity,"accepted_oid":accepted,
+        } else {
+            attestations["branch:land"] = json!({"error":summary,"facts":facts});
+        }
+        if class != "pre" {
+            save(
+                &op.join("operation.json"),
+                &json!({"stage":stage,"operation_id":operation,"identity":identity,"accepted_oid":accepted,
                     "base_oid":base,"verified_oid":verified,"combined_oid":verified,"published_oid":passed.then_some(verified),
                     "error":(!passed).then_some(summary),"verification_valid":true,"verification_result":0,"verification":verification,
                     "owned_locks":[{"path":root.join(".git/HEAD.lock"),"device":1,"inode":1},
                                    {"path":root.join(".git/index.lock"),"device":1,"inode":2}]}),
-                );
-            }
-            event(revision, issue, "wait", json!({"wait_id":wait}));
-            event(
-                revision + 1,
-                issue,
-                "note",
-                json!({"gate_attempt":{"wait_id":wait,"attempt_id":attempt,"started_at":AT}}),
-            );
-            db.execute("INSERT INTO gate_result VALUES (?1,?2,?3,?4,?5)",rusqlite::params![result,wait,attempt,AT,json!({
-                "result_id":result,"wait_id":wait,"attempt_id":attempt,"started_at":AT,"finished_at":AT,"last_checked_at":AT,"accepted":accepted_snapshot,
-                "evidence":{"kind":"observation","observation":observation},"attestations":attestations}).to_string()]).unwrap();
-            event(
-                revision + 2,
-                issue,
-                "note",
-                json!({"gate_disposition":{"result_id":result,"disposition":if passed {"passed"} else {"woken"},"claim":claim}}),
             );
         }
+        event(revision, issue, "wait", json!({"wait_id":wait}));
         event(
-            33,
-            "web-4kq",
+            revision + 1,
+            issue,
             "note",
-            json!({"body":"Observed the partial checkout change without publication"}),
+            json!({"gate_attempt":{"wait_id":wait,"attempt_id":attempt,"started_at":AT}}),
         );
+        db.execute("INSERT INTO gate_result VALUES (?1,?2,?3,?4,?5)",rusqlite::params![result,wait,attempt,AT,json!({
+                "result_id":result,"wait_id":wait,"attempt_id":attempt,"started_at":AT,"finished_at":AT,"last_checked_at":AT,"accepted":accepted_snapshot,
+                "evidence":{"kind":"observation","observation":observation},"attestations":attestations}).to_string()]).unwrap();
         event(
-            34,
-            "web-4kq",
+            revision + 2,
+            issue,
             "note",
-            json!({"body":"Reversed the duplicate files; index and checkout verified clean"}),
+            json!({"gate_disposition":{"result_id":result,"disposition":if passed {"passed"} else {"woken"},"claim":claim}}),
         );
-        event(
-            43,
-            "app-4kq",
-            "note",
-            json!({"body":"Read-tree stopped before ref update; checkout clean; no retry"}),
-        );
-        event(44, "app-4kq", "close", json!({"reason":"abandoned"}));
-        drop(db);
+    }
+    event(
+        33,
+        "web-4kq",
+        "note",
+        json!({"body":"Observed the partial checkout change without publication"}),
+    );
+    event(
+        34,
+        "web-4kq",
+        "note",
+        json!({"body":"Reversed the duplicate files; index and checkout verified clean"}),
+    );
+    event(
+        43,
+        "app-4kq",
+        "note",
+        json!({"body":"Read-tree stopped before ref update; checkout clean; no retry"}),
+    );
+    event(44, "app-4kq", "close", json!({"reason":"abandoned"}));
+    drop(db);
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let env = Env::new();
+        let root = project(env.dir.path(), "legacy-publication", true);
+        let tracker = root.join(".trk");
+        seed_history(&env, &root, &tracker);
 
         let report = plan(&env, &[&root], "no-review");
         let blockers = report["blockers"].as_array().unwrap();
@@ -363,7 +372,7 @@ fn reviewed_terminal_attempts_archive_without_replay_and_detect_boundary_drift()
     assert!(f.tracker.join("trk.db").is_file());
     fs::remove_file(stray).unwrap();
     f.env.ok(&["import", "verify", file]);
-    assert!(before == snapshot(&f.tracker));
+    assert_eq!(before, snapshot(&f.tracker));
     assert_eq!(tip, git(&f.root, &["rev-parse", "HEAD"]));
     assert!(!f.env.dir.path().join("verification-must-not-run").exists());
     commit(&f.root, "base moved after review");

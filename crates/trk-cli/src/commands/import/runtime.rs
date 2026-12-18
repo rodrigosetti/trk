@@ -32,10 +32,10 @@ pub(super) fn inventory(
     let mut unrecognized = Vec::new();
     let mut evidence = Vec::new();
     for path in children(dir)? {
-        let name = path.file_name().unwrap().to_string_lossy();
+        let name = super::file_name(&path)?.to_string_lossy();
         match name.as_ref() {
             "trk.db" | "trk.db-wal" | "trk.db-shm" | "trk.db-journal" | "config.toml"
-            | "home-version" => continue,
+            | "home-version" => {}
             "worktrees" | "sessions" => {
                 runtime.push(json!({"path":path,"entries":children(&path)?,"action":"archive separately; do not grant session authority"}));
             }
@@ -80,7 +80,7 @@ pub(super) fn inventory(
                 runtime.push(json!({"path":path,"action":"exclude lock"}));
             }
             "backups" | "queue.log" | "install-source.json" => {
-                runtime.push(json!({"path":path,"action":"retain in archive"}))
+                runtime.push(json!({"path":path,"action":"retain in archive"}));
             }
             _ => {
                 if name.contains("journal") || name.contains("recovery") || name.ends_with(".lock")
@@ -106,7 +106,7 @@ fn publication(
     blockers: &mut Vec<String>,
 ) -> Result<Value> {
     let path = dir.join("operation.json");
-    let wait = dir.file_name().unwrap().to_string_lossy();
+    let wait = super::file_name(dir)?.to_string_lossy();
     let bytes =
         if dir.symlink_metadata()?.is_dir() && path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             Some(fs::read(&path)?)

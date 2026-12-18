@@ -8,7 +8,7 @@ use trk_core::ops::CheckResult;
 use trk_core::store::Ctx;
 use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait, WaitPayload};
 
-pub fn gate(name: &str, on_pass: OnPass) -> GatedWait {
+pub(crate) fn gate(name: &str, on_pass: OnPass) -> GatedWait {
     GatedWait {
         gate: name.into(),
         definition_fingerprint: "sha256:test-fixture".into(),
@@ -36,7 +36,11 @@ pub fn gate(name: &str, on_pass: OnPass) -> GatedWait {
     }
 }
 
-pub fn observation(outcome: GateOutcome, summary: &str) -> GateObservation {
+#[allow(
+    clippy::unwrap_used,
+    reason = "The gate observation fixture must match its schema"
+)]
+pub(crate) fn observation(outcome: GateOutcome, summary: &str) -> GateObservation {
     GateObservation::from_bytes(
         &DisplaySchema::default(),
         &serde_json::to_vec(&json!({
@@ -47,7 +51,7 @@ pub fn observation(outcome: GateOutcome, summary: &str) -> GateObservation {
     .unwrap()
 }
 
-pub fn record(
+pub(crate) fn record(
     ctx: &Ctx<'_>,
     id: &str,
     outcome: GateOutcome,
@@ -63,7 +67,12 @@ pub fn record(
     )
 }
 
-pub fn record_evidence(
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "Gate evidence fixtures require an accepted wait and valid attestations"
+)]
+pub(crate) fn record_evidence(
     ctx: &Ctx<'_>,
     id: &str,
     mut evidence: GateEvidence,

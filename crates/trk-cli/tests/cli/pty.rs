@@ -16,28 +16,27 @@ pub(super) fn pair() -> (File, File) {
     (master.into(), slave.into())
 }
 
+pub(super) fn nonblocking(master: &File) {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    let flags = fcntl_getfl(master).unwrap();
+    fcntl_setfl(master, flags | OFlags::NONBLOCK).unwrap();
+}
+
 /// spawn returning does not synchronize with observable PTY teardown. In
-/// particular, Darwin may briefly return WouldBlock after the last slave closes.
+/// particular, Darwin may briefly return `WouldBlock` after the last slave closes.
 /// Only EOF/EIO proves closure; a retained slave must exhaust the deadline.
 fn wait_for_eof(master: &mut File, timeout: std::time::Duration) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Read};
-    use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
 
-    // SAFETY: master is live and this only changes its file status flags.
-    unsafe {
-        let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
-        assert!(flags >= 0);
-        assert_eq!(
-            libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
-            0
-        );
-    }
+    nonblocking(master);
     let deadline = Instant::now() + timeout;
     loop {
         match master.read(&mut [0]) {
             Ok(0) => return Ok(()),
-            Err(error) if error.raw_os_error() == Some(libc::EIO) => return Ok(()),
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => {
+                return Ok(());
+            }
             Err(error)
                 if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
             Err(error) => return Err(error),
@@ -64,9 +63,15 @@ impl Reader {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if fork {
+            #[allow(
+                unsafe_code,
+                reason = "Only pre_exec forces the fork path for the descriptor inheritance test"
+            )]
             // SAFETY: the empty hook forces the fork path without performing
             // any operations in the child before exec.
-            unsafe { command.pre_exec(|| Ok(())) };
+            unsafe {
+                command.pre_exec(|| Ok(()))
+            };
         }
         Self(command.spawn().unwrap())
     }

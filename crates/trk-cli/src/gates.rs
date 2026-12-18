@@ -1,7 +1,7 @@
 //! Policy-bound gate discovery, acceptance and execution-pin revalidation.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -40,12 +40,13 @@ pub(crate) fn current(
     worktree: Option<&Path>,
     branch: Option<&str>,
 ) -> Result<GateDiscovery> {
-    let id = issue["id"].as_str().unwrap_or_default();
+    let id = shown_id(issue)?;
     let schema = &env.schema2;
     let default_worktree = issue["repository"]["id"]
         .as_str()
         .filter(|_| worktree.is_none())
-        .map(|repo| env.loc.issue_worktree(schema, id, Some(repo)));
+        .map(|repo| env.loc.issue_worktree(schema, id, Some(repo)))
+        .transpose()?;
     let workspace = workspace(
         issue["repository"]["git_common_dir"].as_str(),
         worktree.or(default_worktree.as_deref()),
@@ -105,11 +106,17 @@ struct Origin {
     revision: i64,
 }
 
+fn shown_id(issue: &Value) -> Result<&str> {
+    issue["id"]
+        .as_str()
+        .ok_or_else(|| Error::new(Code::Internal, "issue has no identity"))
+}
+
 fn originating_claim(
     c: &trk_core::Ctx<'_>,
     issue: &Value,
 ) -> Result<Option<trk_core::model::Claim>> {
-    let id = issue["id"].as_str().expect("shown issue identity");
+    let id = shown_id(issue)?;
     if issue["state"] == "waiting" {
         Ok(c.accepted_wait(id)?
             .and_then(|wait| wait.original_claim)
@@ -125,7 +132,7 @@ impl Origin {
     fn read(env: &Env, id: &str, store: &trk_core::Store) -> Result<Self> {
         store.read(env.actor.as_deref(), |c| {
             let issue = c.show(id, With::default())?;
-            let id = issue["id"].as_str().expect("shown issue identity");
+            let id = shown_id(&issue)?;
             let claim = originating_claim(c, &issue)?;
             let events = c.log(id)?;
             let run_id = claim.as_ref().and_then(|claim| claim.run_id.as_deref());
@@ -204,7 +211,7 @@ fn discover_origin(
 ) -> Result<GateDiscovery> {
     let issue = &origin.issue;
     let claim = &origin.claim;
-    let id = issue["id"].as_str().expect("shown issue identity");
+    let id = shown_id(issue)?;
     let run_id = claim.as_ref().and_then(|claim| claim.run_id.as_deref());
     let worktree = claim.as_ref().and_then(|claim| claim.worktree.as_deref());
     let plan = origin.plan.as_ref();
@@ -369,6 +376,41 @@ pub(crate) struct Parameters<'a> {
     pub script: Option<&'a ScriptInput>,
 }
 
+// Leave room for identity and execution metadata in the bounded request.
+struct RequestBytes(usize);
+impl std::io::Write for RequestBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > (64 * 1024usize).saturating_sub(self.0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "gate inputs and trusted context exceed 64 KiB",
+            ));
+        }
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn gate_definition<'a>(
+    env: &'a Env,
+    selected: &DiscoveredGate,
+) -> Result<&'a trk_core::config_v2::effective::EffectiveGate> {
+    let origin = selected
+        .origins
+        .last()
+        .ok_or_else(|| admission_error("gate has no origin"))?;
+    env.schema2
+        .catalog
+        .resources
+        .gates
+        .get(&origin.identity)
+        .ok_or_else(|| admission_error("gate definition is no longer available"))
+}
+
 /// Validate and freeze an eligible gate without invoking its executable.
 pub(crate) fn accept(
     env: &Env,
@@ -401,12 +443,7 @@ pub(crate) fn accept(
     let inputs = discovery
         .validate_inputs(&schema.catalog, name, inputs, requested_on_pass)
         .map_err(admission_error)?;
-    let identity = &selected
-        .origins
-        .last()
-        .expect("validated gate origin")
-        .identity;
-    let definition = &schema.catalog.resources.gates[identity];
+    let definition = gate_definition(env, selected)?;
     let interval = match definition.validate_every(every).map_err(admission_error)? {
         Some(interval) => interval,
         None => trk_core::config_v2::gates::parse_duration(
@@ -448,7 +485,7 @@ pub(crate) fn accept(
         .as_ref()
         .is_some_and(|schedule| schedule.first == GateFirstCheck::Deadline)
     {
-        deadline.expect("validated deadline schedule")
+        deadline.ok_or_else(|| admission_error("deadline schedule requires a deadline"))?
     } else {
         now
     };
@@ -466,219 +503,7 @@ pub(crate) fn accept(
     }
     let current_workflow =
         workflow.ok_or_else(|| admission_error("selected workflow is no longer active"))?;
-    let default_worktree = issue["repository"]["id"]
-        .as_str()
-        .filter(|_| claim.is_none())
-        .map(|repo| env.loc.issue_worktree(schema, &discovery.issue, Some(repo)));
-    let worktree = claim
-        .as_ref()
-        .and_then(|claim| claim.worktree.as_deref())
-        .map(Path::new)
-        .or(default_worktree.as_deref());
-    let base = plan
-        .as_ref()
-        .and_then(|plan| plan["base"].as_str())
-        .map(str::to_owned)
-        .or_else(|| env.user.run.base.clone());
-    let repository = &issue["repository"];
-    let worktree = worktree.filter(|_| !repository.is_null());
-    let workspace = workspace(
-        repository["git_common_dir"].as_str(),
-        worktree,
-        base,
-        &origin.branch,
-    );
-    if workspace.repository.is_some()
-        && workspace.repository.as_deref() != repository["git_common_dir"].as_str()
-    {
-        return Err(admission_error(
-            "recorded worktree belongs to another repository",
-        ));
-    }
-    // Completion requires the recorded workspace, never the discovery fallback.
-    if selected.requirements.needs("base")
-        && workspace
-            .base
-            .as_deref()
-            .is_none_or(|base| base.trim().is_empty())
-    {
-        return Err(admission_error("base lock requires a bound base branch"));
-    }
-    let completion = selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion;
-    let mut branch_context = json!({});
-    if selected.requirements.needs("worktree") && !completion {
-        let path = worktree
-            .filter(|_| workspace.issue_worktree)
-            .ok_or_else(|| {
-                admission_error("worktree lock requires the bound issue Git worktree")
-            })?;
-        let primary = env
-            .loc
-            .project_git
-            .as_ref()
-            .ok_or_else(|| admission_error("worktree lock requires a primary Git checkout"))?;
-        crate::run::verify_linked_worktree(&primary.primary, path, id, &origin.branch)
-            .map_err(admission_error)?;
-        branch_context = json!({
-            "worktree_identity": trk_core::repository::file_identity(path)?,
-            "worktree": std::fs::canonicalize(path)?,
-        });
-    }
-    if completion {
-        if let Some(pin) = plan
-            .as_ref()
-            .and_then(|p| p["identity"]["verification"].as_str())
-            && pin != verification_pin(env)
-        {
-            return Err(admission_error(
-                "verification changed since launch; restore the recorded policy or start a new run",
-            ));
-        }
-        let recorded = claim
-            .as_ref()
-            .and_then(|claim| claim.worktree.as_deref())
-            .ok_or_else(|| {
-                admission_error("branch completion requires the recorded issue Git worktree")
-            })?;
-        let recorded = Path::new(recorded);
-        let primary =
-            env.loc.project_git.as_ref().ok_or_else(|| {
-                admission_error("branch completion requires a primary Git checkout")
-            })?;
-        crate::run::verify_linked_worktree(
-            &primary.primary,
-            recorded,
-            &discovery.issue,
-            &origin.branch,
-        )
-        .map_err(admission_error)?;
-        let git = |cwd: &Path, args: &[&str]| -> Result<String> {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(cwd)
-                .env_clear()
-                .envs(
-                    std::env::vars_os()
-                        .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
-                )
-                .output()?;
-            if !output.status.success() {
-                return Err(admission_error(String::from_utf8_lossy(&output.stderr)));
-            }
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        };
-        if git(recorded, &["branch", "--show-current"])? != origin.branch
-            || !git(
-                recorded,
-                &["status", "--porcelain", "--untracked-files=all"],
-            )?
-            .is_empty()
-        {
-            return Err(admission_error(
-                "branch completion requires the clean recorded issue branch",
-            ));
-        }
-        let head_oid = git(recorded, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-        // Only trusted gate configuration may authorize a provider host. Neither
-        // wait parameters nor the queue user's GH_HOST participates in binding.
-        let provider = if selected.permissions.iter().any(|p| p == "provider:read") {
-            let (host, repository) =
-                github_repository(&git(&primary.primary, &["remote", "get-url", "origin"])?)
-                    .ok_or_else(|| {
-                        admission_error("destination origin is not a supported GitHub remote")
-                    })?;
-            if !selected
-                .display
-                .link_hosts
-                .iter()
-                .any(|allowed| allowed == &host)
-            {
-                return Err(admission_error(
-                    "destination GitHub host is not configured in gate display.link_hosts",
-                ));
-            }
-            // The destination uses origin's fetch URL; the issue head lives at
-            // origin's push URL, which may be a same-host fork.
-            let (head_host, head_repository) =
-                github_repository(&git(recorded, &["remote", "get-url", "--push", "origin"])?)
-                    .ok_or_else(|| {
-                        admission_error("issue origin is not a supported GitHub remote")
-                    })?;
-            if head_host != host {
-                return Err(admission_error(
-                    "issue and destination GitHub hosts must match",
-                ));
-            }
-            json!({"host":host, "repository":repository, "head_repository":head_repository})
-        } else {
-            Value::Null
-        };
-        branch_context = json!({
-            "worktree_identity": trk_core::repository::file_identity(recorded)?,
-            "worktree": std::fs::canonicalize(recorded)?,
-            "head": workspace.branch, "head_oid":head_oid,
-            "verify":env.user.run.verify, "provider":provider,
-        });
-    }
-    let GateHandler::Executable { context, .. } = &selected.handler;
-    let mut context = serde_json::to_value(context)?;
-    let trusted = json!({
-        "issue": discovery.issue, "workflow": discovery.workflow,
-        "landing": discovery.landing, "repository": repository["git_common_dir"],
-        "repository_id": repository["id"], "git_identity": repository["git_identity"],
-        "primary_worktree": repository["primary_root"],
-        "workspace": plan.as_ref().and_then(|plan| plan["workspace"]["cwd"].as_str())
-            .map(Path::new).or(worktree),
-        "worktree": worktree.filter(|path| path.is_dir()),
-        "branch": workspace.branch, "base": workspace.base,
-        "run_id": claim.as_ref().and_then(|claim| claim.run_id.as_deref()),
-        "definition_fingerprint": selected.definition_fingerprint,
-        "deadline": deadline.map(|deadline| deadline.to_string()),
-    });
-    let mut trusted = trusted;
-    trusted
-        .as_object_mut()
-        .expect("trusted context")
-        .extend(branch_context.as_object().expect("branch context").clone());
-    if let Some(policy) = selected.completion_policy {
-        trusted["completion_policy"] = serde_json::to_value(policy)?;
-    }
-    let mut display_fields = serde_json::Map::new();
-    for field in &selected.display.fields {
-        display_fields.insert(
-            field.key.as_str().to_owned(),
-            serde_json::to_value(field.kind)?,
-        );
-    }
-    trusted["display_fields"] = Value::Object(display_fields);
-    if let Some(execution) = &selected.execution {
-        trusted["execution"] = serde_json::to_value(execution)?;
-    }
-    context
-        .as_object_mut()
-        .expect("declared context object")
-        .extend(match trusted {
-            Value::Object(context) => context,
-            _ => unreachable!("trusted context object"),
-        });
-    // Leave room for identity and execution metadata in the bounded request.
-    struct RequestBytes(usize);
-    impl std::io::Write for RequestBytes {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len() > (64 * 1024usize).saturating_sub(self.0) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "gate inputs and trusted context exceed 64 KiB",
-                ));
-            }
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+    let context = gate_context(env, id, &origin, &discovery, selected, deadline)?;
     serde_json::to_writer(RequestBytes(0), &(&inputs, &context)).map_err(admission_error)?;
     let mut display = serde_json::from_value::<trk_core::gate::DisplaySchema>(
         serde_json::to_value(&selected.display)?,
@@ -737,6 +562,223 @@ pub(crate) fn accept(
         },
         selected_env,
     ))
+}
+
+fn gate_context(
+    env: &Env,
+    id: &str,
+    origin: &Origin,
+    discovery: &GateDiscovery,
+    selected: &DiscoveredGate,
+    deadline: Option<jiff::Timestamp>,
+) -> Result<Value> {
+    let schema = &env.schema2;
+    let issue = &origin.issue;
+    let claim = &origin.claim;
+    let plan = &origin.plan;
+    let default_worktree = issue["repository"]["id"]
+        .as_str()
+        .filter(|_| claim.is_none())
+        .map(|repo| env.loc.issue_worktree(schema, &discovery.issue, Some(repo)))
+        .transpose()?;
+    let worktree = claim
+        .as_ref()
+        .and_then(|claim| claim.worktree.as_deref())
+        .map(Path::new)
+        .or(default_worktree.as_deref());
+    let base = plan
+        .as_ref()
+        .and_then(|plan| plan["base"].as_str())
+        .map(str::to_owned)
+        .or_else(|| env.user.run.base.clone());
+    let repository = &issue["repository"];
+    let worktree = worktree.filter(|_| !repository.is_null());
+    let workspace = workspace(
+        repository["git_common_dir"].as_str(),
+        worktree,
+        base,
+        &origin.branch,
+    );
+    if workspace.repository.is_some()
+        && workspace.repository.as_deref() != repository["git_common_dir"].as_str()
+    {
+        return Err(admission_error(
+            "recorded worktree belongs to another repository",
+        ));
+    }
+    // Completion requires the recorded workspace, never the discovery fallback.
+    if selected.requirements.needs("base")
+        && workspace
+            .base
+            .as_deref()
+            .is_none_or(|base| base.trim().is_empty())
+    {
+        return Err(admission_error("base lock requires a bound base branch"));
+    }
+    let completion = selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion;
+    let mut branch_context = serde_json::Map::new();
+    if selected.requirements.needs("worktree") && !completion {
+        let path = worktree
+            .filter(|_| workspace.issue_worktree)
+            .ok_or_else(|| {
+                admission_error("worktree lock requires the bound issue Git worktree")
+            })?;
+        let primary = env
+            .loc
+            .project_git
+            .as_ref()
+            .ok_or_else(|| admission_error("worktree lock requires a primary Git checkout"))?;
+        crate::run::verify_linked_worktree(&primary.primary, path, id, &origin.branch)
+            .map_err(admission_error)?;
+        branch_context.insert(
+            "worktree_identity".into(),
+            json!(trk_core::repository::file_identity(path)?),
+        );
+        branch_context.insert("worktree".into(), json!(std::fs::canonicalize(path)?));
+    }
+    if completion {
+        if let Some(pin) = plan
+            .as_ref()
+            .and_then(|p| p["identity"]["verification"].as_str())
+            && pin != verification_pin(env)
+        {
+            return Err(admission_error(
+                "verification changed since launch; restore the recorded policy or start a new run",
+            ));
+        }
+        let recorded = claim
+            .as_ref()
+            .and_then(|claim| claim.worktree.as_deref())
+            .ok_or_else(|| {
+                admission_error("branch completion requires the recorded issue Git worktree")
+            })?;
+        let recorded = Path::new(recorded);
+        let primary =
+            env.loc.project_git.as_ref().ok_or_else(|| {
+                admission_error("branch completion requires a primary Git checkout")
+            })?;
+        crate::run::verify_linked_worktree(
+            &primary.primary,
+            recorded,
+            &discovery.issue,
+            &origin.branch,
+        )
+        .map_err(admission_error)?;
+        let (head_oid, provider) = completion_target(origin, recorded, primary, selected)?;
+        branch_context.insert(
+            "worktree_identity".into(),
+            json!(trk_core::repository::file_identity(recorded)?),
+        );
+        branch_context.insert("worktree".into(), json!(std::fs::canonicalize(recorded)?));
+        branch_context.insert("head".into(), json!(workspace.branch));
+        branch_context.insert("head_oid".into(), Value::String(head_oid));
+        branch_context.insert("verify".into(), json!(env.user.run.verify));
+        branch_context.insert("provider".into(), provider);
+    }
+    let GateHandler::Executable { context, .. } = &selected.handler;
+    let mut context: serde_json::Map<_, _> = context
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let Value::Object(trusted) = json!({
+        "issue": discovery.issue, "workflow": discovery.workflow,
+        "landing": discovery.landing, "repository": repository["git_common_dir"],
+        "repository_id": repository["id"], "git_identity": repository["git_identity"],
+        "primary_worktree": repository["primary_root"],
+        "workspace": plan.as_ref().and_then(|plan| plan["workspace"]["cwd"].as_str())
+            .map(Path::new).or(worktree),
+        "worktree": worktree.filter(|path| path.is_dir()),
+        "branch": workspace.branch, "base": workspace.base,
+        "run_id": claim.as_ref().and_then(|claim| claim.run_id.as_deref()),
+        "definition_fingerprint": selected.definition_fingerprint,
+        "deadline": deadline.map(|deadline| deadline.to_string()),
+    }) else {
+        return Err(Error::new(Code::Internal, "invalid trusted gate context"));
+    };
+    context.extend(trusted);
+    context.extend(branch_context);
+    if let Some(policy) = selected.completion_policy {
+        context.insert("completion_policy".into(), serde_json::to_value(policy)?);
+    }
+    let mut display_fields = serde_json::Map::new();
+    for field in &selected.display.fields {
+        display_fields.insert(
+            field.key.as_str().to_owned(),
+            serde_json::to_value(field.kind)?,
+        );
+    }
+    context.insert("display_fields".into(), Value::Object(display_fields));
+    if let Some(execution) = &selected.execution {
+        context.insert("execution".into(), serde_json::to_value(execution)?);
+    }
+    Ok(Value::Object(context))
+}
+
+fn completion_target(
+    origin: &Origin,
+    recorded: &Path,
+    primary: &crate::env::GitInfo,
+    selected: &DiscoveredGate,
+) -> Result<(String, Value)> {
+    let git = |cwd: &Path, args: &[&str]| -> Result<String> {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(
+                std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
+            )
+            .output()?;
+        if !output.status.success() {
+            return Err(admission_error(String::from_utf8_lossy(&output.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    if git(recorded, &["branch", "--show-current"])? != origin.branch
+        || !git(
+            recorded,
+            &["status", "--porcelain", "--untracked-files=all"],
+        )?
+        .is_empty()
+    {
+        return Err(admission_error(
+            "branch completion requires the clean recorded issue branch",
+        ));
+    }
+    let head_oid = git(recorded, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    // Only trusted gate configuration may authorize a provider host. Neither
+    // wait parameters nor the queue user's GH_HOST participates in binding.
+    let provider = if selected.permissions.iter().any(|p| p == "provider:read") {
+        let (host, repository) =
+            github_repository(&git(&primary.primary, &["remote", "get-url", "origin"])?)
+                .ok_or_else(|| {
+                    admission_error("destination origin is not a supported GitHub remote")
+                })?;
+        if !selected
+            .display
+            .link_hosts
+            .iter()
+            .any(|allowed| allowed == &host)
+        {
+            return Err(admission_error(
+                "destination GitHub host is not configured in gate display.link_hosts",
+            ));
+        }
+        // The destination uses origin's fetch URL; the issue head lives at
+        // origin's push URL, which may be a same-host fork.
+        let (head_host, head_repository) =
+            github_repository(&git(recorded, &["remote", "get-url", "--push", "origin"])?)
+                .ok_or_else(|| admission_error("issue origin is not a supported GitHub remote"))?;
+        if head_host != host {
+            return Err(admission_error(
+                "issue and destination GitHub hosts must match",
+            ));
+        }
+        json!({"host":host, "repository":repository, "head_repository":head_repository})
+    } else {
+        Value::Null
+    };
+    Ok((head_oid, provider))
 }
 
 /// CLI input is local: the service receives typed values and immutable bytes,
@@ -869,14 +911,21 @@ fn pin_handler(
     artifacts: &Path,
     materialize: bool,
 ) -> Result<Value> {
-    let field = definition.handler.as_ref().expect("validated handler");
+    let field = definition
+        .handler
+        .as_ref()
+        .ok_or_else(|| admission_error("gate has no handler"))?;
     let GateHandler::Executable {
         argv,
         protocol,
         brokers,
         ..
     } = &field.value;
-    let origin = &field.origins.last().expect("handler origin").bundle;
+    let origin = &field
+        .origins
+        .last()
+        .ok_or_else(|| admission_error("handler has no origin"))?
+        .bundle;
     let mut handler = pin_executable(argv, origin, artifacts, materialize)?;
     handler["kind"] = json!("executable");
     handler["protocol"] = serde_json::to_value(protocol)?;
@@ -903,7 +952,7 @@ fn pin_handler(
                 .parameters
                 .iter()
                 .find(|(_, parameter)| matches!(parameter, GateParameter::Script { .. }))
-                .expect("validated script gate")
+                .ok_or_else(|| admission_error("script gate has no script parameter"))?
                 .0
                 .as_str()
         );
@@ -912,18 +961,26 @@ fn pin_handler(
     Ok(handler)
 }
 
+fn parent_dir(path: &Path) -> Result<&Path> {
+    path.parent()
+        .ok_or_else(|| admission_error(format!("{} has no parent directory", path.display())))
+}
+
 fn pin_executable(
     argv: &[String],
     origin: &BundleId,
     artifacts: &Path,
     materialize: bool,
 ) -> Result<Value> {
-    let path = Path::new(&argv[0]);
+    let (program, arguments) = argv
+        .split_first()
+        .ok_or_else(|| admission_error("empty gate command"))?;
+    let path = Path::new(program);
     let path = if path.is_absolute() {
         path.to_owned()
     } else {
         match origin {
-            BundleId::File(manifest) => manifest.parent().expect("manifest directory").join(path),
+            BundleId::File(manifest) => parent_dir(manifest)?.join(path),
             BundleId::Builtin {
                 identifier,
                 manifest,
@@ -938,16 +995,17 @@ fn pin_executable(
                         manifest: manifest.clone(),
                     },
                     &BuiltinResources,
-                    &argv[0],
+                    program,
                 )
                 .map_err(admission_error)?;
                 let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(asset.text.as_bytes()));
                 let directory = artifacts.join(digest);
-                let executable =
-                    directory.join(path.file_name().expect("explicit artifact filename"));
+                let executable = directory.join(
+                    path.file_name()
+                        .ok_or_else(|| admission_error("missing artifact filename"))?,
+                );
                 if materialize && !executable.exists() {
                     std::fs::create_dir_all(&directory)?;
-                    use std::io::Write;
                     let mut file = tempfile::NamedTempFile::new_in(&directory)?;
                     file.write_all(asset.text.as_bytes())?;
                     #[cfg(unix)]
@@ -980,13 +1038,12 @@ fn pin_executable(
     })?;
     let cwd = match origin {
         BundleId::File(manifest) => {
-            std::fs::canonicalize(manifest.parent().expect("manifest directory"))
-                .map_err(admission_error)?
+            std::fs::canonicalize(parent_dir(manifest)?).map_err(admission_error)?
         }
-        BundleId::Builtin { .. } => executable.parent().expect("absolute executable").to_owned(),
+        BundleId::Builtin { .. } => parent_dir(&executable)?.to_owned(),
     };
     if matches!(origin, BundleId::File(_))
-        && !Path::new(&argv[0]).is_absolute()
+        && !Path::new(program).is_absolute()
         && !executable.starts_with(&cwd)
     {
         return Err(admission_error(
@@ -1022,8 +1079,9 @@ fn pin_executable(
     let executable = executable
         .to_str()
         .ok_or_else(|| admission_error("gate handler path must be valid UTF-8"))?;
-    let mut argv = argv.to_vec();
-    argv[0] = executable.to_owned();
+    let argv: Vec<_> = std::iter::once(executable)
+        .chain(arguments.iter().map(String::as_str))
+        .collect();
     Ok(json!({
         "argv": argv, "cwd": cwd,
         "pin": {"path": executable, "sha256": fingerprint},
@@ -1154,8 +1212,7 @@ pub(crate) fn check_pins(
             "accepted gate definition changed or was revoked",
         ));
     }
-    let identity = &selected.origins.last().expect("gate origin").identity;
-    let definition = &fresh.schema2.catalog.resources.gates[identity];
+    let definition = gate_definition(&fresh, selected)?;
     if pin_handler(
         definition,
         selected,

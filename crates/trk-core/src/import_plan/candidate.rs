@@ -31,6 +31,9 @@ fn admitted(db: &Connection, name: &str) -> Result<Inventory> {
 
 /// Import new sources in reviewed order. The destination backup is never a
 /// live Store: in particular, opening it must not sweep claims or start work.
+///
+/// # Errors
+/// Aborts the transaction if admission, translation, insertion or integrity checks fail.
 pub fn apply(
     candidate: &mut Connection,
     sources: &[Source<'_>],
@@ -55,6 +58,9 @@ pub fn apply(
 
 /// Check all previous destination rows, every projected row and immutable
 /// ledger entry, as well as independently derived graph and search state.
+///
+/// # Errors
+/// Reports integrity failures, inconsistent projections and database errors.
 pub fn verify(
     candidate: &Connection,
     destination: &Connection,
@@ -121,7 +127,7 @@ pub fn verify(
 }
 
 fn check_graph(db: &Connection) -> Result<()> {
-    if !Graph::new(db)?.acyclic() {
+    if !Graph::new(db)?.acyclic()? {
         return Err(invalid("candidate contains a dependency cycle"));
     }
     Ok(())

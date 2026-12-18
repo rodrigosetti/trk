@@ -2,14 +2,43 @@
 
 use std::path::{Path, PathBuf};
 
-use super::*;
+use super::{Code, Ctx, Deserialize, Error, Result, RunRecord, Serialize, bad_args, json};
 use crate::repository::file_identity;
+
+/// A recorded absolute session path, not proof of current ownership. Collection
+/// separately matches the home, run key, inode and canonical path before removal.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(try_from = "PathBuf")]
+pub struct SessionDirectory(PathBuf);
+
+impl TryFrom<PathBuf> for SessionDirectory {
+    type Error = &'static str;
+
+    fn try_from(path: PathBuf) -> std::result::Result<Self, Self::Error> {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+            || path.parent().and_then(Path::file_name) != Some("sessions".as_ref())
+        {
+            return Err("expected an absolute session directory under sessions");
+        }
+        Ok(Self(path))
+    }
+}
+
+impl SessionDirectory {
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RunResources {
-    pub run_id: String,
+    pub run_id: crate::identity::RunId,
     pub home_identity: String,
-    pub session_dir: PathBuf,
+    pub session_dir: SessionDirectory,
     pub session_identity: String,
     pub worktree: Option<String>,
     pub worktree_identity: Option<String>,
@@ -20,6 +49,9 @@ pub struct RunResources {
 impl RunResources {
     /// Called after materialization, outside the launch transaction. Git appends
     /// to the branch reflog across commits; deleting a branch removes its log.
+    ///
+    /// # Errors
+    /// Fails if the session or worktree has no verifiable filesystem identity.
     pub fn capture(run: &RunRecord, session: &Path) -> Result<Self> {
         Ok(Self {
             home_identity: file_identity(
@@ -29,7 +61,7 @@ impl RunResources {
                     .ok_or_else(|| bad_args("missing session home"))?,
             )?,
             run_id: run.id.clone(),
-            session_dir: session.to_owned(),
+            session_dir: SessionDirectory::try_from(session.to_owned()).map_err(bad_args)?,
             session_identity: file_identity(session)?,
             worktree: run.worktree.clone(),
             worktree_identity: run
@@ -43,6 +75,7 @@ impl RunResources {
         })
     }
 
+    #[must_use]
     pub fn branch_identity(run: &RunRecord) -> Option<String> {
         let branch = run.branch.as_deref()?;
         let log = Path::new(&run.checkout.as_ref()?.git_common_dir)
@@ -53,9 +86,14 @@ impl RunResources {
 }
 
 impl Ctx<'_> {
+    ///
+    /// # Errors
+    /// Rejects stale launch admission or a record from another actor.
     pub fn record_resources(&self, resources: &RunResources) -> Result<()> {
         let run = self.run_record(&resources.run_id)?;
-        if run.actor != self.actor_str() || run.phase != "reserved" || run.authority_generation != 1
+        if run.actor != self.actor_str()?
+            || run.phase != "reserved"
+            || run.authority_generation != super::AuthorityGeneration::INITIAL
         {
             return Err(Error::new(
                 Code::InvalidState,
@@ -121,5 +159,25 @@ impl Ctx<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SessionDirectory;
+
+    #[test]
+    fn session_paths_roundtrip_but_cannot_escape_their_parent() {
+        let json = r#""/home/trk/sessions/0001""#;
+        let path: SessionDirectory = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&path).unwrap(), json);
+        for invalid in [
+            "sessions/0001",
+            "/other/0001",
+            "/home/../sessions/0001",
+            "/home/sessions/..",
+        ] {
+            assert!(SessionDirectory::try_from(std::path::PathBuf::from(invalid)).is_err());
+        }
     }
 }

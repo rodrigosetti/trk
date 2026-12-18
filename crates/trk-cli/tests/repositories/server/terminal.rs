@@ -35,14 +35,14 @@ fn connect(
     }
 }
 
-fn send(ws: &mut Client, input: Value) {
+fn send(ws: &mut Client, input: &Value) {
     assert!(ws.send(Message::text(input.to_string())).is_ok());
 }
 
 fn handshake(origin: &str, token: &str, mut target: Value) -> Client {
     let mut client = connect(origin, &origin[7..], origin, PROTOCOL, "").unwrap();
     target["token"] = token.into();
-    send(&mut client, target);
+    send(&mut client, &target);
     client
 }
 
@@ -137,13 +137,17 @@ pub(in crate::server) fn remote(target: &str, host: &str, origin: &str, token: &
     let mut socket = connect(target, host, origin, PROTOCOL, "").unwrap();
     send(
         &mut socket,
-        json!({"issue":ISSUE,"run_id":"unknown","generation":1,"token":token}),
+        &json!({"issue":ISSUE,"run_id":"unknown","generation":1,"token":token}),
     );
     closed(&mut socket, 4409);
 }
 
 fn record(e: &Fixture, target: &RexTarget, block: &str, registered: bool) -> (Store, Value) {
-    let mut store = Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    let mut store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
     let run = store
         .write(AGENT, false, |c| {
             let claim = c.claim(
@@ -155,7 +159,7 @@ fn record(e: &Fixture, target: &RexTarget, block: &str, registered: bool) -> (St
                     ..Default::default()
                 },
             )?;
-            let run = c.prepare_run(claim.id, Default::default())?;
+            let run = c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
             c.run_phase(&run.id, "launching")?;
             c.rex_prepare(&run.id, target, e.root.to_str().unwrap())?;
             if registered {
@@ -392,18 +396,7 @@ fn isolated_terminal_browser() {
     assert!(browser.0.wait().unwrap().success());
 }
 
-#[test]
-#[ignore = "needs Rex 1.0.1 and /usr/bin/python3; runs its own isolated daemon"]
-fn isolated_rex_terminal_round_trip() {
-    let e = setup();
-    let endpoint = format!("unix://{}/r%20s", e.root.display());
-    let daemon1 = daemon(&e, &endpoint);
-    let (created, pin) = shell(&e, &endpoint);
-    let rex = |args: &[&str]| rex(&e, &endpoint, args);
-    let session = pin.session_id.as_str();
-    let block = created["initial_windows"][0]["block_ids"][0]
-        .as_str()
-        .unwrap();
+fn reject_mismatched_bindings(pin: &RexTarget, block: &str) {
     // Even a real, reachable socket and live block do not compensate for
     // absent registration, a different peer, or a historical run.
     for mismatch in ["unregistered", "host", "instance", "historical"] {
@@ -424,38 +417,22 @@ fn isolated_rex_terminal_round_trip() {
         let token = human(&wrong, &origin);
         closed(&mut handshake(&origin, &token, target), 4409);
     }
-    let sibling = rex(&[
-        "window",
-        "new",
-        "-s",
-        session,
-        "--shell=none",
-        "--focus=false",
-        "--json",
-        "--",
-        "/bin/sleep",
-        "30",
-    ]);
-    let blocks = || {
-        rex(&[
-            "api",
-            "call",
-            "session.list_blocks",
-            &json!({"session_id":session}).to_string(),
-        ])
-    };
-    let (mut store, mut target) = record(&e, &pin, block, true);
-    let (server, origin) = serve(&e);
-    let token = human(&e, &origin);
-    assert_eq!(
-        available(&e, &origin, &token, &target, 200),
-        json!({"available":true})
-    );
-    let mut a = attach(&origin, &token, &target);
-    send(&mut a, json!({"resize":{"cols":96,"rows":32}}));
+}
+
+fn exchange_terminal_input(
+    e: &Fixture,
+    origin: &str,
+    token: &str,
+    target: &Value,
+    block: &str,
+    sibling: &Value,
+    blocks: impl Fn() -> Value,
+) -> Vec<u8> {
+    let mut a = attach(origin, token, target);
+    send(&mut a, &json!({"resize":{"cols":96,"rows":32}}));
     size(&mut a, Some((96, 32, true)));
-    let mut b = attach(&origin, &token, &target);
-    send(&mut b, json!({"resize":{"cols":81,"rows":25}}));
+    let mut b = attach(origin, token, target);
+    send(&mut b, &json!({"resize":{"cols":81,"rows":25}}));
     size(&mut b, Some((81, 25, true)));
     size(&mut a, Some((81, 25, false)));
     let panes = blocks();
@@ -487,7 +464,7 @@ fn isolated_rex_terminal_round_trip() {
         ),
         (json!({"paste":"private-Ω"}), "\x1b[200~private-Ω\x1b[201~"),
     ] {
-        send(&mut a, input);
+        send(&mut a, &input);
         expected.extend_from_slice(raw.as_bytes());
         let tail = format!(
             "81x25 RX {} {}",
@@ -497,16 +474,16 @@ fn isolated_rex_terminal_round_trip() {
         while !live.ends_with(tail.as_bytes()) {
             match a.read().unwrap() {
                 Message::Binary(bytes) => live.extend_from_slice(&bytes),
-                Message::Text(_) => continue,
+                Message::Text(_) => {}
                 _ => panic!("unexpected disconnect during input"),
             }
         }
         assert!(fs::read(e.root.join("received")).unwrap() == expected);
         assert!(live == fs::read(e.root.join("sent")).unwrap()[start..]);
     }
-    send(&mut a, json!("detach"));
+    send(&mut a, &json!("detach"));
     closed(&mut a, 1000);
-    send(&mut b, json!("release"));
+    send(&mut b, &json!("release"));
     for _ in 0..100 {
         if blocks()["blocks"]
             .as_array()
@@ -526,6 +503,51 @@ fn isolated_rex_terminal_round_trip() {
             .all(|v| v["owner"].is_null())
     );
     drop(b);
+    expected
+}
+
+#[test]
+#[ignore = "needs Rex 1.0.1 and /usr/bin/python3; runs its own isolated daemon"]
+fn isolated_rex_terminal_round_trip() {
+    let e = setup();
+    let endpoint = format!("unix://{}/r%20s", e.root.display());
+    let daemon1 = daemon(&e, &endpoint);
+    let (created, pin) = shell(&e, &endpoint);
+    let rex = |args: &[&str]| rex(&e, &endpoint, args);
+    let session = pin.session_id.as_str();
+    let block = created["initial_windows"][0]["block_ids"][0]
+        .as_str()
+        .unwrap();
+    reject_mismatched_bindings(&pin, block);
+    let sibling = rex(&[
+        "window",
+        "new",
+        "-s",
+        session,
+        "--shell=none",
+        "--focus=false",
+        "--json",
+        "--",
+        "/bin/sleep",
+        "30",
+    ]);
+    let blocks = || {
+        rex(&[
+            "api",
+            "call",
+            "session.list_blocks",
+            &json!({"session_id":session}).to_string(),
+        ])
+    };
+    let (mut store, mut target) = record(&e, &pin, block, true);
+    let (server, origin) = serve(&e);
+    let token = human(&e, &origin);
+    assert_eq!(
+        available(&e, &origin, &token, &target, 200),
+        json!({"available":true})
+    );
+    let mut expected =
+        exchange_terminal_input(&e, &origin, &token, &target, block, &sibling, blocks);
     fs::write(e.root.join("away"), "").unwrap();
     wait_file(&e, "written");
     // Restart the paired dashboard, not Rex. The credential dies with the
@@ -539,7 +561,7 @@ fn isolated_rex_terminal_round_trip() {
     let mut fresh = attach(&origin, &token, &target);
     send(
         &mut fresh,
-        json!({"key":{"key":"key_z","text":"z","unshifted_codepoint":122}}),
+        &json!({"key":{"key":"key_z","text":"z","unshifted_codepoint":122}}),
     );
     while !matches!(fresh.read().unwrap(), Message::Binary(_)) {}
     expected.push(b'z');
@@ -576,7 +598,7 @@ fn isolated_rex_terminal_round_trip() {
         })
         .unwrap();
     let mut waiting = attach(&origin, &token, &target);
-    send(&mut waiting, json!({"paste":"waiting"}));
+    send(&mut waiting, &json!({"paste":"waiting"}));
     while !matches!(waiting.read().unwrap(), Message::Binary(_)) {}
     expected.extend_from_slice(b"\x1b[200~waiting\x1b[201~");
     assert!(fs::read(e.root.join("received")).unwrap() == expected);
@@ -610,7 +632,10 @@ fn isolated_rex_terminal_round_trip() {
     ]);
     closed(&mut prior, 4409);
     let mut moved = attach(&origin, &token, &target);
-    send(&mut moved, json!({"paste":"unexpected","block_id":"other"}));
+    send(
+        &mut moved,
+        &json!({"paste":"unexpected","block_id":"other"}),
+    );
     closed(&mut moved, 4400);
     assert!(fs::read(e.root.join("received")).unwrap() == expected);
     // An authenticated client which stops reading must not pin the block
@@ -626,7 +651,7 @@ fn isolated_rex_terminal_round_trip() {
     let (_, slow_target) = record(&slow_home, &sibling_pin, id, true);
     let (_slow_server, slow_origin) = serve(&slow_home);
     let mut slow = attach(&slow_origin, &human(&slow_home, &slow_origin), &slow_target);
-    send(&mut slow, json!({"resize":{"cols":111,"rows":33}}));
+    send(&mut slow, &json!({"resize":{"cols":111,"rows":33}}));
     size(&mut slow, Some((111, 33, true)));
     fs::write(e.root.join("flood"), "").unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(7);

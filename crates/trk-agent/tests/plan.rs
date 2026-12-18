@@ -1,4 +1,7 @@
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -121,6 +124,10 @@ fn compile(
     compile_with_epics(config, issue, overrides, is_git, difficulty, &[])
 }
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "fixture setup must succeed before compiling a plan"
+)]
 fn compile_with_epics(
     config: &str,
     issue: &Value,
@@ -744,16 +751,18 @@ fn model_bound_history_bytes_remain_bounded_as_history_grows() {
         let end = plan.briefing.find("\n## Instructions").unwrap();
         let mut old_history = String::from("\nEpic: `assigned`\n\n## Active epics\n\n");
         for epic in &epics {
-            old_history.push_str(&format!("- {}: {}\n", epic.name, epic.description));
+            writeln!(old_history, "- {}: {}", epic.name, epic.description).unwrap();
         }
         old_history.push_str("\n## Notes\n");
         for note in input["notes"].as_array().unwrap() {
-            old_history.push_str(&format!(
-                "\n{} ({}):\n{}\n",
+            writeln!(
+                old_history,
+                "\n{} ({}):\n{}",
                 note["actor"].as_str().unwrap(),
                 note["at"].as_str().unwrap(),
                 note["body"].as_str().unwrap()
-            ));
+            )
+            .unwrap();
         }
         let before = plan.briefing.len() - (end - begin) + old_history.len();
         let after = plan.briefing.len();

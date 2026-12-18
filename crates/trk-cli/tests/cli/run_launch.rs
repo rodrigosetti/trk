@@ -275,12 +275,16 @@ fn broken_prompt_is_rejected_before_claiming_or_preparing() {
     assert_eq!(issue["state"], "open");
     assert!(issue["claim"].is_null());
     assert_eq!(issue["derived"]["ready"], true);
-    assert!(issue["notes"].as_array().unwrap().is_empty());
-    assert!(
+    assert_eq!(
+        issue["notes"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
+    assert_eq!(
         e.ok(&["show", &id, "--with", "claims"])["claims"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .as_slice(),
+        [] as [serde_json::Value; 0]
     );
     assert!(!e.trk_dir().join("sessions").exists());
     assert_eq!(e.ok(&["ready"])[0]["id"], id);
@@ -551,8 +555,8 @@ fn run_refuses_harnesses_without_the_agents_tool_policy_before_claiming() {
 
 #[test]
 fn codex_print_prepares_every_integration_without_disclosing_secrets() {
-    let e = Env::new();
     use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
 
     let capture = e.repo().join("codex-argv");
     let harness = e.repo().join("codex-fixture");
@@ -812,7 +816,10 @@ fn printed_launches_do_not_record_an_owned_terminal_or_require_a_launcher() {
     let runs = e.ok(&["sessions"]);
     assert_eq!(runs[0]["issue"], id);
     assert!(runs[0]["session_alive"].is_null(), "{runs}");
-    assert!(e.ok(&["reap"]).as_array().unwrap().is_empty());
+    assert_eq!(
+        e.ok(&["reap"]).as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]

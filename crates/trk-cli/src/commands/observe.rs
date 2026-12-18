@@ -39,7 +39,7 @@ impl Drop for Cancellation {
     }
 }
 
-pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>) -> Result<Out> {
+pub(super) fn run(env: &Env, target: &str, timeout: &str, caller: Option<&str>) -> Result<Out> {
     let cancellation = Cancellation::new()?;
     let duration =
         trk_core::config_v2::gates::parse_duration(timeout).map_err(|e| bad_args(e.to_string()))?;
@@ -49,7 +49,7 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
             .try_into()
             .map_err(|_| bad_args("timeout is too large"))?,
     );
-    observation_ids(target, observer)?;
+    observation_ids(target, caller)?;
     let database = std::fs::canonicalize(&env.loc.home.db)?;
     let metadata = std::fs::metadata(&database)?;
     let identity = (metadata.dev(), metadata.ino());
@@ -87,7 +87,7 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
             env,
             Read::Observe {
                 target: target.to_owned(),
-                observer: observer.map(str::to_owned),
+                observer: caller.map(str::to_owned),
             },
         );
         check_tracker()?;

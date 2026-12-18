@@ -5,16 +5,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::{Code, Error, Result, bad_args, not_found};
+use crate::identity::{AuthorityGeneration, IssueId, RunId};
 use crate::model::Claim;
 use crate::store::{CLAIM_COLS, Ctx, row_to_claim};
 
 mod resources;
-pub use resources::RunResources;
+pub use resources::{RunResources, SessionDirectory};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunRecord {
-    pub id: String,
-    pub issue_id: String,
+    pub id: RunId,
+    pub issue_id: IssueId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,7 +26,7 @@ pub struct RunRecord {
     pub branch: Option<String>,
     pub worker: Option<String>,
     pub launch_intent: Option<String>,
-    pub authority_generation: i64,
+    pub authority_generation: AuthorityGeneration,
     pub phase: String,
     pub created_at: String,
     pub ended_at: Option<String>,
@@ -49,8 +50,8 @@ pub struct RunOpts {
 /// run's current authority, but never bypasses its actor or current-claim fence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunAuthority {
-    pub run_id: String,
-    pub generation: Option<i64>,
+    pub run_id: RunId,
+    pub generation: Option<AuthorityGeneration>,
 }
 
 const COLS: &str = "id, issue_id, actor, harness, worktree, branch, worker, launch_intent, \
@@ -83,6 +84,9 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
 }
 
 impl Ctx<'_> {
+    ///
+    /// # Errors
+    /// Fails for an unknown run or malformed stored run or launcher data.
     pub fn run_record(&self, id: &str) -> Result<RunRecord> {
         let mut run = self
             .conn
@@ -98,6 +102,9 @@ impl Ctx<'_> {
         Ok(run)
     }
 
+    ///
+    /// # Errors
+    /// Fails for an unknown issue or unreadable run history.
     pub fn run_history(&self, issue: &str) -> Result<Vec<RunRecord>> {
         let issue = self.resolve_id(issue)?;
         let mut stmt = self.conn.prepare(&format!(
@@ -115,12 +122,19 @@ impl Ctx<'_> {
 
     /// Explicit managed-launch admission; ordinary `claim` never creates a run.
     /// A worker reservation already has a run, whose launch metadata is filled here.
+    ///
+    /// # Errors
+    /// Requires a current claim owned by the caller and valid managed authority.
     pub fn prepare_run(&self, claim_id: i64, opts: RunOpts) -> Result<RunRecord> {
+        let RunOpts {
+            branch,
+            launch_intent,
+        } = opts;
         let claim = self.conn.query_row(
             &format!("SELECT {CLAIM_COLS} FROM claim c LEFT JOIN actor a ON a.id = c.actor WHERE c.id = ?1"),
             [claim_id], row_to_claim,
         ).optional()?.ok_or_else(|| not_found("claim", &claim_id.to_string()))?;
-        if claim.released_at.is_some() || claim.actor != self.actor_str() {
+        if claim.released_at.is_some() || claim.actor != self.actor_str()? {
             return Err(Error::new(
                 Code::NotClaimant,
                 "only the active claimant may prepare a run",
@@ -131,7 +145,7 @@ impl Ctx<'_> {
             self.conn.execute(
                 "UPDATE run SET branch = coalesce(branch, ?2), launch_intent = coalesce(launch_intent, ?3)
                  WHERE id = ?1 AND ended_at IS NULL",
-                params![id, opts.branch, opts.launch_intent],
+                params![id, branch, launch_intent],
             )?;
             return self.run_record(id);
         }
@@ -148,7 +162,7 @@ impl Ctx<'_> {
                 i.repository_id, r.primary_root, r.git_common_dir, r.git_identity
              FROM claim c JOIN actor a ON a.id = c.actor JOIN issue i ON i.id = c.issue_id
              LEFT JOIN repository r ON r.id = i.repository_id WHERE c.id = ?2",
-            params![id, claim.id, opts.branch, opts.launch_intent],
+            params![id, claim.id, branch, launch_intent],
         )?;
         self.conn
             .execute("INSERT INTO run_session (run_id) VALUES (?1)", [&id])?;
@@ -161,6 +175,9 @@ impl Ctx<'_> {
 
     /// Confirm launch progress and its matching worker attempt in the same write.
     /// `started` is evidence of a successful harness spawn, not registration.
+    ///
+    /// # Errors
+    /// Rejects unsupported transitions, foreign sessions and stale authority.
     pub fn run_phase(&self, id: &str, phase: &str) -> Result<bool> {
         let previous = match phase {
             "launching" => "reserved",
@@ -168,7 +185,7 @@ impl Ctx<'_> {
             _ => return Err(bad_args("run phase must be launching or started")),
         };
         let run = self.run_record(id)?;
-        if run.actor != self.actor_str() {
+        if run.actor != self.actor_str()? {
             return Err(Error::new(
                 Code::NotClaimant,
                 "only the run session may advance its launch phase",
@@ -226,15 +243,18 @@ impl Ctx<'_> {
                AND EXISTS (SELECT 1 FROM run r WHERE r.id = ?1
                    AND r.current_claim = worker_attempt.claim
                    AND r.phase IN ('started', 'waiting') AND r.ended_at IS NULL)",
-            params![id, self.actor_str()],
+            params![id, self.actor_str()?],
         )?;
         Ok(())
     }
 
     /// Keep uncertain launches owned while retaining the actual failure evidence.
+    ///
+    /// # Errors
+    /// Fails for an unknown or foreign run or if the failure note cannot be saved.
     pub fn run_launch_failed(&self, id: &str, message: &str) -> Result<()> {
         let run = self.run_record(id)?;
-        if run.actor != self.actor_str() {
+        if run.actor != self.actor_str()? {
             return Err(Error::new(
                 Code::NotClaimant,
                 "only the run session may record its launch failure",
@@ -251,11 +271,14 @@ impl Ctx<'_> {
     }
 
     /// End ownership before releasing claims so session exit keeps its own outcome.
+    ///
+    /// # Errors
+    /// Rejects stale authority and propagates errors revoking sessions and releasing claims.
     pub fn run_session_ended(&self) -> Result<()> {
         let authority = self.opts.run_authority.as_ref();
         if let Some(authority) = authority {
             let run = self.run_record(&authority.run_id)?;
-            if run.actor != self.actor_str()
+            if run.actor != self.actor_str()?
                 || authority
                     .generation
                     .is_some_and(|g| g != run.authority_generation)
@@ -275,7 +298,7 @@ impl Ctx<'_> {
             "UPDATE run_session SET revoked = 1 WHERE run_id IN (
                 SELECT id FROM run WHERE actor = ?1 AND (?2 IS NULL OR id = ?2)
              )",
-            params![self.actor_str(), authority.map(|a| &a.run_id)],
+            params![self.actor_str()?, authority.map(|a| &a.run_id)],
         )?;
         let mut stmt = self.conn.prepare(
             "SELECT id, issue_id, current_claim FROM run
@@ -283,7 +306,7 @@ impl Ctx<'_> {
         )?;
         let runs = stmt
             .query_map(
-                params![self.actor_str(), authority.map(|a| &a.run_id)],
+                params![self.actor_str()?, authority.map(|a| &a.run_id)],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -313,7 +336,7 @@ impl Ctx<'_> {
                     Some(&issue),
                     "release",
                     json!({
-                        "claim": claim, "claimant": self.actor_str(), "run": id,
+                        "claim": claim, "claimant": self.actor_str()?, "run": id,
                         "reason": "session_ended", "from": "claimed", "to": "open"
                     }),
                 )?;
@@ -343,38 +366,43 @@ impl Ctx<'_> {
         if claim.run_id.is_none() {
             return Ok(true);
         }
-        Ok(self.opts.run_authority.as_ref().is_none_or(|authority| {
-            claim.actor == self.actor_str()
-                && claim.run_id.as_deref() == Some(authority.run_id.as_str())
-                && authority
-                    .generation
-                    .is_none_or(|g| claim.authority_generation == Some(g))
-        }))
+        let Some(authority) = &self.opts.run_authority else {
+            return Ok(true);
+        };
+        Ok(claim.actor == self.actor_str()?
+            && claim.run_id.as_ref() == Some(&authority.run_id)
+            && authority
+                .generation
+                .is_none_or(|g| claim.authority_generation == Some(g)))
     }
 
     pub(crate) fn guard_run_claim(&self, claim: &Claim) -> Result<()> {
         if !self.run_authority_matches(claim)? {
             return Err(
                 Error::new(Code::NotPermitted, "stale or mismatched run authority")
-                    .with_issue(&claim.issue_id),
+                    .with_issue(claim.issue_id.as_str()),
             );
         }
         Ok(())
     }
 
-    pub(crate) fn restore_run_generation(&self, previous: &Claim) -> Result<Option<i64>> {
+    pub(crate) fn restore_run_generation(
+        &self,
+        previous: &Claim,
+    ) -> Result<Option<AuthorityGeneration>> {
         if !self.run_claim_current(previous)? {
             return Err(Error::new(
                 Code::NotPermitted,
                 "ended or superseded run cannot be restored",
             )
-            .with_issue(&previous.issue_id));
+            .with_issue(previous.issue_id.as_str()));
         }
-        if self.actor_str() == previous.actor {
+        if self.actor_str()? == previous.actor {
             self.guard_run_claim(previous)?;
         }
-        Ok(previous
+        previous
             .authority_generation
-            .map(|generation| generation + 1))
+            .map(AuthorityGeneration::successor)
+            .transpose()
     }
 }

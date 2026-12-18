@@ -4,6 +4,10 @@ use crate::waits::{AcceptedWait, GatePurpose, GatedWait};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// Bind the accepted receipt contract to this wait and execution attempt.
+///
+/// # Errors
+/// Rejects a missing contract, invalid binding names and unbound identities.
 pub fn bindings(accepted: &AcceptedWait, gate: &GatedWait, attempt: &str) -> Result<Value, String> {
     let names = accepted.obligations["receipt"]["bindings"]
         .as_array()
@@ -27,6 +31,11 @@ pub fn bindings(accepted: &AcceptedWait, gate: &GatedWait, attempt: &str) -> Res
     Ok(Value::Object(values))
 }
 
+/// Check a satisfied completion gate against independently executed capabilities.
+///
+/// # Errors
+/// Rejects missing or mismatched receipt bindings, evidence or attestations,
+/// including evidence that cannot be encoded for comparison.
 pub fn validate(
     observation: &GateObservation,
     accepted: &AcceptedWait,

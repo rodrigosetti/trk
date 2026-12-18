@@ -1,11 +1,16 @@
-use serde_json::{Value, json};
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
+use serde_json::json;
 use trk_core::gate::{DisplaySchema, GateObservation, RunnerError, RunnerErrorKind};
 use trk_core::model::OnPass;
 use trk_core::ops::{CheckResult, ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::repository::Checkout;
 use trk_core::view::With;
 use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait, WaitPayload};
-use trk_core::{Code, State, Store, StoreOpts};
+use trk_core::{Code, Ctx, State, Store, StoreOpts};
 
 const HUMAN: &str = "human:alice@example.com";
 const AGENT: &str = "agent:omp:wait-records";
@@ -212,8 +217,8 @@ fn observe(
     id: &str,
     attempt: &str,
     outcome: &str,
-    count: Value,
-    ready: Value,
+    count: i64,
+    ready: Option<bool>,
 ) -> String {
     let wait = store.read(None, |c| c.accepted_wait(id)).unwrap().unwrap();
     let observation = GateObservation::from_bytes(&display(), &serde_json::to_vec(&json!({
@@ -361,14 +366,7 @@ fn exact_typed_observations_and_errors_remain_readable_without_provider() {
             c.wait_gated(&id, "read snapshot", gate(OnPass::Close))
         })
         .unwrap();
-    let result = observe(
-        &mut store,
-        &id,
-        "attempt-1",
-        "pending",
-        json!(0),
-        Value::Null,
-    );
+    let result = observe(&mut store, &id, "attempt-1", "pending", 0, None);
     assert_eq!(
         store
             .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
@@ -442,7 +440,7 @@ fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
                 c.wait_gated(&id, "work after A", gate(OnPass::Wake))
             })
             .unwrap();
-        let a = observe(&mut store, &id, "A", "satisfied", json!(0), json!(true));
+        let a = observe(&mut store, &id, "A", "satisfied", 0, Some(true));
         let a_claim = match store
             .write(HUMAN, false, |c| {
                 c.restore_gate_result(&id, &a, Some(claim))
@@ -479,14 +477,7 @@ fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
                 .unwrap()
                 .result_id
         } else {
-            observe(
-                &mut store,
-                &id,
-                "B",
-                "needs_attention",
-                json!(2),
-                json!(false),
-            )
+            observe(&mut store, &id, "B", "needs_attention", 2, Some(false))
         };
         let b_claim = match store
             .write(HUMAN, false, |c| {
@@ -509,7 +500,7 @@ fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
         let history = store
             .read(None, |c| c.show(&id, With::parse("claims")))
             .unwrap();
-        let sessions = store.read(None, |c| c.runs()).unwrap();
+        let sessions = store.read(None, |c: &Ctx<'_>| c.runs()).unwrap();
         let session = serde_json::to_value(&sessions[0]).unwrap();
         for value in [&history["claims"][2], &session] {
             assert_eq!(value["cause"], shown["claim"]["cause"]);
@@ -594,7 +585,7 @@ fn human_and_chat_causes_reference_their_own_wait_not_an_earlier_gate() {
             c.wait_gated(&id, "work after A", gate(OnPass::Wake))
         })
         .unwrap();
-    let a = observe(&mut store, &id, "A", "satisfied", json!(0), json!(true));
+    let a = observe(&mut store, &id, "A", "satisfied", 0, Some(true));
     store
         .write(HUMAN, false, |c| {
             c.restore_gate_result(&id, &a, Some(claim))
@@ -691,7 +682,7 @@ fn title_edits_preserve_wait_identity_at_each_execution_boundary() {
         if boundary == "recording" {
             rename(&mut store);
         }
-        let result = observe(&mut store, &id, &attempt, "pending", json!(1), json!(false));
+        let result = observe(&mut store, &id, &attempt, "pending", 1, Some(false));
         if boundary == "restoration" {
             rename(&mut store);
         }
@@ -708,11 +699,9 @@ fn title_edits_preserve_wait_identity_at_each_execution_boundary() {
         assert_eq!(record.accepted.obligations, accepted.obligations);
         assert_eq!(record.accepted.pending_work, "same pending work");
         assert!(store.read(None, |c| c.issue_revision(&id)).unwrap() > accepted.revision);
-        assert!(
-            store
-                .read(None, |c| c.check_queue(false))
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            store.read(None, |c| c.check_queue(false)).unwrap(),
+            [] as [trk_core::model::Issue; 0]
         );
     }
 }
@@ -726,8 +715,8 @@ fn obsolete_and_replayed_results_cannot_restore_or_replace_a_new_wait() {
         })
         .unwrap();
     let first_wait = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
-    let older = observe(&mut store, &id, "first", "pending", json!(1), Value::Null);
-    let newer = observe(&mut store, &id, "second", "pending", json!(0), Value::Null);
+    let older = observe(&mut store, &id, "first", "pending", 1, None);
+    let newer = observe(&mut store, &id, "second", "pending", 0, None);
     assert_eq!(
         store
             .write(HUMAN, false, |c| c.restore_gate_result(&id, &older, None))
@@ -799,14 +788,7 @@ fn satisfied_handler_observation_cannot_discharge_completion_receipts() {
             c.wait_gated(&id, "deliver branch", gate(OnPass::Close))
         })
         .unwrap();
-    let result = observe(
-        &mut store,
-        &id,
-        "unverified",
-        "satisfied",
-        json!(1),
-        json!(true),
-    );
+    let result = observe(&mut store, &id, "unverified", "satisfied", 1, Some(true));
     let error = store
         .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
         .unwrap_err();
@@ -832,14 +814,7 @@ fn pending_deadlines_never_create_immediate_retry_loops() {
             store.read(None, |c| c.check_queue(false)).unwrap()[0].id,
             id
         );
-        let result = observe(
-            &mut store,
-            &id,
-            "pending",
-            "pending",
-            json!(0),
-            json!(false),
-        );
+        let result = observe(&mut store, &id, "pending", "pending", 0, Some(false));
         assert_eq!(
             store
                 .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
@@ -859,14 +834,16 @@ fn pending_deadlines_never_create_immediate_retry_loops() {
                 "2026-12-07T10:05:00Z"
             }
         );
-        assert!(
-            store
-                .read(None, |c| c.check_queue(false))
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            store.read(None, |c| c.check_queue(false)).unwrap(),
+            [] as [trk_core::model::Issue; 0]
         );
         assert!(
-            store.read(None, |c| c.check_delay()).unwrap().unwrap() > std::time::Duration::ZERO
+            store
+                .read(None, |c: &Ctx<'_>| c.check_delay())
+                .unwrap()
+                .unwrap()
+                > std::time::Duration::ZERO
         );
     }
 }
@@ -921,7 +898,7 @@ fn early_nonrepeating_pending_observation_keeps_its_original_deadline() {
         store
             .write(AGENT, false, |c| c.wait_gated(&id, "observe", pinned))
             .unwrap();
-        let result = observe(&mut store, &id, "early", "pending", json!(0), json!(false));
+        let result = observe(&mut store, &id, "early", "pending", 0, Some(false));
         // Result application can lag the early observation across the deadline.
         store.opts.now = Some(restored_at.parse().unwrap());
         assert_eq!(
@@ -941,22 +918,14 @@ fn early_nonrepeating_pending_observation_keeps_its_original_deadline() {
     }
 }
 
-#[test]
-fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_changes() {
+fn authorize_after_initial_pass_wake() -> (tempfile::TempDir, Store, String, i64) {
     let (dir, mut store, id, original) = setup();
     store
         .write(AGENT, false, |c| {
             c.wait_gated(&id, "initial pending work", gate(OnPass::Wake))
         })
         .unwrap();
-    let result = observe(
-        &mut store,
-        &id,
-        "initial",
-        "satisfied",
-        json!(0),
-        json!(true),
-    );
+    let result = observe(&mut store, &id, "initial", "satisfied", 0, Some(true));
     assert!(matches!(
         store
             .write(HUMAN, false, |c| {
@@ -1009,7 +978,7 @@ fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_chan
             c.resume(&id, waiting.id, revision, "Inspect the next report", true)
         })
         .unwrap();
-    let mut store = reopen(&dir, store);
+    let store = reopen(&dir, store);
     let authorization = store
         .read(None, |c| c.events(&id))
         .unwrap()
@@ -1025,6 +994,12 @@ fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_chan
         authorization.payload["pass_wake_authorized"]["wait_revision"],
         revision
     );
+    (dir, store, id, authorization.seq)
+}
+
+#[test]
+fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_changes() {
+    let (dir, mut store, id, authorization_seq) = authorize_after_initial_pass_wake();
     let mut next_gate = gate(OnPass::Wake);
     next_gate.gate = "team.gates.different-prerequisite".into();
     store
@@ -1032,14 +1007,7 @@ fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_chan
             c.wait_gated(&id, "inspect next report", next_gate.clone())
         })
         .unwrap();
-    let pending = observe(
-        &mut store,
-        &id,
-        "pending",
-        "pending",
-        json!(2),
-        json!(false),
-    );
+    let pending = observe(&mut store, &id, "pending", "pending", 2, Some(false));
     assert_eq!(
         store
             .write(HUMAN, false, |c| c.restore_gate_result(&id, &pending, None))
@@ -1059,8 +1027,8 @@ fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_chan
         &id,
         "failure",
         "needs_attention",
-        json!(2),
-        json!(false),
+        2,
+        Some(false),
     );
     assert!(matches!(
         store
@@ -1078,14 +1046,7 @@ fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_chan
         })
         .unwrap();
     let previous = store.read(None, |c| c.session_claim(&id)).unwrap().unwrap();
-    let success = observe(
-        &mut store,
-        &id,
-        "success",
-        "satisfied",
-        json!(0),
-        json!(true),
-    );
+    let success = observe(&mut store, &id, "success", "satisfied", 0, Some(true));
     // Restoration and consumption must roll back together.
     let rolled_back: trk_core::Result<()> = store.write(HUMAN, false, |c| {
         c.restore_gate_result(&id, &success, Some(previous.id))?;
@@ -1120,7 +1081,7 @@ fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_chan
         .collect();
     assert_eq!(consumed.len(), 1);
     let consumption = &consumed[0].payload["pass_wake_authorization_consumed"];
-    assert_eq!(consumption["authorization_event"], authorization.seq);
+    assert_eq!(consumption["authorization_event"], authorization_seq);
     assert_eq!(consumption["claim"], restored);
     assert_eq!(consumption["cause"]["result_id"], success);
     assert_eq!(store.read(None, |c| c.issue(&id)).unwrap().wake_count, 1);
@@ -1208,14 +1169,7 @@ fn latest_gate_evidence_survives_reopen_without_leaking_into_replacement_wait() 
             c.wait_gated(&id, "repair report", gate(OnPass::Wake))
         })
         .unwrap();
-    let result = observe(
-        &mut store,
-        &id,
-        "attention",
-        "needs_attention",
-        json!(0),
-        Value::Null,
-    );
+    let result = observe(&mut store, &id, "attention", "needs_attention", 0, None);
     store
         .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
         .unwrap();

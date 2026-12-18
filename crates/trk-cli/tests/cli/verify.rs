@@ -91,8 +91,12 @@ fn assert_no_merge(repo: &Path) {
         .args(["rev-parse", "--verify", "MERGE_HEAD"])
         .output()
         .unwrap();
-    assert!(!out.status.success(), "unfinished merge in {repo:?}");
-    assert!(git(repo, &["diff", "--name-only", "--diff-filter=U"]).is_empty());
+    assert!(
+        !out.status.success(),
+        "unfinished merge in {}",
+        repo.display()
+    );
+    assert_eq!(git(repo, &["diff", "--name-only", "--diff-filter=U"]), "");
 }
 
 #[test]

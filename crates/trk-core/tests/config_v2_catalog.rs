@@ -8,6 +8,10 @@ use trk_core::config_v2::{
 };
 
 struct Fixture(TempDir);
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 impl Fixture {
     fn new() -> Self {
         Self(tempfile::tempdir().unwrap())
@@ -130,7 +134,7 @@ workflow = "workflows.branch"
             .unwrap()
             .value
             .iter()
-            .map(|n| n.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<Vec<_>>(),
         ["request", "testing"]
     );
@@ -222,7 +226,10 @@ fn explicit_named_type_replacement_retains_both_origins() {
     let (active, definition) = catalog.select_type(None).unwrap();
     assert_eq!(active.selection.value.identity.name, "replacement");
     assert_eq!(active.selection.origins.len(), 2);
-    assert!(definition.fields.as_ref().unwrap().value.is_empty());
+    assert_eq!(
+        definition.fields.as_ref().unwrap().value,
+        [] as [trk_core::config_v2::Name; 0]
+    );
 }
 
 #[test]
@@ -251,8 +258,8 @@ workflow = "workflows.notes"
 "#,
         ),
     );
-    let project2_graph = ImportGraph::load(&project2, &()).unwrap();
-    let catalog = Catalog::resolve(Some(&user_graph), &project2_graph).unwrap();
+    let override_graph = ImportGraph::load(&project2, &()).unwrap();
+    let catalog = Catalog::resolve(Some(&user_graph), &override_graph).unwrap();
     assert_eq!(
         catalog.types.keys().map(String::as_str).collect::<Vec<_>>(),
         ["audit"]

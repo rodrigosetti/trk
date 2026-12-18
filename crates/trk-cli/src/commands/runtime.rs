@@ -48,7 +48,7 @@ fn launch(env: &Env, store: &Store, spec: Launch, dry_run: bool) -> Result<Out> 
     run::run(
         env,
         store,
-        run::RunArgs {
+        &run::RunArgs {
             id: spec.id,
             note: spec.note,
             query: spec.query,
@@ -64,10 +64,10 @@ fn launch(env: &Env, store: &Store, spec: Launch, dry_run: bool) -> Result<Out> 
     )
 }
 
-fn cleanup(env: &Env, spec: Cleanup, dry_run: bool) -> Result<Out> {
+fn cleanup(env: &Env, spec: &Cleanup, dry_run: bool) -> Result<Out> {
     gc::run(
         env,
-        spec.ids,
+        &spec.ids,
         dry_run,
         spec.abandoned,
         spec.older_than.as_deref(),
@@ -119,7 +119,7 @@ pub(super) fn query(env: &Env, q: Query) -> Result<Projection> {
                 dry_run: true,
             },
         ),
-        Query::CleanupPlan(spec) => cleanup(env, spec, true),
+        Query::CleanupPlan(spec) => cleanup(env, &spec, true),
         Query::RepositoryId { checkout } => {
             let store = Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
             let id = store.read(None, |c| c.repository_id(&checkout))?;
@@ -163,7 +163,7 @@ pub(super) fn action(
         Action::Attach { id, run } => run::attach_run(env, &id, run.as_deref()),
         Action::Send { id, text } => run::send(env, &id, &text),
         Action::Reap {} => run::reap(env),
-        Action::Cleanup(spec) => cleanup(env, spec, false),
+        Action::Cleanup(spec) => cleanup(env, &spec, false),
         Action::StartQueue { pause, no_gc } => check::lifecycle::start(env, &pause, no_gc),
         Action::StopQueue {} => check::lifecycle::stop(env),
         Action::ReviveQueue {} => {

@@ -368,8 +368,14 @@ fn missing_assigned_tag_fails_before_claim_or_session_preparation() {
             assert!(hint.contains("restore") && hint.contains(".trk/config.toml"));
             let issue = e.ok(&["show", id, "--with", "claims"]);
             assert_eq!(issue["state"], "open");
-            assert!(issue["claims"].as_array().unwrap().is_empty());
-            assert!(issue["runs"].as_array().unwrap().is_empty());
+            assert_eq!(
+                issue["claims"].as_array().unwrap().as_slice(),
+                [] as [serde_json::Value; 0]
+            );
+            assert_eq!(
+                issue["runs"].as_array().unwrap().as_slice(),
+                [] as [serde_json::Value; 0]
+            );
             assert!(!e.trk_dir().join("worktrees").join(id).exists());
             assert!(!e.trk_dir().join("sessions").exists());
         }

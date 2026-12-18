@@ -57,7 +57,7 @@ impl Drop for Observation {
     }
 }
 
-fn envelope(output: Output, exit: i32) -> Value {
+fn envelope(output: &Output, exit: i32) -> Value {
     assert_eq!(
         output.status.code(),
         Some(exit),
@@ -74,13 +74,13 @@ fn envelope(output: Output, exit: i32) -> Value {
     })
 }
 
-fn success(output: Output) -> Value {
+fn success(output: &Output) -> Value {
     let value = envelope(output, 0);
     assert_eq!(value["ok"], true, "{value:#}");
     value["data"].clone()
 }
 
-fn failure(output: Output, exit: i32, code: &str) -> Value {
+fn failure(output: &Output, exit: i32, code: &str) -> Value {
     let value = envelope(output, exit);
     assert_eq!(value["ok"], false, "{value:#}");
     assert_eq!(value["error"]["code"], code, "{value:#}");
@@ -182,7 +182,7 @@ fn pending_observation_completes_when_target_is_closed_done() {
     observation.assert_pending();
     e.ok(&["close", &id, "-m", "Finished report"]);
     let closed = snapshot(&e, &id);
-    let data = success(observation.finish());
+    let data = success(&observation.finish());
     assert_evidence(&e, &id, &data);
     assert_eq!(snapshot(&e, &id), closed);
 }
@@ -195,7 +195,7 @@ fn abandonment_is_not_success_before_or_during_observation() {
     observation.assert_pending();
     e.ok(&["close", &id, "--abandoned"]);
     let closed = snapshot(&e, &id);
-    let error = failure(observation.finish(), 4, "invalid_state");
+    let error = failure(&observation.finish(), 4, "invalid_state");
     assert_eq!(error["outcome"], "abandoned", "{error:#}");
     let error = e.err(&["observe", &id, "--timeout", "100ms"], 4, "invalid_state");
     assert_eq!(error["outcome"], "abandoned", "{error:#}");
@@ -217,7 +217,7 @@ fn reopen_invalidates_historical_success_until_a_new_done_revision() {
     let mut observation = Observation::spawn(e.std_cmd(), &id, None);
     observation.assert_pending();
     e.ok(&["close", &id]);
-    let second = success(observation.finish());
+    let second = success(&observation.finish());
     assert_evidence(&e, &id, &second);
     assert!(second["revision"].as_i64().unwrap() > first["revision"].as_i64().unwrap());
 }
@@ -355,8 +355,8 @@ fn duplicate_observers_never_mutate_or_wake_a_waiting_observer() {
     assert_eq!(snapshot(&e, &target), target_before);
     e.ok(&["close", &target]);
     let closed = snapshot(&e, &target);
-    let first = success(first.finish());
-    let second = success(second.finish());
+    let first = success(&first.finish());
+    let second = success(&second.finish());
     assert_evidence(&e, &target, &first);
     assert_evidence(&e, &target, &second);
     assert_eq!(first["revision"], second["revision"]);
@@ -389,7 +389,7 @@ fn opposite_ephemeral_observations_do_not_register_dependency_edges() {
     let first_observation = Observation(Some(spawn(&first, &second)));
     let second_observation = Observation(Some(spawn(&second, &first)));
     for observation in [first_observation, second_observation] {
-        let error = failure(observation.finish(), 4, "invalid_state");
+        let error = failure(&observation.finish(), 4, "invalid_state");
         assert_eq!(error["outcome"], "timeout", "{error:#}");
     }
     assert_eq!([snapshot(&e, &first), snapshot(&e, &second)], before);
@@ -404,7 +404,7 @@ fn interrupt_termination_and_hangup_cancel_without_mutation() {
         let mut observation = Observation::spawn(e.std_cmd(), &id, None);
         observation.assert_pending();
         observation.signal(signal);
-        let error = failure(observation.finish(), 4, "invalid_state");
+        let error = failure(&observation.finish(), 4, "invalid_state");
         assert_eq!(error["outcome"], "cancelled", "{signal}: {error:#}");
         assert_eq!(snapshot(&e, &id), before);
     }
@@ -430,7 +430,7 @@ fn explicit_tracker_selection_uses_canonical_database_identity_without_fallback(
         .args(["--json", "observe", &selected_id, "--timeout", "100ms"])
         .output()
         .unwrap();
-    let data = success(output);
+    let data = success(&output);
     assert_evidence(&selected, &selected_id, &data);
     let output = local
         .std_cmd()
@@ -438,7 +438,7 @@ fn explicit_tracker_selection_uses_canonical_database_identity_without_fallback(
         .args(["--json", "observe", &local_id, "--timeout", "100ms"])
         .output()
         .unwrap();
-    failure(output, 3, "not_found");
+    failure(&output, 3, "not_found");
     assert_eq!(snapshot(&local, &local_id), before_local);
     assert_eq!(snapshot(&selected, &selected_id), before_selected);
 }
@@ -465,7 +465,7 @@ fn managed_run_infers_observer_and_refuses_spoofed_or_self_observation() {
         if explicit {
             command.args(["--observer", &observer]);
         }
-        assert_evidence(&e, &target, &success(command.output().unwrap()));
+        assert_evidence(&e, &target, &success(&command.output().unwrap()));
     }
     let output = managed_command(&e, &spec)
         .args([
@@ -479,12 +479,12 @@ fn managed_run_infers_observer_and_refuses_spoofed_or_self_observation() {
         ])
         .output()
         .unwrap();
-    failure(output, 5, "not_permitted");
+    failure(&output, 5, "not_permitted");
     let output = managed_command(&e, &spec)
         .args(["--json", "observe", &observer, "--timeout", "100ms"])
         .output()
         .unwrap();
-    failure(output, 4, "cycle");
+    failure(&output, 4, "cycle");
     assert_eq!(snapshot(&e, &observer), before);
 }
 
@@ -512,13 +512,13 @@ fn managed_observation_cannot_restore_released_or_replaced_authority() {
     ]);
     e.ok(&["claim", &observer, "--as", "agent:omp:replacement"]);
     let replacement = snapshot(&e, &observer);
-    failure(observation.finish(), 5, "not_permitted");
+    failure(&observation.finish(), 5, "not_permitted");
     e.ok(&["close", &target]);
     let output = managed_command(&e, &spec)
         .args(["--json", "observe", &target, "--timeout", "100ms"])
         .output()
         .unwrap();
-    failure(output, 5, "not_permitted");
+    failure(&output, 5, "not_permitted");
     assert_eq!(snapshot(&e, &observer), replacement);
 }
 
@@ -536,7 +536,7 @@ fn replacing_the_selected_database_cannot_complete_an_existing_observation() {
     let output = observation.finish();
     std::fs::remove_file(&database).unwrap();
     std::fs::rename(&original, &database).unwrap();
-    let error = failure(output, 4, "invalid_state");
+    let error = failure(&output, 4, "invalid_state");
     assert_eq!(error["outcome"], "tracker_changed", "{error:#}");
     assert_eq!(snapshot(&e, &id), before);
 }
@@ -553,7 +553,7 @@ fn removing_the_selected_database_is_an_error_not_a_success_or_timeout() {
     std::fs::rename(&database, &original).unwrap();
     let output = observation.finish();
     std::fs::rename(&original, &database).unwrap();
-    let error = failure(output, 4, "invalid_state");
+    let error = failure(&output, 4, "invalid_state");
     assert_eq!(error["outcome"], "tracker_changed", "{error:#}");
     assert_eq!(snapshot(&e, &id), before);
 }
@@ -588,7 +588,7 @@ fn managed_wrong_generation_and_expired_claim_cannot_accept_done_evidence() {
             .args(["--json", "observe", &target, "--timeout", "100ms"])
             .output()
             .unwrap();
-        failure(output, 5, "not_permitted");
+        failure(&output, 5, "not_permitted");
         assert_eq!(snapshot(&e, &observer), before_observer, "{scenario}");
         assert_eq!(snapshot(&e, &target), before_target, "{scenario}");
     }
@@ -612,13 +612,13 @@ fn a_cancelled_managed_observation_can_restart_with_current_authority() {
     let mut cancelled = Observation::spawn(managed_command(&e, &spec), &target, None);
     cancelled.assert_pending();
     cancelled.signal("-INT");
-    let error = failure(cancelled.finish(), 4, "invalid_state");
+    let error = failure(&cancelled.finish(), 4, "invalid_state");
     assert_eq!(error["outcome"], "cancelled", "{error:#}");
     let output = managed_command(&e, &spec)
         .args(["--json", "observe", &target, "--timeout", "100ms"])
         .output()
         .unwrap();
-    let error = failure(output, 4, "invalid_state");
+    let error = failure(&output, 4, "invalid_state");
     assert_eq!(error["outcome"], "timeout", "{error:#}");
     assert_eq!(snapshot(&e, &observer), before_observer);
     assert_eq!(snapshot(&e, &target), before_target);
@@ -626,7 +626,7 @@ fn a_cancelled_managed_observation_can_restart_with_current_authority() {
     restarted.assert_pending();
     e.ok(&["close", &target]);
     let closed = snapshot(&e, &target);
-    let evidence = success(restarted.finish());
+    let evidence = success(&restarted.finish());
     assert_evidence(&e, &target, &evidence);
     assert_eq!(snapshot(&e, &observer), before_observer);
     assert_eq!(snapshot(&e, &target), closed);

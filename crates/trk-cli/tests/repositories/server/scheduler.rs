@@ -23,23 +23,31 @@ fn pretty(e: &Fixture, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-#[test]
-fn concurrent_reads_keep_cross_repo_holders_fifo_and_capacity_without_dispatch() {
-    let e = setup();
+fn set_limits(e: &Fixture) -> impl Fn(usize) + use<> {
     let config = e.root.join("tracker/config.toml");
     let base = fs::read_to_string(&config).unwrap();
-    let limits = |n| {
+    move |n| {
         fs::write(
             &config,
             format!("{base}\n[queue]\nconcurrency = {n}\n[queue.pools]\nbuild = 1\n"),
         )
-        .unwrap()
-    };
+        .unwrap();
+    }
+}
+
+#[test]
+fn concurrent_reads_keep_cross_repo_holders_fifo_and_capacity_without_dispatch() {
+    let e = setup();
+    let limits = set_limits(&e);
     limits(5);
     for id in ["00003", "00004", "00005", "00006", "00007"] {
         e.create(&e.root.join("one"), ".", "Contender", &["--id", id]);
     }
-    let mut store = Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    let mut store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
     let pid = i64::from(std::process::id());
     let host = trk_core::system::hostname();
     let (build, other) = store.write(OWNER, false, |c| {
@@ -56,7 +64,7 @@ fn concurrent_reads_keep_cross_repo_holders_fifo_and_capacity_without_dispatch()
             c.wait_gated(id, "private-work", GatedWait {
                 gate: "publish".into(), definition_fingerprint: "fixture".into(),
                 inputs: json!({"token":"private-input"}), context: json!({}),
-                handler: json!({"argv":["private-command"]}), display: Default::default(),
+                handler: json!({"argv":["private-command"]}), display: trk_core::gate::DisplaySchema::default(),
                 schedule: GateSchedule {interval_seconds: 60, timeout_ms: 40000,
                     next_check_at: if id == "00007" {"2099-01-01T00:00:00Z"} else {"2020-01-01T00:00:00Z"}.into(), deadline: None},
                 on_pass: OnPass::Close, purpose: GatePurpose::Completion,
@@ -145,7 +153,13 @@ fn concurrent_reads_keep_cross_repo_holders_fifo_and_capacity_without_dispatch()
     let automation = request(&mut curl(&e, SOCKET, "automation"), &token, 200);
     assert_eq!(automation["queue"]["scheduler"]["checks"], api["checks"]);
     assert_eq!(automation["queue"]["enabled"], false);
-    assert_eq!(store.read(None, |c| c.executions()).unwrap().len(), 2);
+    assert_eq!(
+        store
+            .read(None, |c: &trk_core::Ctx<'_>| c.executions())
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(
         store
             .conn()

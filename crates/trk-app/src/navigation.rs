@@ -6,7 +6,7 @@ use trk_core::{Ctx, Result};
 #[derive(Serialize)]
 pub struct Navigation {
     issues: Vec<Node>,
-    /// Each pair is [prerequisite, dependent].
+    /// Each pair is `(prerequisite, dependent)`.
     edges: Vec<(String, String)>,
     epics: Vec<VersionedEpic>,
 }
@@ -33,6 +33,9 @@ struct Node {
     tags: Vec<String>,
 }
 
+/// # Errors
+/// Returns an error if issues, dependency edges or epic revisions cannot
+/// be read, or if stored tag data cannot be decoded.
 pub fn index(c: &Ctx<'_>) -> Result<Navigation> {
     let mut statement = c.conn.prepare(
         "SELECT id, title, state, close_reason, priority, epic, repository_id, blocker_mode, tags, type

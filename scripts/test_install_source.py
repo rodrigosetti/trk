@@ -1,6 +1,6 @@
 """Exercise the attended installer with private Git, Cargo and tracker homes."""
 
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 import fcntl
 import hashlib
 import io
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -102,6 +103,11 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.commands = []
         self.failure = None
         self.database = 'current'
+        self.blockers = []
+        self.storage = 31
+        self.snapshot = True
+        self.changes = []
+        self.diagnostics = []
         self.risks = []
         self.output = io.StringIO()
         self.error_bytes = io.BytesIO()
@@ -147,6 +153,7 @@ cp "$HOME/candidate" "$6/bin/trk"
             live = self.server and (owner == 'old' or self.auto_resume)
             status = ('running' if live else 'down') if self.queue else 'stopped'
             return dict(running=self.server, socket=str(self.tracker / 'server/api.sock'),
+                        storage=self.storage, protocol=3, binary=owner, installation='1',
                         automation=dict(queue=dict(enabled=self.queue, status=status),
                                         workers_enabled=sum(self.workers.values())))
         if not self.server:
@@ -189,14 +196,35 @@ cp "$HOME/candidate" "$6/bin/trk"
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 finally:
                     os.close(fd)
-            return dict(home=str(self.tracker), read_only=True, database=dict(status=self.database),
-                        activity=self.activity, resources=dict(status='available'), apply=dict(supported=True),
-                        semantic_migration=dict(status='review_required', candidate=dict(diagnostics=[]),
-                            identities=dict(artifact_sha256='reviewed'),
-                            types=[dict(new=dict(status='available'), changes=[], risks=self.risks)]))
+            status = 'current' if owner == 'old' else self.database
+            target = self.storage if owner == 'old' else 31
+            return dict(home=str(self.tracker), read_only=True,
+                        database=dict(status=status, current_version=self.storage, target_version=target,
+                                      minimum_supported_version=30, pending_migrations=target - self.storage,
+                                      admission_error=None, backup_required=status == 'pending',
+                                      backup_directory=str(self.tracker / 'backups')),
+                        activity=None if status == 'pending' else self.activity, offline_blockers=self.blockers,
+                        resources=dict(status='available'), apply=dict(supported=True),
+                        semantic_migration=dict(status='review_required',
+                            candidate=dict(diagnostics=self.diagnostics, config_toml='original', input=None, mappings=[]),
+                            default_type=dict(old='change', new='change'),
+                            default_type_without_repository=dict(old='research', new='research'),
+                            identities=dict(artifact_sha256='reviewed', files={}, issues_sha256='issues'),
+                            types=[dict(old=dict(status='available'), new=dict(status='available'),
+                                        changes=self.changes, risks=self.risks)]))
         if op == 'install':
             self.assertFalse(self.server)
-            return dict(home=str(self.tracker), db_created=False, warnings=[], skill=dict(state='custom'))
+            if self.database == 'pending':
+                if self.snapshot:
+                    backups = self.tracker / 'backups'
+                    backups.mkdir(exist_ok=True)
+                    shutil.copyfile(self.tracker / 'trk.db', backups / f'trk.db.migration-{1:020}-{2:016x}.db')
+                with closing(sqlite3.connect(self.tracker / 'trk.db')) as db:
+                    db.execute('PRAGMA user_version=31')
+                self.database = 'current'
+                self.storage = 31
+            return dict(home=str(self.tracker), db=str(self.tracker / 'trk.db'), db_created=False,
+                        warnings=[], skill=dict(state='custom'))
         if op == 'server start':
             self.server = True
         else:
@@ -398,12 +426,93 @@ cp "$HOME/candidate" "$6/bin/trk"
         with self.assertRaisesRegex(RuntimeError, 'Unfinished'):
             self.install()
 
-    def test_pending_database_requires_manual_review(self):
+    def test_unsupported_database_and_semantic_changes_need_manual_review(self):
+        self.existing()
+        for field, value in [('database', 'blocked'), ('database', 'newer'), ('database', 'unsupported'),
+                             ('diagnostics', ['bad config']), ('changes', ['new plan'])]:
+            with self.subTest(field=field, value=value), patch.object(self, field, value):
+                with self.assertRaisesRegex(RuntimeError, 'no migration'):
+                    self.install()
+                self.assertIn('trk old', self.binary.read_text())
+                self.check_pending()
+                self.pending.unlink()
+
+    def pending_storage(self):
         self.existing()
         self.database = 'pending'
-        with self.assertRaisesRegex(RuntimeError, 'no migration'):
-            self.install()
+        self.storage = 30
+        path = self.tracker / 'trk.db'
+        path.unlink()
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("PRAGMA user_version=30; CREATE TABLE history(title); INSERT INTO history VALUES('keep');")
+
+    def test_pending_without_proven_drain_never_publishes(self):
+        self.pending_storage()
+        self.server = False
+        for blockers in (None, ['live claim'], ['queue lock'], ['pending delivery'], ['active worker attempt']):
+            self.blockers = blockers
+            with self.assertRaisesRegex(RuntimeError, 'Offline blockers'):
+                self.install()
         self.assertIn('trk old', self.binary.read_text())
+        self.assertFalse(self.server)
+
+    def test_cancel_then_retry_preserves_stopped_state_and_evidence(self):
+        self.pending_storage()
+        with self.assertRaisesRegex(RuntimeError, 'Cancelled'):
+            self.install(answers=['no'])
+        old = Path(self.pending.read_text())
+        evidence = {p: p.read_bytes() for p in old.iterdir()}
+        self.install(answers=['upgrade'])
+        self.assertFalse(self.server)
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(evidence, {p: p.read_bytes() for p in old.iterdir()})
+        new, = set(self.home.glob('trk-before-upgrade.*')) - {old}
+        self.assertEqual((new / 'previous-pending').read_text(), str(old))
+        self.assertTrue((new / 'after.json').exists())
+        self.assertTrue(self.queue and self.workers[REPO])
+
+    def test_missing_automatic_snapshot_prevents_restart(self):
+        self.pending_storage()
+        self.snapshot = False
+        with self.assertRaisesRegex(RuntimeError, 'automatic migration backup'):
+            self.install()
+        self.assertFalse(self.server)
+        self.check_pending()
+
+    def test_concurrent_installer_and_changed_config_refused(self):
+        self.pending_storage()
+        with installer.exclusive(self.binary.parent), self.assertRaisesRegex(RuntimeError, 'Another installer'):
+            self.install()
+        self.assertTrue(self.server)
+
+        def change(prompt):
+            (self.tracker / 'config.toml').write_text('changed')
+            return 'upgrade'
+        with self.assertRaisesRegex(RuntimeError, 'inputs changed'):
+            self.install(answers=change)
+        self.assertFalse(self.server)
+        self.check_pending()
+        self.assertIn('trk old', self.binary.read_text())
+
+    def test_ambiguous_marker_never_stops_owner(self):
+        self.pending_storage()
+        with self.assertRaisesRegex(RuntimeError, 'Cancelled'):
+            self.install(answers=['no'])
+        old = Path(self.pending.read_text())
+        self.server = True
+        for name in ('install.json', 'publishing'):
+            (old / name).touch()
+            self.check_pending()
+            (old / name).unlink()
+        (old / 'trk').write_text('mismatched')
+        self.check_pending()
+        self.assertTrue(self.server)
+
+    def test_declining_restart_retains_published_evidence(self):
+        self.existing()
+        with self.assertRaisesRegex(RuntimeError, 'left stopped'):
+            self.install(answers=['upgrade', 'no'])
+        self.assertFalse(self.server)
         self.check_pending()
 
     def test_authority_risk_never_auto_accepted(self):
@@ -470,6 +579,74 @@ cp "$HOME/candidate" "$6/bin/trk"
         shutil.copy2(installer.ROOT / 'install.sh', self.repo)
         shutil.copy2(installer.__file__, self.repo / 'scripts')
 
+    @unittest.skipUnless(os.environ.get('TRK_TEST_BINARY') and os.environ.get('TRK_TEST_PREVIOUS'),
+                         'set TRK_TEST_PREVIOUS to a disposable SQLite 30 server build')
+    def test_real_interrupted_30_to_31_upgrade(self):
+        self.copy_installer()
+        shutil.copy2(REAL_PREVIOUS, self.binary)
+        shutil.copy2(REAL_BINARY, self.home / 'candidate')
+        os.environ['TRK_HOME'] = str(self.tracker)
+        os.environ['CARGO_HOME'] = str(self.cargo)
+        self.git('config', '--global', 'user.email', 'fixture@example.org')
+
+        def old(*args):
+            return installer.cli(self.binary, *args)
+
+        old('install')
+        self.addCleanup(old, 'server', 'stop')
+        issue = old('create', 'preserve me', '--type', 'research', '--field', 'question=what?',
+                    '--field', 'scope=fixture')['id']
+        old('server', 'start')
+        before = old('server', 'status')
+        self.assertTrue(before['running'])
+        self.assertEqual(before['storage'], 30)
+        old('server', 'stop')
+        config = (self.tracker / 'config.toml').read_bytes()
+        work = self.tracker / 'worktrees/keep'
+        work.parent.mkdir(exist_ok=True)
+        work.write_text('uncommitted')
+
+        # Recreate the previous installer's exact boundary: complete backup,
+        # pending preview without activity or inventory, no install receipt.
+        archive = self.home / 'trk-before-upgrade.interrupted'
+        archive.mkdir(mode=0o700)
+        shutil.copy2(self.binary, archive / 'trk')
+        (archive / 'intent.json').write_text(json.dumps(before))
+        self.pending.write_text(str(archive))
+        with installer.offline(self.tracker):
+            installer.backup(self.binary, self.tracker, archive)
+            report = archive / 'review.json'
+            preview = installer.cli(self.home / 'candidate', 'upgrade', save=report)
+            self.assertIsNone(preview['activity'])
+            self.assertEqual(preview['database']['status'], 'pending')
+            legacy = json.loads(report.read_bytes())
+            del legacy['data']['offline_blockers']
+            report.write_text(json.dumps(legacy))
+        evidence = {p: installer.digest(p) for p in archive.iterdir()}
+        old('note', issue, 'after first backup')
+        old('server', 'start')
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.write(master, b'upgrade\nrestart\n')
+        RUN([self.repo / 'install.sh'], cwd=self.repo, stdin=slave, check=True, timeout=45)
+        self.assertTrue(old('server', 'status')['running'])
+        self.assertEqual(old('server', 'status')['storage'], 31)
+        self.assertEqual(old('show', issue)['title'], 'preserve me')
+        self.assertIn('after first backup', json.dumps(old('show', issue, '--with', 'notes')))
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(config, (self.tracker / 'config.toml').read_bytes())
+        self.assertEqual(work.read_text(), 'uncommitted')
+        self.assertEqual(evidence, {p: installer.digest(p) for p in archive.iterdir()})
+        fresh, = set(self.home.glob('trk-before-upgrade.*')) - {archive}
+        self.assertNotEqual(installer.digest(fresh / 'tracker.sqlite'), evidence[archive / 'tracker.sqlite'])
+        self.assertEqual(json.loads((fresh / 'review.json').read_bytes())['data']['offline_blockers'], [])
+        self.assertEqual(json.loads((fresh / 'after.json').read_bytes())['data']['database']['status'], 'current')
+        automatic, = installer.snapshots(self.tracker)
+        with closing(sqlite3.connect(automatic)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (30,))
+            self.assertEqual(db.execute('SELECT title FROM issue').fetchone(), ('preserve me',))
+
     @unittest.skipUnless(os.environ.get('TRK_TEST_BINARY'), 'set TRK_TEST_BINARY to a disposable build')
     def test_real_stopped_and_running_homes_with_custom_guidance(self):
         self.copy_installer()
@@ -510,3 +687,4 @@ cp "$HOME/candidate" "$6/bin/trk"
 
 
 REAL_BINARY = os.environ.get('TRK_TEST_BINARY')
+REAL_PREVIOUS = os.environ.get('TRK_TEST_PREVIOUS')

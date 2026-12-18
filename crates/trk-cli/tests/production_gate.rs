@@ -1,5 +1,10 @@
 //! Operator transport contract tests. The fixture is NOT a production sandbox:
 //! real isolation and broker policy must be independently provisioned by operators.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
@@ -65,7 +70,7 @@ send_delay = 0
 
 // Stand-in for the trusted operator transport, not for guest isolation. Responses
 // exercise identity, read-only denial and durable-receipt handling at the trk boundary.
-const EXECUTOR: &str = r#"#!/usr/bin/env python3
+const EXECUTOR: &str = r"#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 r = json.load(sys.stdin)
 p = pathlib.Path('.')
@@ -101,7 +106,7 @@ if mode == 'wrong_target': out['target'] = 'unapproved-target'
 if mode == 'summary': out['summary'] = 'x' * 2049
 receipt.write_text(json.dumps(out))
 print(json.dumps(out))
-"#;
+";
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -277,7 +282,7 @@ fn opt_in_immutable_readonly_observation_wakes_once_without_credentials() {
     f.write("script", "touch /must-never-run-in-tracker\n");
     let wait = f.wait_id();
     f.ok(&["queue", "run", &f.id, "--dry-run"]);
-    assert!(f.executions().is_empty());
+    assert_eq!(f.executions(), "");
     assert_eq!(f.run(NOW)["results"][0]["result"], "pass_woken");
     let requests = std::fs::read_to_string(f.path("requests.jsonl")).unwrap();
     let request: Value = serde_json::from_str(requests.lines().next().unwrap()).unwrap();
@@ -515,7 +520,7 @@ fn recovery_only_queries_exact_attempt_receipt_and_never_reexecutes_script() {
                 "woken"
             }
         );
-        assert!(f.executions().is_empty());
+        assert_eq!(f.executions(), "");
         let request: Value = serde_json::from_str(
             std::fs::read_to_string(f.path("requests.jsonl"))
                 .unwrap()

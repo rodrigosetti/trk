@@ -17,7 +17,7 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    pub fn new(authorized: bool) -> Self {
+    pub(super) fn new(authorized: bool) -> Self {
         Self {
             authorized,
             inventory: None,
@@ -46,33 +46,30 @@ pub(super) fn recover(
     primary: Option<&std::path::Path>,
     recorded: bool,
     claim: &Claim,
+    terminal: &str,
     protected: &[String],
     dry_run: bool,
     recovery: &mut Recovery,
-) -> Result<Resource> {
-    let terminal = claim.terminal.as_deref().expect("filtered terminal");
+) -> Resource {
     if !recovery.authorized && !recorded {
-        return Ok(Resource::new(
+        return Resource::new(
             "skipped",
             "terminal has no named launcher profile; verify hc provenance before using gc ID --legacy-hc",
-        ));
+        );
     }
     if std::env::var("HC_TERMINAL_ID").is_ok_and(|own| own == terminal) {
-        return Ok(Resource::new("skipped", "terminal is the current terminal"));
+        return Resource::new("skipped", "terminal is the current terminal");
     }
     if protected.iter().any(|other| other == terminal) {
-        return Ok(Resource::new(
+        return Resource::new(
             "skipped",
             "terminal belongs to another issue's active or waiting session",
-        ));
+        );
     }
     let addresses = match recovery.inventory.get_or_insert_with(inventory) {
         Ok(addresses) => addresses,
         Err(reason) => {
-            return Ok(Resource::new(
-                "skipped",
-                format!("legacy hc recovery: {reason}"),
-            ));
+            return Resource::new("skipped", format!("legacy hc recovery: {reason}"));
         }
     };
     let resource = match collect(primary, claim, terminal, dry_run, addresses) {
@@ -93,7 +90,7 @@ pub(super) fn recover(
                 },
         }));
     }
-    Ok(resource)
+    resource
 }
 
 fn inventory() -> std::result::Result<BTreeSet<String>, String> {

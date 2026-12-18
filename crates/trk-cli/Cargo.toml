@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "trk"
 path = "src/main.rs"
@@ -35,12 +38,13 @@ owo-colors.workspace = true
 comfy-table.workspace = true
 termimad.workspace = true
 libc.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "stdio"] }
 signal-hook.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
 insta.workspace = true
-rustix = { version = "1", features = ["fs", "pty"] }
+rustix = { workspace = true, features = ["pty", "termios"] }
 serde_json.workspace = true
 tokio = { version = "1", features = ["test-util"] }

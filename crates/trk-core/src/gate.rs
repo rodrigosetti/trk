@@ -75,12 +75,20 @@ pub struct DisplaySchema {
 }
 
 impl DisplaySchema {
+    /// Parse and normalize a display schema.
+    ///
+    /// # Errors
+    /// Rejects malformed or duplicate JSON fields and invalid display declarations.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let schema: Self = serde_json::from_value(strict_json(bytes)?)
             .map_err(|e| invalid(format!("invalid display schema: {e}")))?;
         schema.validated()
     }
 
+    /// Check display declarations without changing their order or spelling.
+    ///
+    /// # Errors
+    /// Rejects excessive fields, duplicate or unsafe keys, invalid labels and malformed hosts.
     pub fn validate(&self) -> Result<()> {
         if self.fields.len() > MAX_FACTS {
             return Err(invalid("display schema exceeds 20 fields"));
@@ -106,6 +114,9 @@ impl DisplaySchema {
     }
 
     /// Validate at acceptance and persist this normalized, sanitized schema.
+    ///
+    /// # Errors
+    /// Fails if the field declarations or allowed link hosts are invalid.
     pub fn validated(mut self) -> Result<Self> {
         self.validate()?;
         for field in &mut self.fields {
@@ -167,6 +178,7 @@ pub enum GateFact {
 }
 
 impl GateFact {
+    #[must_use]
     pub fn kind(&self) -> FactType {
         match self {
             Self::String { .. } => FactType::String,
@@ -178,6 +190,7 @@ impl GateFact {
         }
     }
 
+    #[must_use]
     pub fn is_unknown(&self) -> bool {
         match self {
             Self::String { value, .. } | Self::Instant { value, .. } => value.is_none(),
@@ -289,6 +302,10 @@ impl Default for GateLimits {
 }
 
 impl GateLimits {
+    /// Check a gate's capture bounds against the protocol maxima.
+    ///
+    /// # Errors
+    /// Rejects zero stdout capacity or either limit above the protocol maximum.
     pub fn validate(self) -> Result<()> {
         if self.stdout_bytes == 0
             || self.stdout_bytes > MAX_STDOUT_BYTES
@@ -303,14 +320,27 @@ impl GateLimits {
 }
 
 impl GateObservation {
+    /// Parse gate output under the default capture limits.
+    ///
+    /// # Errors
+    /// Rejects oversized, malformed or schema-incompatible observations.
     pub fn parse(schema: &DisplaySchema, bytes: &[u8]) -> Result<Self> {
         Self::from_bytes(schema, bytes)
     }
 
+    /// Decode and sanitize a single wire observation.
+    ///
+    /// # Errors
+    /// Rejects invalid JSON, size violations and observations that fail protocol validation.
     pub fn from_bytes(schema: &DisplaySchema, bytes: &[u8]) -> Result<Self> {
         Self::from_bytes_with_limits(schema, bytes, GateLimits::default())
     }
 
+    /// Decode and sanitize an observation using the supplied capture bounds.
+    ///
+    /// # Errors
+    /// Rejects invalid limits or schema, excessive output, malformed wire data
+    /// and invalid facts or receipts.
     pub fn from_bytes_with_limits(
         schema: &DisplaySchema,
         bytes: &[u8],
@@ -343,11 +373,19 @@ impl GateObservation {
         observation.validate_with_limits(schema, limits)
     }
 
+    /// Validate and sanitize an observation under the default bounds.
+    ///
+    /// # Errors
+    /// Rejects an invalid schema, excessive data, mismatched facts or malformed receipts.
     pub fn validate(self, schema: &DisplaySchema) -> Result<Self> {
         self.validate_with_limits(schema, GateLimits::default())
     }
 
     /// Validate typed input too; callers must store the returned sanitized value.
+    ///
+    /// # Errors
+    /// Rejects invalid limits or schema, oversized data, invalid facts and
+    /// unsafe receipt evidence. Unsafe display URLs are removed instead.
     pub fn validate_with_limits(
         mut self,
         schema: &DisplaySchema,
@@ -556,6 +594,7 @@ pub struct BoundedDiagnostic {
 impl BoundedDiagnostic {
     /// Secrets must be supplied by the executor before any durable capture.
     /// Redaction precedes sanitization and UTF-8-safe truncation.
+    #[must_use]
     pub fn capture(text: &str, max_bytes: usize, secrets: &[&str]) -> Self {
         let original_bytes = text.len();
         let mut redacted = Cow::Borrowed(text);
@@ -600,6 +639,9 @@ impl RunnerError {
     }
 
     /// Enforce bounds even for deserialized or directly constructed errors.
+    ///
+    /// # Errors
+    /// Rejects blank, nonprintable or oversized runner error codes.
     pub fn validate(mut self) -> Result<Self> {
         bounded(&self.code, MAX_LABEL_BYTES, "runner error code")?;
         if self.code.trim().is_empty() || sanitize_text(&self.code) != self.code {
@@ -667,15 +709,12 @@ fn validate_link(link: &mut DisplayLink, hosts: &[String]) -> Result<()> {
     link.label = sanitize_text(&link.label);
     if let Some(url) = &link.url {
         bounded(url, MAX_URL_BYTES, "link URL")?;
-        match safe_url(url, hosts) {
-            Ok(url) => {
-                link.url = Some(url);
-                link.warning = None;
-            }
-            Err(_) => {
-                link.url = None;
-                link.warning = Some("Unsafe link removed".into());
-            }
+        if let Ok(url) = safe_url(url, hosts) {
+            link.url = Some(url);
+            link.warning = None;
+        } else {
+            link.url = None;
+            link.warning = Some("Unsafe link removed".into());
         }
     } else if link.warning.is_some() {
         link.warning = Some("Unsafe link removed".into());
@@ -687,6 +726,10 @@ fn validate_link(link: &mut DisplayLink, hosts: &[String]) -> Result<()> {
 
 /// Return a normalized URL without fetching it. Unsafe URLs are data errors for
 /// this function; observation validation removes them without changing outcome.
+///
+/// # Errors
+/// Rejects excessive length, unsafe characters, malformed escapes, non-HTTPS
+/// URLs, user information and hosts outside the pinned allowlist.
 pub fn safe_url(text: &str, allowed_hosts: &[String]) -> Result<String> {
     bounded(text, MAX_URL_BYTES, "link URL")?;
     if text
@@ -706,7 +749,11 @@ pub fn safe_url(text: &str, allowed_hosts: &[String]) -> Result<String> {
             let hex = bytes
                 .get(pos + 1..pos + 3)
                 .ok_or_else(|| invalid("malformed URL escape"))?;
-            let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+            let digit = |b: u8| {
+                char::from(b)
+                    .to_digit(16)
+                    .and_then(|d| u8::try_from(d).ok())
+            };
             let byte = digit(hex[0])
                 .zip(digit(hex[1]))
                 .map(|(a, b)| a * 16 + b)
@@ -805,6 +852,7 @@ fn unsafe_format(c: char) -> bool {
 
 /// Strip terminal escape sequences including OSC payloads, direction controls
 /// and nonprinting characters. Surfaces still need their own plain-text escaping.
+#[must_use]
 pub fn sanitize_text(text: &str) -> String {
     #[derive(Clone, Copy)]
     enum State {

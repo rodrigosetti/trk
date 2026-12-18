@@ -286,7 +286,7 @@ fn epic_edit_reads_file_and_stdin_and_preserves_archival() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()

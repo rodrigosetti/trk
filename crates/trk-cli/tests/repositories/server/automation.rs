@@ -207,29 +207,32 @@ fn automation_routes_default_rex_worker_tabs_by_stored_checkout() {
         fs::write(e.root.join("state"), initial.to_string()).unwrap();
         if supervised {
             // Model an enabled worker whose old binary had captured the start pane.
-            Store::open(&e.root.join("tracker/trk.db"), Default::default())
-                .unwrap()
-                .write(OWNER, false, |c| {
-                    c.set_worker_rex_destination(
-                        "review",
-                        &trk_core::rex::WorkerDestination {
-                            launcher: Some("rex".into()),
-                            target: trk_core::rex::RexTarget {
-                                endpoint: "unix:///fixture/rex.sock".into(),
-                                host_id: "11111111-1111-4111-8111-111111111111".into(),
-                                instance_id: "22222222-2222-4222-8222-222222222222".into(),
-                                session_id: old_session.into(),
-                            },
+            Store::open(
+                &e.root.join("tracker/trk.db"),
+                trk_core::StoreOpts::default(),
+            )
+            .unwrap()
+            .write(OWNER, false, |c| {
+                c.set_worker_rex_destination(
+                    "review",
+                    &trk_core::rex::WorkerDestination {
+                        launcher: Some("rex".into()),
+                        target: trk_core::rex::RexTarget {
+                            endpoint: "unix:///fixture/rex.sock".into(),
+                            host_id: "11111111-1111-4111-8111-111111111111".into(),
+                            instance_id: "22222222-2222-4222-8222-222222222222".into(),
+                            session_id: old_session.into(),
                         },
-                    )
-                })
-                .unwrap();
+                    },
+                )
+            })
+            .unwrap();
         }
 
         let route = e.trk(&other, &["worker", "destination", "review"]);
         assert_eq!(route["rex_routing"], "repository");
         assert!(route["destination"].is_null());
-        let preview = data(rex_tick(&e, &other, &["--dry-run"]));
+        let preview = data(&rex_tick(&e, &other, &["--dry-run"]));
         assert_eq!(preview["rex_routing"], "repository");
         assert_eq!(preview["results"].as_array().unwrap().len(), 4);
         assert_eq!(sessions::state(&e), initial);
@@ -271,9 +274,9 @@ fn automation_routes_default_rex_worker_tabs_by_stored_checkout() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
         } else {
-            let tick = data(rex_tick(&e, &other, &[]));
+            let tick = data(&rex_tick(&e, &other, &[]));
             assert_eq!(tick["occupied_after"], 4);
-            assert_eq!(data(rex_tick(&e, &other, &[]))["decision"], "full");
+            assert_eq!(data(&rex_tick(&e, &other, &[]))["decision"], "full");
         }
 
         let state = sessions::state(&e);
@@ -402,20 +405,7 @@ pub(super) fn browser(e: &Fixture, origin: &str, state: &str) {
     assert!(child.wait().unwrap().success());
 }
 
-#[test]
-fn automation_reports_execution_backoff_and_waiting_ownership() {
-    let e = setup();
-    configure(
-        &e,
-        "\n[workers.review]\nquery='type=change'\nslots=1\n[workers.retry]\nquery='type=bug'\nslots=2\n[workers.idle]\nquery='state=closed'\nslots=1\n",
-    );
-    e.create(
-        &e.root.join("one"),
-        ".",
-        "Unconfirmed launch",
-        &["--id", "00003"],
-    );
-    let mut store = Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+fn seed_worker_attempts(store: &mut Store) {
     store
         .write("agent:omp:interrupted", false, |c| {
             let attempt = c
@@ -455,7 +445,7 @@ fn automation_reports_execution_backoff_and_waiting_ownership() {
                 DisplaySchema, GateObservation, GateOutcome, GateProtocol, GateReceipt,
             };
             use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait};
-            c.claim("00002", Default::default())?;
+            c.claim("00002", trk_core::ops::ClaimOpts::default())?;
             c.wait_gated(
                 "00002",
                 "Review publication",
@@ -490,10 +480,10 @@ fn automation_reports_execution_backoff_and_waiting_ownership() {
                         outcome: GateOutcome::Satisfied,
                         summary: "Published revision".into(),
                         primary_link: None,
-                        facts: Default::default(),
+                        facts: std::collections::BTreeMap::new(),
                         receipt: Some(GateReceipt {
                             bindings: [("wait_id".into(), json!(wait.wait_id))].into(),
-                            evidence: Default::default(),
+                            evidence: std::collections::BTreeMap::new(),
                             attestations: vec!["publication".into()],
                         }),
                     },
@@ -507,6 +497,27 @@ fn automation_reports_execution_backoff_and_waiting_ownership() {
             c.set_queue_enabled(true)
         })
         .unwrap();
+}
+
+#[test]
+fn automation_reports_execution_backoff_and_waiting_ownership() {
+    let e = setup();
+    configure(
+        &e,
+        "\n[workers.review]\nquery='type=change'\nslots=1\n[workers.retry]\nquery='type=bug'\nslots=2\n[workers.idle]\nquery='state=closed'\nslots=1\n",
+    );
+    e.create(
+        &e.root.join("one"),
+        ".",
+        "Unconfirmed launch",
+        &["--id", "00003"],
+    );
+    let mut store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    seed_worker_attempts(&mut store);
     // The pre-migration supervisor held this lock exclusively. The API
     // remains available but must not dispatch or report queue PID as owner.
     let legacy = fs::File::create(e.root.join("tracker/queue-supervisor.lock")).unwrap();

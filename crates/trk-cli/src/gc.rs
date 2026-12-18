@@ -7,6 +7,7 @@ mod ownership;
 use ownership::{Owner, Targets};
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -194,18 +195,22 @@ fn session(
     if let Some(record) = owner.run.as_ref().and_then(|r| r.rex.as_ref()) {
         return crate::rex::close(record, protected, dry_run);
     }
+    let Some(terminal) = claim.terminal.as_deref() else {
+        return Ok(Resource::new("skipped", "claim has no recorded terminal"));
+    };
     let launcher =
         match crate::launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref()) {
             Ok(Some(launcher)) => launcher,
             Ok(None) => {
-                return legacy_hc::recover(
+                return Ok(legacy_hc::recover(
                     primary,
                     owner.recovered,
                     claim,
+                    terminal,
                     protected,
                     dry_run,
                     recovery,
-                );
+                ));
             }
             Err(error) if error.code() == Code::ConfigInvalid => {
                 return Ok(Resource::new("skipped", error.message()));
@@ -218,7 +223,6 @@ fn session(
             "Rex claim has no recorded owned block",
         ));
     }
-    let terminal = claim.terminal.as_deref().expect("filtered terminal");
     if launcher.is_herdr() {
         return herdr::close_session(env, claim, protected, dry_run, closed_spaces);
     }
@@ -275,7 +279,7 @@ fn session_dir(owner: &Owner, targets: &Targets, cwd: &Path, dry_run: bool) -> R
             "no materialized session ownership for this claim",
         ));
     };
-    let path = &proof.session_dir;
+    let path = proof.session_dir.as_path();
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -287,7 +291,7 @@ fn session_dir(owner: &Owner, targets: &Targets, cwd: &Path, dry_run: bool) -> R
         Err(e) => return Err(e.into()),
     };
     if !metadata.is_dir()
-        || path.canonicalize().as_ref().ok() != Some(path)
+        || path.canonicalize().as_deref().ok() != Some(path)
         || file_identity(path).ok().as_ref() != Some(&proof.session_identity)
         || targets.protects(path)
     {
@@ -315,18 +319,43 @@ fn session_dir(owner: &Owner, targets: &Targets, cwd: &Path, dry_run: bool) -> R
     ))
 }
 
+#[derive(Clone, Copy)]
+struct GitOwner<'a> {
+    run: &'a RunRecord,
+    proof: &'a RunResources,
+    checkout: &'a trk_core::repository::Checkout,
+    path: &'a Path,
+    name: &'a str,
+}
+
+impl<'a> GitOwner<'a> {
+    fn recorded(owner: &'a Owner) -> Option<Self> {
+        let run = owner.run.as_ref()?;
+        Some(Self {
+            run,
+            proof: owner.resources.as_ref()?,
+            checkout: run.checkout.as_ref()?,
+            path: Path::new(run.worktree.as_deref()?),
+            name: run.branch.as_deref()?,
+        })
+    }
+}
+
 fn worktree(
-    run: &RunRecord,
-    proof: &RunResources,
+    owner: GitOwner<'_>,
     targets: &Targets,
     env: &Env,
     cwd: &Path,
     dry_run: bool,
 ) -> Result<Resource> {
-    let checkout = run.checkout.as_ref().expect("verified checkout");
+    let GitOwner {
+        run,
+        proof,
+        checkout,
+        path,
+        name,
+    } = owner;
     let repo = Path::new(&checkout.primary_root);
-    let path = Path::new(run.worktree.as_deref().expect("recorded path"));
-    let name = run.branch.as_deref().expect("recorded branch");
     let home = &env.loc.home.dir;
     if !path.is_absolute()
         || path == repo
@@ -446,18 +475,22 @@ fn worktree(
 }
 
 fn branch(
-    run: &RunRecord,
-    proof: &RunResources,
+    owner: GitOwner<'_>,
     worktrees_clear: bool,
     planned_paths: &BTreeSet<PathBuf>,
     dry_run: bool,
 ) -> Result<Resource> {
-    let checkout = run.checkout.as_ref().expect("verified checkout");
+    let GitOwner {
+        run,
+        proof,
+        checkout,
+        name: id,
+        ..
+    } = owner;
     if let Err(error) = checkout.check_metadata() {
         return Ok(Resource::new("skipped", error.message()));
     }
     let repo = Path::new(&checkout.primary_root);
-    let id = run.branch.as_deref().expect("recorded branch");
     let reference = format!("refs/heads/{id}");
     let exists = git(repo, &["show-ref", "--verify", "--quiet", &reference])?;
     if exists.status.code() == Some(1) {
@@ -551,7 +584,18 @@ pub(crate) fn collect(
     older_than: Option<&str>,
     sweep: bool,
 ) -> Result<Value> {
-    collect_with_recovery(env, ids, dry_run, abandoned, older_than, sweep, false)
+    let mode = if sweep {
+        CollectionMode::Sweep
+    } else {
+        CollectionMode::Manual { legacy_hc: false }
+    };
+    collect_with_recovery(env, ids, dry_run, abandoned, older_than, mode)
+}
+
+#[derive(Clone, Copy)]
+enum CollectionMode {
+    Sweep,
+    Manual { legacy_hc: bool },
 }
 
 fn collect_with_recovery(
@@ -560,9 +604,9 @@ fn collect_with_recovery(
     dry_run: bool,
     abandoned: bool,
     older_than: Option<&str>,
-    sweep: bool,
-    legacy_hc: bool,
+    mode: CollectionMode,
 ) -> Result<Value> {
+    let sweep = matches!(mode, CollectionMode::Sweep);
     let age = older_than.map(parse_duration).transpose()?;
     let actor = env.actor()?;
     let mut store = env.store()?;
@@ -609,7 +653,10 @@ fn collect_with_recovery(
             cwd: &cwd,
             host,
             dry_run,
-            recovery: legacy_hc::Recovery::new(legacy_hc),
+            recovery: legacy_hc::Recovery::new(matches!(
+                mode,
+                CollectionMode::Manual { legacy_hc: true }
+            )),
             closed_spaces: BTreeSet::new(),
             errors: Vec::new(),
         };
@@ -684,11 +731,10 @@ fn collect_with_recovery(
         }
         errors = collection.errors;
     } else if !sweep {
-        results.extend(
-            plans
-                .into_iter()
-                .map(|plan| IssueResult::skipped(plan.id, plan.gate.expect("ineligible plan"))),
-        );
+        results.extend(plans.into_iter().filter_map(|plan| {
+            plan.gate
+                .map(|reason| IssueResult::skipped(plan.id, reason))
+        }));
     }
     let mut data = json!({"dry_run": dry_run, "issues": results});
     if !errors.is_empty() {
@@ -744,9 +790,9 @@ fn eligibility(
     })
 }
 
-pub fn run(
+pub(crate) fn run(
     env: &Env,
-    ids: Vec<String>,
+    ids: &[String],
     dry_run: bool,
     abandoned: bool,
     older_than: Option<&str>,
@@ -759,7 +805,14 @@ pub fn run(
         ));
     }
     let data = crate::check::with_gc_lock(env, dry_run, || {
-        collect_with_recovery(env, &ids, dry_run, abandoned, older_than, false, legacy_hc)
+        collect_with_recovery(
+            env,
+            ids,
+            dry_run,
+            abandoned,
+            older_than,
+            CollectionMode::Manual { legacy_hc },
+        )
     })?;
     if let Some(errors) = data["errors"].as_array() {
         let message = errors
@@ -769,14 +822,17 @@ pub fn run(
             .join("; ");
         return Err(Error::new(Code::InvalidState, message).with_detail("gc", data));
     }
-    let issues = data["issues"].as_array().unwrap();
+    let issues = data["issues"]
+        .as_array()
+        .ok_or_else(|| Error::new(Code::Internal, "GC report omitted issue results"))?;
     let mut text = String::new();
     for issue in issues {
-        text.push_str(&format!(
-            "{}{}\n",
+        let _ = writeln!(
+            text,
+            "{}{}",
             issue["id"].as_str().unwrap_or_default(),
             if dry_run { " (dry-run)" } else { "" }
-        ));
+        );
         for (name, resource) in [
             ("terminal", &issue["session"]),
             ("session_dir", &issue["session_dir"]),
@@ -787,11 +843,12 @@ pub fn run(
             if resource.is_null() {
                 continue;
             }
-            text.push_str(&format!(
-                "  {name}: {} — {}\n",
+            let _ = writeln!(
+                text,
+                "  {name}: {} — {}",
                 resource["status"].as_str().unwrap_or_default(),
                 resource["reason"].as_str().unwrap_or_default()
-            ));
+            );
         }
     }
     if issues.is_empty() {

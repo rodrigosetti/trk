@@ -16,34 +16,33 @@ use super::inventory::{Graph, asset_path, digest, owner, problem};
 use crate::env::{GitInfo, Location};
 use crate::schema2::Schema2;
 
-fn fingerprint(value: &impl Serialize) -> String {
-    digest(&serde_json::to_vec(value).expect("typed configuration"))
+fn fingerprint(value: &impl Serialize) -> serde_json::Result<String> {
+    Ok(digest(&serde_json::to_vec(value)?))
 }
 
 fn reference(value: &ResolvedReference) -> Value {
     json!({"source":owner(&value.identity.bundle),"name":value.identity.name})
 }
 
-fn selection(value: &Option<Field<ResolvedReference>>) -> Option<Value> {
-    value.as_ref().map(|field| reference(&field.value))
+fn selection(value: Option<&Field<ResolvedReference>>) -> Option<Value> {
+    value.map(|field| reference(&field.value))
 }
 
-fn settings(s: &EffectiveSettings, root: &Path, blockers: &mut Vec<String>) -> Value {
-    let profiles: BTreeMap<_, _> = s
-        .launcher
-        .profiles
-        .iter()
-        .map(|(name, profile)| {
-            (
-                name,
-                json!({"driver":profile.driver, "sha256":fingerprint(profile)}),
-            )
-        })
-        .collect();
+fn settings(
+    s: &EffectiveSettings,
+    root: &Path,
+    blockers: &mut Vec<String>,
+) -> serde_json::Result<Value> {
+    let mut profiles = BTreeMap::new();
+    for (name, profile) in &s.launcher.profiles {
+        profiles.insert(
+            name,
+            json!({"driver":profile.driver, "sha256":fingerprint(profile)?}),
+        );
+    }
     for name in s.launcher.use_profiles.iter().flatten() {
         if let Some(profile) = s.launcher.profiles.get(name) {
-            if profile.driver.is_none() && profile.start.as_ref().is_none_or(|argv| argv.is_empty())
-            {
+            if profile.driver.is_none() && profile.start.as_ref().is_none_or(Vec::is_empty) {
                 blockers.push(format!(
                     "{}: restore a nonempty start argv for launcher profile {}",
                     root.display(),
@@ -58,18 +57,15 @@ fn settings(s: &EffectiveSettings, root: &Path, blockers: &mut Vec<String>) -> V
             ));
         }
     }
-    let views: BTreeMap<_, _> = s
-        .views
-        .iter()
-        .map(|(name, view)| {
-            (
-                name.as_str(),
-                json!({"sha256":fingerprint(view),"limit":view.limit}),
-            )
-        })
-        .collect();
+    let mut views = BTreeMap::new();
+    for (name, view) in &s.views {
+        views.insert(
+            name.as_str(),
+            json!({"sha256":fingerprint(view)?,"limit":view.limit}),
+        );
+    }
     let workers: BTreeMap<_, _> = s.workers.iter().map(|(name, worker)| {
-        let view = worker.query.trim().strip_prefix('@').map(|q| q.split(' ').next().unwrap());
+        let view = worker.query.trim().strip_prefix('@').and_then(|q| q.split(' ').next());
         let selected = view.and_then(|name| views.get(name));
         if view.is_some() && selected.is_none() {
             blockers.push(format!("{}: restore missing saved view selected by worker {}", root.display(), name.as_str()));
@@ -77,7 +73,7 @@ fn settings(s: &EffectiveSettings, root: &Path, blockers: &mut Vec<String>) -> V
         (name, json!({"slots":worker.slots,"rex_routing":worker.rex_routing,"query_sha256":digest(worker.query.as_bytes()),
             "view":view.filter(|_| selected.is_some()), "view_sha256":selected.map(|value| &value["sha256"])}))
     }).collect();
-    json!({
+    Ok(json!({
         "user":{"email_sha256":s.user.email.as_ref().map(|email| digest(email.as_bytes()))},
         "claims":s.claims, "queue":s.queue, "capacity":s.capacity, "wait":s.wait, "skill":s.skill,
         "run":{"base":s.run.base, "worktrees":s.run.worktrees, "verify":{
@@ -85,61 +81,65 @@ fn settings(s: &EffectiveSettings, root: &Path, blockers: &mut Vec<String>) -> V
             "sha256":s.run.verify.as_ref().map(|v| digest(v.as_bytes()))}},
         "launcher":{"use":s.launcher.use_profiles, "profiles":profiles,
             "send_delay":s.launcher.send_delay,"send_retries":s.launcher.send_retries,"send_retry_delay":s.launcher.send_retry_delay},
-        "workers":workers,"views":views,"tags_sha256":fingerprint(&s.tags)
-    })
+        "workers":workers,"views":views,"tags_sha256":fingerprint(&s.tags)?
+    }))
 }
 
-fn sample(name: &str, definition: &EffectiveIssueType) -> Value {
+fn sample(name: &str, definition: &EffectiveIssueType) -> trk_core::Result<Value> {
     let fields = &definition
         .fields
         .as_ref()
-        .expect("validated active type")
+        .ok_or_else(|| super::super::invalid(format!("missing fields for active type '{name}'")))?
         .value;
     let answers: BTreeMap<_, _> = fields.iter().map(|name| (name, "Sample answer")).collect();
-    json!({
+    Ok(json!({
         "id":"0a2cd", "title":"Import preview", "description":"", "type":name,
         "content":{"kind":"fields", "fields":fields, "answers":answers},
         "state":"open", "priority":"P2", "difficulty":null, "epic":null,
         "close_reason":null,"waiting":null,"claim":null,"notes":[],"tags":[],
         "deps":{"blocked_by":[],"blocks":[]},
         "derived":{"ready":true,"blocked_by":[],"due":false,"unblocks_higher_priority":[]}
-    })
+    }))
 }
 
 // Source locations can move when removing a prefix or a machine section. The
 // gate definition fingerprint excludes those spans but pins the defining
 // identities and policy. A script executor is a separate project authorization.
-fn launch(plan: &RunPlan, templates: Vec<Value>) -> Value {
+fn launch(plan: &RunPlan, templates: &[Value]) -> serde_json::Result<Value> {
     let gates: Vec<_> = plan
         .gates
         .gates
         .iter()
         .map(|gate| {
-            let execution = gate.execution.as_ref().map(|binding| {
-                fingerprint(&(
-                    &binding.context,
-                    &binding.workflow,
-                    &binding.profile,
-                    &binding.origin.bundle,
-                ))
-            });
-            json!({
+            let execution = gate
+                .execution
+                .as_ref()
+                .map(|binding| {
+                    fingerprint(&(
+                        &binding.context,
+                        &binding.workflow,
+                        &binding.profile,
+                        &binding.origin.bundle,
+                    ))
+                })
+                .transpose()?;
+            Ok(json!({
                 "reference":gate.reference, "aliases":gate.aliases,
                 "definition":gate.definition_fingerprint, "availability":gate.availability,
                 "execution_sha256":execution,
-            })
+            }))
         })
-        .collect();
-    json!({
+        .collect::<serde_json::Result<_>>()?;
+    Ok(json!({
         "status":"available", "workspace":plan.workspace, "base":plan.base,
         "compute":reference(&plan.compute.reference), "harness":reference(&plan.harness.reference),
-        "model_sha256":fingerprint(&(&plan.model, plan.reasoning)), "templates":templates,
+        "model_sha256":fingerprint(&(&plan.model, plan.reasoning))?, "templates":templates,
         "instructions_sha256":digest(plan.instructions.as_bytes()),
-        "briefing_sha256":digest(plan.briefing.as_bytes()), "tools_sha256":fingerprint(&plan.tools),
-        "integrations_sha256":fingerprint(&plan.integrations), "gates":gates,
-        "execution_sha256":fingerprint(&plan.execution),
+        "briefing_sha256":digest(plan.briefing.as_bytes()), "tools_sha256":fingerprint(&plan.tools)?,
+        "integrations_sha256":fingerprint(&plan.integrations)?, "gates":gates,
+        "execution_sha256":fingerprint(&plan.execution)?,
         "launchers":plan.launchers.iter().map(|launcher| &launcher.name).collect::<Vec<_>>()
-    })
+    }))
 }
 
 pub(super) fn effective(
@@ -151,6 +151,32 @@ pub(super) fn effective(
     inventory: &mut Value,
     blockers: &mut Vec<String>,
 ) -> Value {
+    try_effective(
+        user,
+        project,
+        home,
+        checkout,
+        prospective_worktrees,
+        inventory,
+        blockers,
+    )
+    .unwrap_or_else(|error| {
+        blockers.push(format!(
+            "cannot inspect effective import configuration: {error}"
+        ));
+        Value::Null
+    })
+}
+
+fn try_effective(
+    user: Option<Graph>,
+    project: Graph,
+    home: &Path,
+    checkout: Option<&Path>,
+    prospective_worktrees: Option<&str>,
+    inventory: &mut Value,
+    blockers: &mut Vec<String>,
+) -> trk_core::Result<Value> {
     let root = owner(&project.root);
     let catalog = match &user {
         Some(user) => Catalog::for_repository(user, &project),
@@ -160,10 +186,10 @@ pub(super) fn effective(
         Ok(catalog) => catalog,
         Err(error) => {
             problem(Path::new(&root), &error, blockers);
-            return Value::Null;
+            return Ok(Value::Null);
         }
     };
-    let settings = settings(&catalog.settings, Path::new(&root), blockers);
+    let settings = settings(&catalog.settings, Path::new(&root), blockers)?;
     // Both sides run with the same prospective installation/session paths.
     // Capture the original worktree setting above before projecting this one
     // intentional relocation. Never replace path substrings in rendered data.
@@ -185,7 +211,7 @@ pub(super) fn effective(
             toplevel: primary.to_owned(),
         }),
     };
-    let paths = loc.run_paths(&schema, "0a2cd", Some("<repo-id>"), "import-preview");
+    let paths = loc.run_paths(&schema, "0a2cd", Some("<repo-id>"), "import-preview")?;
     let catalog = &schema.catalog;
     let compiler = schema.compiler();
     let trk_env = BTreeMap::from([("TRK_HOME".into(), home.to_string_lossy().into_owned())]);
@@ -214,7 +240,7 @@ pub(super) fn effective(
             "preview":{"status":"incompatible_context"}
         });
         if policy.allows(checkout.is_some()) {
-            let mut issue = sample(name, definition);
+            let mut issue = sample(name, definition)?;
             // Every type and route gets a full plan. Also exercise each
             // explicitly selected difficulty binding on a representative type.
             let variants = [
@@ -286,29 +312,30 @@ pub(super) fn effective(
                             })
                             .unwrap_or(&schema.project);
                         match graph.read_asset(&source.bundle, &source.name, &[]) {
-                            Ok(asset) if &asset.identity == id => inventory["resources"].as_array_mut().expect("resource inventory").push(json!({
+                            Ok(asset) if &asset.identity == id => inventory["resources"].as_array_mut().ok_or_else(|| super::super::invalid("missing resource inventory"))?.push(json!({
                                 "kind":"include", "owner":owner(&source.bundle), "source":path,"sha256":digest(asset.text.as_bytes())
                             })),
                             _ => blockers.push(format!("{root}: prompt include changed during review for type {name}; restore it and refresh the plan")),
                         }
                     }
                 }
+                let preview = launch(&plan, &templates)?;
                 match difficulty {
-                    None => info["preview"] = launch(&plan, templates),
-                    Some(level) => info["by_difficulty"][level] = launch(&plan, templates),
+                    None => info["preview"] = preview,
+                    Some(level) => info["by_difficulty"][level] = preview,
                 }
             }
         }
         types.insert(name, info);
     }
     let compute = &catalog.compute;
-    json!({
-        "root":root, "checkout":checkout, "composition":selection(&catalog.composition),
+    Ok(json!({
+        "root":root, "checkout":checkout, "composition":selection(catalog.composition.as_ref()),
         "default_type":catalog.default_for(true).map(|f| &f.value),
         "default_type_without_repository":catalog.default_for(false).map(|f| &f.value),
-        "compute":{"default":selection(&compute.default),"small":selection(&compute.small),
-            "standard":selection(&compute.standard),"hard":selection(&compute.hard)},
+        "compute":{"default":selection(compute.default.as_ref()),"small":selection(compute.small.as_ref()),
+            "standard":selection(compute.standard.as_ref()),"hard":selection(compute.hard.as_ref())},
         "types":types,"settings":settings,
         "preview_scope":"Synthetic named answers for every compatible type plus representative difficulty bindings, using prospective installation paths and main if base is not configured; no Git lookup, handlers or availability probes"
-    })
+    }))
 }

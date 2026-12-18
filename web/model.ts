@@ -17,6 +17,7 @@ interface Gate {
   display: { fields: { key: string; label: string }[] };
 }
 interface Result {
+  result_id: string;
   accepted: Gate;
   finished_at: string;
   evidence: {

@@ -60,7 +60,7 @@ fn cold_dashboard_and_concurrent_starters_share_one_neutral_owner() {
                     .contains("One-use pairing code")
             );
         } else {
-            assert_eq!(data(out), status);
+            assert_eq!(data(&out), status);
         }
     }
     let secret = code(&e, origin);

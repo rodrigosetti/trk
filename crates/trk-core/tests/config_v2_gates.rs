@@ -22,6 +22,10 @@ handler = { kind = "executable", argv = ["./bin/custom"], protocol = "gate-v1" }
 display = { fields = [{ key = "ready", label = "Ready", type = "boolean" }], link_hosts = [] }
 "#;
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 fn resolve(source: &str) -> Result<EffectiveGate, GraphError> {
     let dir = tempfile::tempdir().unwrap();
     let graph = ImportGraph::from_text(&dir.path().join("bundle.toml"), source, &())?;
@@ -373,8 +377,14 @@ extends = "landings.base"
             .join(".")
             .ends_with("gates.custom.parameters")
     );
-    assert!(gate.parameters.as_ref().unwrap().origins[0].bundle != graph.root);
-    assert!(gate.permissions.as_ref().unwrap().value.is_empty());
+    assert_ne!(
+        gate.parameters.as_ref().unwrap().origins[0].bundle,
+        graph.root
+    );
+    assert_eq!(
+        gate.permissions.as_ref().unwrap().value,
+        [] as [std::string::String; 0]
+    );
     assert_eq!(gate.permissions.as_ref().unwrap().origins.len(), 2);
     for (name, count) in [("inherited", 1), ("cleared", 0)] {
         let reference = graph

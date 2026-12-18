@@ -23,17 +23,17 @@ fn worker_help_distinguishes_ongoing_admissions_from_one_off_ticks() {
 #[test]
 fn dependency_directions_address_the_same_edge() {
     let e = Env::new();
-    let blocker = e.create(&["Blocker"]);
+    let prerequisite = e.create(&["Blocker"]);
     let blocked = e.create(&["Blocked"]);
-    let added = e.ok(&["dep", "add", &blocked, "--blocked-by", &blocker]);
-    assert_eq!(added["blocker"], blocker);
+    let added = e.ok(&["dep", "add", &blocked, "--blocked-by", &prerequisite]);
+    assert_eq!(added["blocker"], prerequisite);
     assert_eq!(added["blocked"], blocked);
     e.err(&["claim", &blocked], 5, "blocked");
     assert_eq!(
-        e.ok(&["dep", "add", &blocker, "--blocks", &blocked])["added"],
+        e.ok(&["dep", "add", &prerequisite, "--blocks", &blocked])["added"],
         false
     );
-    e.ok(&["dep", "remove", &blocked, "--blocked-by", &blocker]);
+    e.ok(&["dep", "remove", &blocked, "--blocked-by", &prerequisite]);
     assert_eq!(e.ok(&["claim", &blocked])["state"], "claimed");
 }
 
@@ -82,7 +82,7 @@ fn runs_requires_an_issue_id_but_is_a_supported_history_command() {
     let e = Env::new();
     let out = e.cmd().args(["runs"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("required arguments"), "{error}");
     assert!(error.contains("<ID>"), "{error}");

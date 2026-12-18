@@ -45,6 +45,9 @@ pub struct QueueFailure {
 
 impl Ctx<'_> {
     /// Persisted cadence and cleanup policy for explicit queue activation.
+    ///
+    /// # Errors
+    /// Returns an error if the supervisor's watch options cannot be read.
     pub fn queue_watch_options(&self) -> Result<(String, bool)> {
         Ok(self.conn.query_row(
             "SELECT watch_pause, watch_no_gc FROM queue_supervisor WHERE id = 1",
@@ -54,6 +57,9 @@ impl Ctx<'_> {
     }
 
     /// Only human lifecycle commands may replace persisted watcher options.
+    ///
+    /// # Errors
+    /// Fails without a human actor or if the options cannot be saved.
     pub fn set_queue_watch_options(&self, pause: &str, no_gc: bool) -> Result<()> {
         if !matches!(self.actor.as_ref(), Some(ActorId::Human { .. })) {
             return Err(Error::new(
@@ -71,6 +77,9 @@ impl Ctx<'_> {
 
     /// Compare an activation with the local server instance without probing
     /// process liveness on every control poll. Not a public health observation.
+    ///
+    /// # Errors
+    /// Returns an error if the supervisor record cannot be read or decoded.
     pub fn queue_registration(&self) -> Result<Option<QueueSupervisor>> {
         let value: Option<String> = self.conn.query_row(
             "SELECT supervisor FROM queue_supervisor WHERE id = 1",
@@ -81,6 +90,9 @@ impl Ctx<'_> {
     }
 
     /// Read only a live supervisor, using physical time rather than the issue clock.
+    ///
+    /// # Errors
+    /// Propagates registration read and decoding errors. A stale registration yields `None`.
     pub fn queue_supervisor(&self) -> Result<Option<QueueSupervisor>> {
         let supervisor = self.queue_registration()?;
         Ok(supervisor.filter(|supervisor| {
@@ -103,6 +115,9 @@ impl Ctx<'_> {
     }
 
     /// Replace or clear observed supervisor identity without erasing failures.
+    ///
+    /// # Errors
+    /// Fails if the supervisor identity cannot be encoded or saved.
     pub fn set_queue_supervisor(&self, supervisor: Option<&QueueSupervisor>) -> Result<()> {
         let value = supervisor.map(serde_json::to_string).transpose()?;
         self.conn.execute(
@@ -112,6 +127,10 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// Read the last recorded queue failure, if any.
+    ///
+    /// # Errors
+    /// Fails if the stored diagnostic cannot be read or decoded.
     pub fn queue_failure(&self) -> Result<Option<QueueFailure>> {
         let value: Option<String> = self.conn.query_row(
             "SELECT last_failure FROM queue_supervisor WHERE id = 1",
@@ -121,6 +140,10 @@ impl Ctx<'_> {
         Ok(value.as_deref().map(serde_json::from_str).transpose()?)
     }
 
+    /// Replace the queue's last failure and retry deadline.
+    ///
+    /// # Errors
+    /// Fails if the failure diagnostic cannot be encoded or saved.
     pub fn record_queue_failure(&self, failure: &QueueFailure) -> Result<()> {
         self.conn.execute(
             "UPDATE queue_supervisor SET last_failure = ?1 WHERE id = 1",
@@ -130,6 +153,9 @@ impl Ctx<'_> {
     }
 
     /// Cancel a pending restart while retaining the complete failure diagnostic.
+    ///
+    /// # Errors
+    /// Returns an error if the stored failure cannot be updated.
     pub fn clear_queue_retry(&self) -> Result<()> {
         self.conn.execute(
             "UPDATE queue_supervisor
@@ -141,6 +167,9 @@ impl Ctx<'_> {
     }
 
     /// All live watches, including remote hosts; controls must only signal local identities.
+    ///
+    /// # Errors
+    /// Propagates errors reading the watcher registrations.
     pub fn queue_watchers(&self) -> Result<Vec<QueueWatcher>> {
         Ok(self
             .check_watch_live()?
@@ -154,6 +183,9 @@ impl Ctx<'_> {
     }
 
     /// Read the project's desired queue state without changing it.
+    ///
+    /// # Errors
+    /// Returns an error if the queue setting row is missing or unreadable.
     pub fn queue_setting(&self) -> Result<QueueSetting> {
         Ok(self.conn.query_row(
             "SELECT enabled, set_by, set_at FROM queue_setting WHERE id = 1",
@@ -169,16 +201,16 @@ impl Ctx<'_> {
     }
 
     /// Change desired queue enablement, attributing actual changes to a human.
+    ///
+    /// # Errors
+    /// Fails without a human actor or if the setting, retry or audit update fails.
     pub fn set_queue_enabled(&self, enabled: bool) -> Result<QueueSetting> {
-        let actor = match self.actor.as_ref() {
-            Some(actor @ ActorId::Human { .. }) => actor,
-            _ => {
-                return Err(Error::new(
-                    Code::NotPermitted,
-                    "only a human may change queue enablement",
-                )
-                .with_hint("ask the human to enable or disable the project's queue"));
-            }
+        let Some(actor @ ActorId::Human { .. }) = self.actor.as_ref() else {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "only a human may change queue enablement",
+            )
+            .with_hint("ask the human to enable or disable the project's queue"));
         };
         let mut setting = self.queue_setting()?;
         if !enabled {

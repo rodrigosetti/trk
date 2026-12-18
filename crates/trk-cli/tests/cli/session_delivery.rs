@@ -181,7 +181,10 @@ fn send_and_attach_refuse_waiting_terminals_after_close_or_reopen() {
         }
         assert_eq!(ui.text("messages"), "");
         assert_eq!(ui.text("attachments"), "");
-        assert!(ui.e.ok(&["sessions"]).as_array().unwrap().is_empty());
+        assert_eq!(
+            ui.e.ok(&["sessions"]).as_array().unwrap().as_slice(),
+            [] as [serde_json::Value; 0]
+        );
     }
 }
 
@@ -240,11 +243,12 @@ fn reap_skips_waiting_sessions_while_reaping_absent_active_terminals() {
     assert_eq!(ui.e.ok(&["show", &dead])["state"], "open");
     assert_eq!(ui.e.ok(&["show", &alive])["state"], "claimed");
     assert_eq!(ui.e.ok(&["show", &waiting, "--with", "all"]), before);
-    assert!(
+    assert_eq!(
         resume::success(ui.cmd(), &["reap"])
             .as_array()
             .unwrap()
-            .is_empty()
+            .as_slice(),
+        [] as [serde_json::Value; 0]
     );
     let runs = ui.e.ok(&["sessions"]);
     assert_eq!(runs.as_array().unwrap().len(), 2);
@@ -254,6 +258,36 @@ fn reap_skips_waiting_sessions_while_reaping_absent_active_terminals() {
             .iter()
             .any(|row| row["issue"] == waiting && row["state"] == "waiting")
     );
+}
+
+fn configure_presence(ui: &WaitingUi, mode: &str) {
+    if mode.starts_with("template-") {
+        ui.e.configure(|config| {
+            config["launcher"]["profiles"]["herdr"]
+                .as_table_mut()
+                .unwrap()
+                .remove("driver");
+        });
+        let template = match mode {
+            "template-live" => {
+                r#"["sh", "-c", "case \"$1\" in exact-origin|new-session) exit 0;; *) exit 1;; esac", "probe", "{name}"]"#
+            }
+            "template-gone" => r#"["sh", "-c", "exit 1"]"#,
+            "template-error" => r#"["sh", "-c", "exit 2"]"#,
+            "template-empty" => "[]",
+            "template-unavailable" => r#"["missing-terminal-probe"]"#,
+            _ => "",
+        };
+        if !template.is_empty() {
+            ui.e.configure(|config| {
+                let probe: toml::Table = toml::from_str(&format!("exists = {template}")).unwrap();
+                config["launcher"]["profiles"]["herdr"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("exists".into(), probe["exists"].clone());
+            });
+        }
+    }
 }
 
 #[test]
@@ -274,46 +308,17 @@ fn recorded_launcher_presence_controls_wakes_and_reap() {
         ("redirected-terminal", Some(true)),
     ] {
         let ui = WaitingUi::new();
-        if mode.starts_with("template-") {
-            ui.e.configure(|config| {
-                config["launcher"]["profiles"]["herdr"]
-                    .as_table_mut()
-                    .unwrap()
-                    .remove("driver");
-            });
-            let template = match mode {
-                "template-live" => {
-                    r#"["sh", "-c", "case \"$1\" in exact-origin|new-session) exit 0;; *) exit 1;; esac", "probe", "{name}"]"#
-                }
-                "template-gone" => r#"["sh", "-c", "exit 1"]"#,
-                "template-error" => r#"["sh", "-c", "exit 2"]"#,
-                "template-empty" => "[]",
-                "template-unavailable" => r#"["missing-terminal-probe"]"#,
-                _ => "",
-            };
-            if !template.is_empty() {
-                ui.e.configure(|config| {
-                    let probe: toml::Table =
-                        toml::from_str(&format!("exists = {template}")).unwrap();
-                    config["launcher"]["profiles"]["herdr"]
-                        .as_table_mut()
-                        .unwrap()
-                        .insert("exists".into(), probe["exists"].clone());
-                });
-            }
-        }
+        configure_presence(&ui, mode);
         let waiting = ui.waiting("echo dormant failure evidence; exit 1", false);
         let active = ui.e.create(&["Dormant working session"]);
         ui.claim(&active, "new-session", false);
         let mut dashboard = ui.cmd();
-        dashboard.env(
-            "TRK_TEST_UI_FAILURE",
-            match mode {
-                "herdr-gone" => "missing",
-                "herdr-unavailable" => "unavailable",
-                _ => "",
-            },
-        );
+        let failure = match mode {
+            "herdr-gone" => "missing",
+            "herdr-unavailable" => "unavailable",
+            _ => "",
+        };
+        dashboard.env("TRK_TEST_UI_FAILURE", failure);
         if matches!(
             mode,
             "unknown-host" | "remote-host" | "blank-terminal" | "redirected-terminal"
@@ -361,14 +366,7 @@ fn recorded_launcher_presence_controls_wakes_and_reap() {
         );
         let mut sessions = ui.cmd();
         sessions
-            .env(
-                "TRK_TEST_UI_FAILURE",
-                match mode {
-                    "herdr-gone" => "missing",
-                    "herdr-unavailable" => "unavailable",
-                    _ => "",
-                },
-            )
+            .env("TRK_TEST_UI_FAILURE", failure)
             .args(["--format", "pretty", "sessions"]);
         let output = sessions.output().unwrap();
         assert!(output.status.success(), "{mode}: {output:?}");
@@ -396,11 +394,6 @@ fn recorded_launcher_presence_controls_wakes_and_reap() {
             },
             "{mode}: {session}"
         );
-        let failure = match mode {
-            "herdr-gone" => "missing",
-            "herdr-unavailable" => "unavailable",
-            _ => "",
-        };
         let result = ui.check(&waiting, failure);
         let woken = live == Some(true) && mode != "redirected-terminal";
         assert_eq!(

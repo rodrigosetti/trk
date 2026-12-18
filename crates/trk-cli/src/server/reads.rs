@@ -135,14 +135,17 @@ fn encode(value: &impl Serialize) -> Result<Bytes> {
 
 impl Reader {
     fn writer(&mut self) -> Result<(&mut Store, &Env)> {
-        if self.writer.is_none() {
-            // Separate connection: data_version also observes our own writes.
-            let store = Store::open(&self.env.loc.home.db, self.store.opts.clone())?;
-            // A one-shot reservation must survive power loss before dispatch.
-            store.conn().pragma_update(None, "synchronous", "FULL")?;
-            self.writer = Some(store);
-        }
-        Ok((self.writer.as_mut().unwrap(), &self.env))
+        let writer = match &mut self.writer {
+            Some(writer) => writer,
+            slot @ None => {
+                // Separate connection: data_version also observes our own writes.
+                let store = Store::open(&self.env.loc.home.db, self.store.opts.clone())?;
+                // A one-shot reservation must survive power loss before dispatch.
+                store.conn().pragma_update(None, "synchronous", "FULL")?;
+                slot.insert(store)
+            }
+        };
+        Ok((writer, &self.env))
     }
 
     // A server can predate an inline worker definition or capacity change.
@@ -151,8 +154,13 @@ impl Reader {
     fn snapshot_env(&mut self) -> Result<Env> {
         let env = self.env.reload()?;
         self.store.opts.queue = env.user.check.clone();
-        self.store.opts.worker_capacity =
-            env.schema2.catalog.settings.capacity.slots.map(|n| n.get());
+        self.store.opts.worker_capacity = env
+            .schema2
+            .catalog
+            .settings
+            .capacity
+            .slots
+            .map(std::num::NonZeroUsize::get);
         Ok(env)
     }
 
@@ -167,7 +175,7 @@ impl Reader {
         let current = self
             .cached
             .as_mut()
-            .expect("first observation is always due");
+            .ok_or_else(|| Error::new(Code::Internal, "dashboard cursor has no snapshot"))?;
         if self.changes.borrow().as_ref() != Some(&current.0.etag) {
             self.changes.send_replace(Some(current.0.etag.clone()));
         }
@@ -178,11 +186,14 @@ impl Reader {
         let data = match op {
             Read::Dashboard(None) => {
                 let (dash, encoded) = self.current()?;
-                if encoded.is_none() {
-                    automation::hide_log_paths(dash);
-                    *encoded = Some(encode(dash)?);
-                }
-                return Ok((encoded.as_ref().unwrap().clone(), Some(dash.etag.clone())));
+                let bytes = match encoded {
+                    Some(bytes) => bytes,
+                    slot @ None => {
+                        automation::hide_log_paths(dash);
+                        slot.insert(encode(dash)?)
+                    }
+                };
+                return Ok((bytes.clone(), Some(dash.etag.clone())));
             }
             Read::Dashboard(Some(repo)) => {
                 // Only accept recorded repository IDs, never paths or Git arguments.
@@ -283,7 +294,10 @@ impl Service {
         self.call(move |reader| reader.read(op)).await
     }
 
-    pub(super) async fn generation(&self, id: String) -> Result<i64, Failure> {
+    pub(super) async fn generation(
+        &self,
+        id: trk_core::identity::RunId,
+    ) -> Result<trk_core::identity::AuthorityGeneration, Failure> {
         self.call(move |reader| {
             reader
                 .store
@@ -292,7 +306,7 @@ impl Service {
         .await
     }
 
-    pub async fn validate(&self, session: &Arc<Session>) -> Result<(), StatusCode> {
+    pub(super) async fn validate(&self, session: &Arc<Session>) -> Result<(), StatusCode> {
         if matches!(session.principal, Principal::Managed(_)) {
             let session = session.clone();
             self.call(move |reader| reader.store.read(None, |c| session.principal.validate(c)))
@@ -303,7 +317,7 @@ impl Service {
     }
 
     // Serialize revocation behind any in-flight reservation and delivery.
-    pub async fn revoke(&self, f: impl FnOnce() + Send + 'static) -> Result<(), Failure> {
+    pub(super) async fn revoke(&self, f: impl FnOnce() + Send + 'static) -> Result<(), Failure> {
         self.call(move |_| {
             f();
             Ok(())
@@ -431,7 +445,8 @@ async fn dashboard(
 ) -> Result<Response, Failure> {
     let (data, etag) = service.read(Read::Dashboard(filter.repo)).await?;
     // generated_at and heartbeat fields can differ even with equal content.
-    let tag = format!("W/\"{}\"", etag.unwrap());
+    let etag = etag.ok_or(Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?;
+    let tag = format!("W/\"{etag}\"");
     let unchanged = headers
         .get_all(header::IF_NONE_MATCH)
         .iter()
@@ -444,9 +459,11 @@ async fn dashboard(
     } else {
         json(data)
     };
-    response
-        .headers_mut()
-        .insert(header::ETAG, tag.parse().unwrap());
+    response.headers_mut().insert(
+        header::ETAG,
+        tag.parse()
+            .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?,
+    );
     Ok(response)
 }
 
@@ -508,7 +525,7 @@ async fn events(
             if !first {
                 if let Some(session) = &session {
                     tokio::select! {
-                        _ = session.ended() => return None,
+                        () = session.ended() => return None,
                         result = rx.changed() => result.ok()?,
                     }
                 } else {

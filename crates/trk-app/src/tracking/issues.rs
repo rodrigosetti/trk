@@ -41,6 +41,7 @@ pub struct EditorCatalog {
 }
 
 impl EditorCatalog {
+    #[must_use]
     pub fn new(opts: &StoreOpts, has_repository: bool) -> Self {
         Self {
             fields: opts
@@ -98,6 +99,10 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
+#[allow(
+    clippy::option_option,
+    reason = "serde remote fields must match Edit and distinguish omitted, null and replacement values"
+)]
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Edit", deny_unknown_fields)]
 struct Patch {
@@ -185,6 +190,7 @@ pub enum Change {
     },
 }
 
+#[must_use]
 pub fn needs_stored(edit: &Edit) -> bool {
     edit.repository.is_none()
         && (edit.issue_type.is_some()
@@ -193,6 +199,7 @@ pub fn needs_stored(edit: &Edit) -> bool {
             || !edit.add_tags.is_empty())
 }
 
+#[must_use]
 pub fn empty(edit: &Edit) -> bool {
     edit.repository.is_none()
         && !needs_stored(edit)
@@ -206,6 +213,8 @@ pub fn empty(edit: &Edit) -> bool {
         && !edit.clear_tags
 }
 
+/// # Errors
+/// Returns an error if the issue or its associated repository cannot be loaded.
 pub fn stored(c: &Ctx<'_>, id: &str) -> Result<(Issue, Option<Repository>)> {
     let issue = c.issue(id)?;
     let repository = issue
@@ -216,6 +225,9 @@ pub fn stored(c: &Ctx<'_>, id: &str) -> Result<(Issue, Option<Repository>)> {
     Ok((issue, repository))
 }
 
+/// # Errors
+/// Returns an error if the stored association changed since the editor opened
+/// or the issue or repository cannot be loaded.
 pub fn checked_repository(
     c: &Ctx<'_>,
     id: &str,
@@ -232,6 +244,9 @@ pub fn checked_repository(
 }
 
 impl Change {
+    /// # Errors
+    /// Rejects empty edits, stale repositories and invalid changes. Propagates
+    /// failures to persist the change or read the resulting view.
     pub fn apply(self, c: &Ctx<'_>, shown: With) -> Result<Value> {
         match self {
             Self::Create { new } => {

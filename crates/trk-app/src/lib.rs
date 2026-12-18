@@ -1,5 +1,7 @@
 //! Application operations for the command line and local HTTP service.
 
+#![forbid(unsafe_code)]
+
 pub mod issues;
 pub mod launch;
 pub mod navigation;
@@ -24,11 +26,23 @@ pub const REFRESH: Duration = Duration::from_secs(2);
 
 /// Launcher and worker observations supplied by the host, not by the requester.
 pub trait Observations {
+    /// # Errors
+    /// Returns an error if the host cannot read worker status and attempts.
     fn workers(&self, c: &Ctx<'_>) -> Result<Vec<WorkerStatus>>;
+
+    /// # Errors
+    /// Returns an error if the host cannot obtain diagnostics for the given run.
     fn diagnostics(&self, c: &Ctx<'_>, id: &str) -> Result<Value>;
+
+    /// # Errors
+    /// Returns an error if the terminal probe fails. An inconclusive probe may return `None`.
     fn alive(&self, session: &Session, terminal: &str) -> Result<Option<bool>>;
 }
 
+/// Build the dashboard and attach host observations in one read transaction.
+///
+/// # Errors
+/// Propagates store, worker, session probe and dashboard fingerprint errors.
 pub fn snapshot(
     store: &Store,
     host: &impl Observations,
@@ -64,10 +78,14 @@ pub fn snapshot(
     })
 }
 
+/// # Errors
+/// Returns an error if the ID cannot be resolved or the requested issue data cannot be read.
 pub fn detail(c: &Ctx<'_>, id: &str, with: With) -> Result<IssueView> {
     c.issue_view(&c.issue(&c.resolve_id(id)?)?, with)
 }
 
+/// # Errors
+/// Returns an error if the requested issue log or installation event stream cannot be read.
 pub fn activity(c: &Ctx<'_>, id: Option<&str>) -> Result<Vec<Event>> {
     match id {
         Some(id) => c.log(id),
@@ -75,6 +93,8 @@ pub fn activity(c: &Ctx<'_>, id: Option<&str>) -> Result<Vec<Event>> {
     }
 }
 
+/// # Errors
+/// Returns an error if `SQLite` cannot report the connection's data version.
 pub fn data_version(store: &Store) -> Result<i64> {
     Ok(store
         .conn()
@@ -89,6 +109,8 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// # Errors
+    /// Returns an error if the connection's data version cannot be read.
     pub fn due(&self, store: &Store) -> Result<bool> {
         let Some((version, at)) = self.last else {
             return Ok(true);
@@ -96,6 +118,8 @@ impl Changes {
         Ok(at.elapsed() >= REFRESH || data_version(store)? != version)
     }
 
+    /// # Errors
+    /// Propagates data-version and callback errors without advancing the cursor.
     pub fn refresh<T>(&mut self, store: &Store, read: impl FnOnce() -> Result<T>) -> Result<T> {
         // Never acknowledge a concurrent commit made during the read, or a failed read.
         let version = data_version(store)?;

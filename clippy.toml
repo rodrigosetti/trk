@@ -1,0 +1,10 @@
+# In test bodies, fixture failures should fail the test at the call site.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+# Keep linear transaction and CLI workflows together; review longer routines.
+too-many-lines-threshold = 180
+
+# This project's template engine is a proper name in published schema text.
+doc-valid-idents = ["MiniJinja", ".."]

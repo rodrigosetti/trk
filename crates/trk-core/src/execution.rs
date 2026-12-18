@@ -1,5 +1,5 @@
 //! Durable effect ownership. Admission, watcher intent and heartbeat are not
-//! execution credentials. All mutations below run inside Store::write (IMMEDIATE).
+//! execution credentials. All mutations below run inside `Store::write` (IMMEDIATE).
 use std::collections::BTreeSet;
 
 use rusqlite::params;
@@ -26,6 +26,11 @@ pub struct GateRequest {
 }
 
 impl GateRequest {
+    /// Derive the scheduling requirements of a pinned gate.
+    ///
+    /// # Errors
+    /// Rejects manual waits, invalid lock policies and missing or inconsistent
+    /// resource identities. Propagates embedded contract resolution errors.
     pub fn new(id: &str, wait: &AcceptedWait) -> Result<Self> {
         let mut resources = BTreeSet::from([format!("issue:{id}")]);
         wait_keys(&mut resources, wait);
@@ -33,7 +38,7 @@ impl GateRequest {
         Ok(Self {
             timer: pool.is_none()
                 && !locks_defaulted
-                && contract::classify(wait) == GateClass::Timer,
+                && contract::classify(wait)? == GateClass::Timer,
             pool,
             locks_defaulted,
             resources,
@@ -61,7 +66,7 @@ fn gate_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) -> Result<(Option
     }
     let Some(policy) = wait.obligations.get("requirements") else {
         // Never infer an opt-in from today's manifest, gate name or argv.
-        let pool = match contract::classify(wait) {
+        let pool = match contract::classify(wait)? {
             GateClass::Build => Some("build"),
             GateClass::Github => Some("github"),
             GateClass::Production => Some("production"),
@@ -107,6 +112,7 @@ fn gate_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) -> Result<(Option
 /// The scheduler, its FIFO drain barrier and the durable transaction must
 /// agree. Siblings don't exclude each other; a repository excludes both kinds
 /// of child. Only a repository key has a hierarchy (never a terminal name).
+#[must_use]
 pub fn conflicts(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
     conflict_key(a, b).is_some()
 }
@@ -208,6 +214,10 @@ fn session(keys: &mut BTreeSet<String>, claim: &Claim) {
 }
 
 impl Ctx<'_> {
+    /// Read all durable execution reservations in generation order.
+    ///
+    /// # Errors
+    /// Fails if the database version or reservations cannot be read, or an owner cannot be decoded.
     pub fn executions(&self) -> Result<Vec<Execution>> {
         // Read-only observers of a pre-reservation installation never migrate it.
         if self
@@ -238,6 +248,10 @@ impl Ctx<'_> {
 
     /// Only the accepted capability policy and stored identities supply keys.
     /// An explicit wait is mandatory for gates. Legacy manual waits may lack one.
+    ///
+    /// # Errors
+    /// Returns `Busy` for conflicting reservations. Rejects stale policies,
+    /// unresolvable identities or resources, and propagates database errors.
     pub fn reserve_execution(
         &self,
         id: &str,
@@ -382,8 +396,12 @@ impl Ctx<'_> {
 
     /// Probe liveness before entering this transaction; compare the entire
     /// inspected snapshot, including child evidence, before releasing anything.
+    ///
+    /// # Errors
+    /// Rejects unauthorized human recovery, changed ownership and automatic
+    /// recovery of uncertain effects. Propagates storage errors.
     pub fn recover_execution(&self, expected: &Execution, human: bool) -> Result<()> {
-        if human && self.actor().is_agent() {
+        if human && self.actor()?.is_agent() {
             return Err(Error::new(
                 Code::NotPermitted,
                 "only a human may unlock queue executions",
@@ -431,10 +449,16 @@ impl Execution {
             && self.can_handoff(id, landing(wait), Some(&policy(wait)?), keys))
     }
 
+    #[must_use]
     pub fn uncertain(&self) -> bool {
         matches!(self.phase.as_str(), "delivering" | "replacing" | "cleanup")
     }
 
+    /// Verify this process still owns the exact reservation.
+    ///
+    /// # Errors
+    /// Fails if the process identity or durable ownership no longer matches,
+    /// the execution needs reconciliation or the reservation cannot be read.
     pub fn verify(&self, c: &Ctx<'_>) -> Result<()> {
         if self.owner.pid != i64::from(std::process::id())
             || hostname() != Some(self.owner.host.as_str())
@@ -456,6 +480,10 @@ impl Execution {
         Ok(())
     }
 
+    /// Check whether the verified reservation still covers the accepted policy.
+    ///
+    /// # Errors
+    /// Propagates ownership verification, wait lookup and policy encoding errors.
     pub fn current(&self, c: &Ctx<'_>) -> Result<bool> {
         self.verify(c)?;
         Ok(c.accepted_wait(&self.issue_id)?
@@ -465,6 +493,10 @@ impl Execution {
             == self.owner.policy)
     }
 
+    /// Require both current ownership and an unchanged accepted policy.
+    ///
+    /// # Errors
+    /// Fails if ownership or the policy changed or cannot be verified.
     pub fn require_current(&self, c: &Ctx<'_>) -> Result<()> {
         if !self.current(c)? {
             return Err(lost());
@@ -472,6 +504,10 @@ impl Execution {
         Ok(())
     }
 
+    /// Update the phase and optionally bind it to a claim.
+    ///
+    /// # Errors
+    /// Fails on lost ownership, a registered child group or a database error.
     pub fn phase(&self, c: &Ctx<'_>, phase: &str, claim: Option<i64>) -> Result<()> {
         self.verify(c)?;
         if c.conn.execute(
@@ -485,6 +521,11 @@ impl Execution {
         Ok(())
     }
 
+    /// Bind a gate attempt to its child process group before execution.
+    ///
+    /// # Errors
+    /// Rejects stale ownership or policy, incompatible phases, an existing
+    /// child or a different attempt. Propagates storage errors.
     pub fn authorize(
         &self,
         c: &Ctx<'_>,
@@ -503,6 +544,10 @@ impl Execution {
         Ok(())
     }
 
+    /// Remove the matching process group after the child stops.
+    ///
+    /// # Errors
+    /// Fails on lost ownership, a different registered group or a database error.
     pub fn child_stopped(&self, c: &Ctx<'_>, pgid: i64) -> Result<()> {
         self.verify(c)?;
         // An authorization refusal leaves the barrier child unregistered.
@@ -511,6 +556,10 @@ impl Execution {
         Ok(())
     }
 
+    /// Retire a completed reservation, retaining a fence for interrupted landings.
+    ///
+    /// # Errors
+    /// Fails on lost ownership, a registered child, an uncertain effect or a database error.
     pub fn release(&self, c: &Ctx<'_>) -> Result<()> {
         self.verify(c)?;
         let current = c
@@ -544,6 +593,10 @@ impl Execution {
     }
     /// Authorization belongs to the restored claim, not just the issue. An
     /// acknowledgement may arrive after the session has already acted.
+    ///
+    /// # Errors
+    /// Fails unless the reservation owns the delivery phase and its claim is
+    /// still applicable. Propagates claim lookup and child registration errors.
     pub fn delivery(
         &self,
         c: &Ctx<'_>,
@@ -589,17 +642,18 @@ mod tests {
     fn opposite_order_sets_are_atomic_and_a_stale_generation_cannot_release_the_winner() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trk.db");
-        let mut store = Store::install(&path, Default::default()).unwrap();
-        let [a, b, c, d] = ["a", "b", "c", "d"].map(|title| {
-            store
-                .write(ACTOR, false, |c| {
-                    c.create(NewIssue {
-                        title: title.into(),
-                        ..Default::default()
+        let mut store = Store::install(&path, crate::StoreOpts::default()).unwrap();
+        let [first_issue, second_issue, independent_issue, blocked_issue] = ["a", "b", "c", "d"]
+            .map(|title| {
+                store
+                    .write(ACTOR, false, |c| {
+                        c.create(NewIssue {
+                            title: title.into(),
+                            ..Default::default()
+                        })
                     })
-                })
-                .unwrap()
-        });
+                    .unwrap()
+            });
         let owner = |keys: &[&str]| {
             let pid = i64::from(std::process::id());
             Owner {
@@ -612,18 +666,18 @@ mod tests {
                 revision: 1,
                 policy: None,
                 landing: false,
-                resources: keys.iter().map(|s| s.to_string()).collect(),
+                resources: keys.iter().map(ToString::to_string).collect(),
             }
         };
         let start = Barrier::new(2);
         let contend = |id: &str, keys: &[&str]| {
-            let mut db = Store::open(&path, Default::default()).unwrap();
+            let mut db = Store::open(&path, crate::StoreOpts::default()).unwrap();
             start.wait();
             db.write(ACTOR, false, |c| c.acquire_execution(id, owner(keys)))
         };
         let winner = std::thread::scope(|scope| {
-            let first = scope.spawn(|| contend(&a, &["a", "repo", "session"]));
-            let second = contend(&b, &["b", "session", "repo"]);
+            let first = scope.spawn(|| contend(&first_issue, &["a", "repo", "session"]));
+            let second = contend(&second_issue, &["b", "session", "repo"]);
             match (first.join().unwrap(), second) {
                 (Ok(winner), Err(e)) | (Err(e), Ok(winner)) => {
                     assert_eq!(e.code(), Code::Busy);
@@ -632,16 +686,21 @@ mod tests {
                 results => panic!("expected one owner, got {results:?}"),
             }
         });
-        let free = if winner.issue_id == a { "b" } else { "a" };
+        let free = if winner.issue_id == first_issue {
+            "b"
+        } else {
+            "a"
+        };
         let independent = store
             .write(ACTOR, false, |ctx| {
-                ctx.acquire_execution(&c, owner(&[free]))
+                ctx.acquire_execution(&independent_issue, owner(&[free]))
             })
             .unwrap();
         for key in ["session", "repo", "global"] {
             assert_eq!(
                 store
-                    .write(ACTOR, false, |ctx| ctx.acquire_execution(&d, owner(&[key])))
+                    .write(ACTOR, false, |ctx| ctx
+                        .acquire_execution(&blocked_issue, owner(&[key])))
                     .unwrap_err()
                     .code(),
                 Code::Busy
@@ -666,9 +725,9 @@ mod tests {
                 independent.release(ctx)?;
                 next.verify(ctx)?;
                 next.release(ctx)?;
-                let global = ctx.acquire_execution(&c, owner(&["global"]))?;
+                let global = ctx.acquire_execution(&independent_issue, owner(&["global"]))?;
                 assert_eq!(
-                    ctx.acquire_execution(&d, owner(&["other"]))
+                    ctx.acquire_execution(&blocked_issue, owner(&["other"]))
                         .unwrap_err()
                         .code(),
                     Code::Busy
@@ -678,7 +737,7 @@ mod tests {
                 assert!(global.release(ctx).is_err());
                 global.phase(ctx, "finished", None)?;
                 global.release(ctx)?;
-                assert!(ctx.executions()?.is_empty());
+                assert_eq!(ctx.executions()?, Vec::<Execution>::new());
                 Ok(())
             })
             .unwrap();

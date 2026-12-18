@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use trk_core::Store;
 use trk_core::error::{Code, Error, Result};
 use trk_core::rex::{RexRun, RexTarget};
@@ -345,43 +346,36 @@ fn attach_client(rex: &Rex<'_>) -> Result<Option<String>> {
     };
     let apps: Vec<_> = clients
         .iter()
-        .filter(|client| {
-            client["info"]["kind"] == "app"
-                && client["connection_state"] != "lost"
-                && client["client_id"].as_str().is_some()
+        .filter(|client| client["info"]["kind"] == "app" && client["connection_state"] != "lost")
+        .filter_map(|client| {
+            Some((
+                client["client_id"].as_str()?,
+                client["info"]["label"].as_str(),
+            ))
         })
         .collect();
     if apps.len() <= 1 {
         // Preserve Rex's single-app selection and no-app diagnostic.
-        return Ok(apps
-            .first()
-            .and_then(|app| app["client_id"].as_str())
-            .map(str::to_owned));
+        return Ok(apps.first().map(|(id, _)| (*id).to_owned()));
     }
     if let Some(block) = std::env::var("REX_BLOCK")
         .ok()
         .filter(|id| full_id(id, "block"))
         && let Ok(size) = rex.command(&["block", "call", "--block", &block, "size"])
         && let Some(owner) = size["owner"].as_str()
-        && apps.iter().any(|app| app["client_id"] == owner)
+        && apps.iter().any(|(id, _)| *id == owner)
         && let Some(desired) = size["desired"].as_array()
         && !desired.iter().any(|viewer| {
-            viewer["client_id"] != owner
-                && apps
-                    .iter()
-                    .any(|app| app["client_id"] == viewer["client_id"])
+            viewer["client_id"] != owner && apps.iter().any(|(id, _)| *id == viewer["client_id"])
         })
     {
         return Ok(Some(owner.to_owned()));
     }
     let choices = apps
         .iter()
-        .map(|app| {
-            let id = app["client_id"].as_str().expect("filtered client ID");
-            match app["info"]["label"].as_str() {
-                Some(label) => format!("{label}: {id}"),
-                None => id.to_owned(),
-            }
+        .map(|&(id, label)| match label {
+            Some(label) => format!("{label}: {id}"),
+            None => id.to_owned(),
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -391,7 +385,7 @@ fn attach_client(rex: &Rex<'_>) -> Result<Option<String>> {
 
 /// Resolve only a durable full block ID on its attested local server. No context
 /// or scope: a moved tab must remain discoverable outside its original session.
-fn locate(record: &RexRun) -> Result<Option<String>> {
+fn locate(record: &RexRun) -> Result<Option<(String, &str)>> {
     let block = record
         .block_id
         .as_deref()
@@ -404,7 +398,7 @@ fn locate(record: &RexRun) -> Result<Option<String>> {
         },
         block,
     )
-    .map(|target| target.map(|(session, _)| session))
+    .map(|target| target.map(|(session, _)| (session, block)))
 }
 
 fn resolve_block(rex: &Rex<'_>, block: &str) -> Result<Option<(String, String)>> {
@@ -449,8 +443,7 @@ pub(crate) fn send(record: &RexRun, text: &str) -> Result<()> {
     if !record.registered {
         return Err(invalid("Rex run has no registered terminal consumer"));
     }
-    let session = locate(record)?.ok_or_else(|| invalid("the owned Rex block is gone"))?;
-    let block = record.block_id.as_deref().expect("located full block");
+    let (session, block) = locate(record)?.ok_or_else(|| invalid("the owned Rex block is gone"))?;
     let rex = Rex {
         server: &record.endpoint,
     };
@@ -495,7 +488,7 @@ pub(crate) fn close(
             "Rex block belongs to the caller or a protected session",
         ));
     }
-    let Some(session) = locate(record)? else {
+    let Some((session, _)) = locate(record)? else {
         return Ok(Resource::new("absent", "Rex owned block is already gone"));
     };
     if !dry_run {
@@ -755,39 +748,36 @@ fn project_target(
     {
         return Err(stale());
     }
-    let session_id = match &plan.session_id {
-        Some(id) => id.clone(),
-        None => {
-            let create = rex.describe("session.create")?;
-            if create["name"] != "session.create" || create["invoke"]["method"] != "session.create"
-            {
-                return Err(invalid("Rex lacks the qualified session.create operation"));
-            }
-            check_property(&create["input_schema"], "label", "string")?;
-            check_property(&create["input_schema"], "idempotency_key", "string")?;
-            check_property(&create["output_schema"], "session_id", "string")?;
-            // A name-scoped key also covers concurrent admissions and lost replies.
-            // No bootstrap runs until the new full session ID is pinned.
-            use sha2::{Digest, Sha256};
-            let mut key = "trk-project:".to_owned();
-            data_encoding::HEXLOWER.encode_append(&Sha256::digest(plan.name.as_bytes()), &mut key);
-            let reply = rex.call(
-                "session.create",
-                &json!({
-                    "label": plan.name,
-                    "idempotency_key": key,
-                }),
-            )?;
-            let id = required_id(&reply, "session_id", "session")?;
-            let (new_host, new_instance) = rex.identity()?;
-            if new_host != host
-                || new_instance != instance
-                || exact_session(rex, &plan.name)?.as_deref() != Some(id)
-            {
-                return Err(stale());
-            }
-            id.to_owned()
+    let session_id = if let Some(id) = &plan.session_id {
+        id.clone()
+    } else {
+        let create = rex.describe("session.create")?;
+        if create["name"] != "session.create" || create["invoke"]["method"] != "session.create" {
+            return Err(invalid("Rex lacks the qualified session.create operation"));
         }
+        check_property(&create["input_schema"], "label", "string")?;
+        check_property(&create["input_schema"], "idempotency_key", "string")?;
+        check_property(&create["output_schema"], "session_id", "string")?;
+        // A name-scoped key also covers concurrent admissions and lost replies.
+        // No bootstrap runs until the new full session ID is pinned.
+        let mut key = "trk-project:".to_owned();
+        data_encoding::HEXLOWER.encode_append(&Sha256::digest(plan.name.as_bytes()), &mut key);
+        let reply = rex.call(
+            "session.create",
+            &json!({
+                "label": plan.name,
+                "idempotency_key": key,
+            }),
+        )?;
+        let id = required_id(&reply, "session_id", "session")?;
+        let (new_host, new_instance) = rex.identity()?;
+        if new_host != host
+            || new_instance != instance
+            || exact_session(rex, &plan.name)?.as_deref() != Some(id)
+        {
+            return Err(stale());
+        }
+        id.to_owned()
     };
     let target = RexTarget {
         endpoint: rex.server.to_owned(),
@@ -815,13 +805,13 @@ pub(crate) fn profile_key(
     env: &crate::env::Env,
     repository: Option<&str>,
     launcher: &crate::launcher::Launcher,
-) -> String {
+) -> Result<String> {
     let name = launcher
         .name
         .as_deref()
-        .expect("selected named Rex profile");
+        .ok_or_else(|| invalid("selected Rex profile has no name"))?;
     let owner = repository.filter(|_| crate::launcher::repository_profile(env, name));
-    trk_core::worker_scope::key(owner, name)
+    Ok(trk_core::worker_scope::key(owner, name))
 }
 
 fn check_binding(
@@ -863,7 +853,7 @@ pub(crate) fn bind_worker(
             "Rex launcher requires an explicit server",
         )
     })?;
-    let profile = profile_key(env, trk_core::worker_scope::split(name)?.0, launcher);
+    let profile = profile_key(env, trk_core::worker_scope::split(name)?.0, launcher)?;
     let bind = || -> Result<RexTarget> {
         if !rebind
             && let Some(target) = store.read(Some(actor), |ctx| ctx.worker_rex_destination(name))?
@@ -934,6 +924,24 @@ fn window_label(id: &str, title: &str) -> String {
         .collect()
 }
 
+fn terminal_env<'a>(
+    environment: &'a BTreeMap<String, String>,
+    run_id: &'a str,
+) -> BTreeMap<&'a str, &'a str> {
+    let mut vars: BTreeMap<_, _> = environment
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "REX_BLOCK" | "REX_SERVER" | "TRK_AUTHORITY_GENERATION"
+            )
+        })
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    vars.insert("TRK_RUN_ID", run_id);
+    vars
+}
+
 pub(crate) fn start(
     env: &crate::env::Env,
     store: &mut Store,
@@ -998,26 +1006,18 @@ pub(crate) fn start(
             check_binding(
                 name,
                 &destination,
-                &profile_key(env, run.repository_id.as_deref(), launcher),
+                &profile_key(env, run.repository_id.as_deref(), launcher)?,
             )?;
+            if destination.target.endpoint != server {
+                return Err(worker_destination_error(
+                    name,
+                    "configured endpoint no longer matches the binding",
+                ));
+            }
             Ok::<_, Error>(destination.target)
         })
         .transpose()
         .map_err(|error| failure(run, server, None, error, false))?;
-    if let Some(target) = &bound
-        && target.endpoint != server
-    {
-        return Err(failure(
-            run,
-            server,
-            None,
-            worker_destination_error(
-                run.worker.as_deref().unwrap(),
-                "configured endpoint no longer matches the binding",
-            ),
-            false,
-        ));
-    }
     let worker_error = |error: Error| {
         let error = match (run.worker.as_deref(), &launcher.project_session) {
             (Some(name), None) => worker_destination_error(name, error),
@@ -1061,15 +1061,6 @@ pub(crate) fn start(
                 )
             });
     }
-    let mut terminal_env = serde_json::to_value(environment)
-        .map_err(|error| failure(run, server, Some(session), error.into(), true))?;
-    let variables = terminal_env
-        .as_object_mut()
-        .expect("BTreeMap serializes as object");
-    variables.remove("REX_BLOCK");
-    variables.remove("REX_SERVER");
-    variables.insert("TRK_RUN_ID".into(), json!(run.id));
-    variables.remove("TRK_AUTHORITY_GENERATION");
     let mut request = json!({
         "session_id": session,
         "idempotency_key": run.id,
@@ -1077,7 +1068,7 @@ pub(crate) fn start(
         "layout": {"block": {"flavor": SHELL, "options": {
             "command": argv,
             "cwd": cwd,
-            "env": terminal_env,
+            "env": terminal_env(environment, &run.id),
             "shell": "none",
         }}},
     });

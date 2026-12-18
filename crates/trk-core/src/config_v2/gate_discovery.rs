@@ -60,13 +60,17 @@ pub struct DiscoveredGate {
     pub execution: Option<GateExecutionBinding>,
 }
 
+fn describe_json(value: &impl Serialize) -> String {
+    serde_json::to_string(value).unwrap_or_else(|e| format!("<cannot display policy: {e}>"))
+}
+
 impl DiscoveredGate {
     fn describe_queue(&self, output: &mut String) {
         use std::fmt::Write;
         let _ = write!(
             output,
             "Locks: {}{}; queue limit: {}",
-            serde_json::to_string(&self.requirements.locks).expect("serializable gate locks"),
+            describe_json(&self.requirements.locks),
             if self.requirements.locks_defaulted {
                 " (global default)"
             } else {
@@ -119,6 +123,9 @@ impl GateDiscovery {
     }
 
     /// Resolve only within this issue's eligible set; definitions/imports grant nothing.
+    ///
+    /// # Errors
+    /// Reports an unknown, ambiguous or disabled gate.
     pub fn select(&self, name: &str) -> Result<&DiscoveredGate, GraphError> {
         let qualified = name.contains('.');
         let mut matches = self.gates.iter().filter(|gate| {
@@ -150,6 +157,9 @@ impl GateDiscovery {
     }
 
     /// Generic validation, before any caller releases its claim or runs a handler.
+    ///
+    /// # Errors
+    /// Rejects ineligible gates, missing policy, invalid on-pass actions and invalid inputs.
     pub fn validate_inputs(
         &self,
         catalog: &Catalog,
@@ -191,6 +201,7 @@ impl GateDiscovery {
     }
 
     /// Model-bound waiting guidance; full diagnostics remain available through `details`.
+    #[must_use]
     pub fn briefing(&self) -> String {
         use std::fmt::Write;
 
@@ -242,6 +253,7 @@ impl GateDiscovery {
     }
 
     /// Full human-readable gate diagnostics, independent of model briefing size.
+    #[must_use]
     pub fn details(&self) -> String {
         use std::fmt::Write;
         let mut output =
@@ -268,11 +280,7 @@ impl GateDiscovery {
                 gate.purpose, gate.default_on_pass
             );
             if let Some(policy) = gate.completion_policy {
-                let _ = writeln!(
-                    output,
-                    "Completion policy: {}.",
-                    serde_json::to_string(&policy).expect("serializable completion policy")
-                );
+                let _ = writeln!(output, "Completion policy: {}.", describe_json(&policy));
             }
             if matches!(gate.purpose, GatePurpose::Prerequisite) {
                 output.push_str(
@@ -287,15 +295,11 @@ impl GateDiscovery {
                         output,
                         "Parameter {}: {}",
                         name.as_str(),
-                        serde_json::to_string(schema).expect("serializable parameter")
+                        describe_json(schema)
                     );
                 }
             }
-            let _ = writeln!(
-                output,
-                "Constraints: {}",
-                serde_json::to_string(&gate.constraints).expect("serializable constraints")
-            );
+            let _ = writeln!(output, "Constraints: {}", describe_json(&gate.constraints));
             for origin in &gate.origins {
                 let _ = writeln!(output, "Origin: {:?}", origin.identity);
             }
@@ -386,6 +390,9 @@ fn brief_parameter(output: &mut String, name: &Name, parameter: &GateParameter) 
 
 /// Current trusted policy must still match the session's selected workflow/landing.
 /// Workspace facts come from the caller's recorded/inspected Git identity, never inputs.
+///
+/// # Errors
+/// Reports missing gate definitions or incomplete or invalid effective policy.
 pub fn discover(
     catalog: &Catalog,
     issue: &str,
@@ -417,208 +424,21 @@ pub fn discover(
         .map(|field| field.value.clone())
         .unwrap_or_default();
     if let Some(landing) = binding
-        && let Some(gate) = catalog.resources.landings[&landing.identity].gate.as_ref()
+        && let Some(gate) = catalog
+            .resources
+            .landings
+            .get(&landing.identity)
+            .ok_or_else(|| error("selected landing is missing from catalog"))?
+            .gate
+            .as_ref()
     {
         references.push(gate.value.clone());
     }
     let mut gates = Vec::with_capacity(references.len());
     for reference in references {
-        let gate = &catalog.resources.gates[&reference.identity];
-        let aliases: Vec<_> = catalog
-            .gate_references
-            .iter()
-            .filter(|(_, candidate)| candidate.identity == reference.identity)
-            .map(|(spelling, _)| spelling.clone())
-            .collect();
-        let spelling = aliases
-            .first()
-            .cloned()
-            .unwrap_or_else(|| format!("gates.{}", reference.identity.name));
-        let purpose = gate.purpose.as_ref().expect("validated gate purpose").value;
-        let mut disabled_reason = None;
-        if aliases.is_empty() {
-            disabled_reason =
-                Some("gate has no public reference in the current configuration namespace".into());
-        }
-        let requirements = gate.requirements();
-        if let Some(missing) = requirements.locks.iter().find(|key| match key.as_str() {
-            "repository" => workspace.repository.is_none(),
-            "base" => {
-                workspace.repository.is_none()
-                    || workspace
-                        .base
-                        .as_deref()
-                        .is_none_or(|base| base.trim().is_empty())
-            }
-            "worktree" => !workspace.issue_worktree || workspace.repository.is_none(),
-            _ => false,
-        }) {
-            disabled_reason = Some(
-                GraphError {
-                    origin: gate
-                        .locks
-                        .as_ref()
-                        .and_then(|field| field.origins.last())
-                        .or_else(|| gate.permissions.as_ref()?.origins.last())
-                        .cloned()
-                        .map(Box::new),
-                    import_chain: reference.import_chain.clone(),
-                    message: format!(
-                        "cannot bind {:?} lock; select a repository with the required Git identity",
-                        missing.as_str()
-                    ),
-                }
-                .to_string(),
-            );
-        }
-        if matches!(purpose, GatePurpose::Completion)
-            && (!workspace.issue_worktree
-                || workspace.branch.is_none()
-                || workspace.base.is_none()
-                || workspace.repository.is_none())
-        {
-            disabled_reason = Some("branch completion requires an actual issue Git worktree and bound repository, branch and base identities".into());
-        }
-        let parameters = gate
-            .parameters
-            .as_ref()
-            .expect("validated gate parameters")
-            .value
-            .clone();
-        let script = parameters
-            .values()
-            .any(|parameter| matches!(parameter, GateParameter::Script { .. }));
-        let mut execution = None;
-        if script {
-            match catalog.gate_execution_binding(&reference.identity, &workflow.identity) {
-                Ok(binding) => execution = Some(binding),
-                Err(reason) => disabled_reason = Some(reason),
-            }
-        }
-        let default_on_pass = purpose.default_on_pass();
-        let mut example = format!(
-            "trk wait {issue} --gate {spelling} --reason \"{}\"",
-            if matches!(purpose, GatePurpose::Completion) {
-                "land verified work"
-            } else {
-                "resume pending work after this prerequisite"
-            }
-        );
-        let mut examples: BTreeMap<String, String> = parameters
-            .iter()
-            .filter(|(_, parameter)| parameter.required() && parameter.default_value().is_none())
-            .map(|(name, parameter)| (name.as_str().to_owned(), example_value(parameter)))
-            .collect();
-        let constraints = gate
-            .constraints
-            .as_ref()
-            .map(|field| field.value.clone())
-            .unwrap_or_default();
-        for group in &constraints.exactly_one {
-            if !group.iter().any(|name| {
-                examples.contains_key(name)
-                    || parameters.iter().any(|(key, parameter)| {
-                        key.as_str() == name && parameter.default_value().is_some()
-                    })
-            }) && let Some((name, parameter)) = group.iter().find_map(|name| {
-                parameters
-                    .iter()
-                    .find(|(key, _)| key.as_str() == name)
-                    .map(|(_, parameter)| (name, parameter))
-            }) {
-                examples.insert(name.clone(), example_value(parameter));
-            }
-        }
-        for (name, value) in examples {
-            if parameters.iter().any(|(key, parameter)| {
-                key.as_str() == name && matches!(parameter, GateParameter::Script { .. })
-            }) {
-                example.push_str(" --script-file ./observation.sh");
-            } else {
-                example.push_str(&format!(" --param {name}={value}"));
-            }
-        }
-        if matches!(purpose, GatePurpose::Prerequisite) {
-            example.push_str(" --on-pass wake");
-        }
-        example.push_str(" --json");
-        gates.push(DiscoveredGate {
-            name: spelling.rsplit('.').next().unwrap_or(&spelling).into(),
-            reference: spelling,
-            aliases,
-            description: gate
-                .description
-                .as_ref()
-                .expect("validated description")
-                .value
-                .clone(),
-            parameters,
-            constraints,
-            purpose,
-            completion_policy: gate.completion_policy.as_ref().map(|field| field.value),
-            default_on_pass,
-            concurrency: catalog
-                .settings
-                .queue
-                .concurrency
-                .expect("resolved concurrency")
-                .get(),
-            pool_capacity: requirements
-                .pool
-                .as_ref()
-                .map(|name| catalog.settings.queue.pools[name].get()),
-            requirements,
-            availability: if disabled_reason.is_some() {
-                "disabled"
-            } else {
-                "unprobed"
-            }
-            .into(),
-            disabled_reason,
-            example,
-            origins: gate.lineage.clone(),
-            definition_fingerprint: fingerprint(gate),
-            handler: gate
-                .handler
-                .as_ref()
-                .expect("validated handler")
-                .value
-                .clone(),
-            permissions: gate
-                .permissions
-                .as_ref()
-                .expect("validated permissions")
-                .value
-                .clone(),
-            display: gate
-                .display
-                .as_ref()
-                .expect("validated display")
-                .value
-                .clone(),
-            receipt: gate.receipt.as_ref().map(|field| field.value.clone()),
-            schedule: gate.schedule.as_ref().map(|field| field.value.clone()),
-            interval: gate.interval.as_ref().map(|field| field.value.clone()),
-            timeout: if script {
-                Some(
-                    gate.timeout
-                        .as_ref()
-                        .map_or("30s", |field| {
-                            if parse_duration(&field.value).expect("validated timeout")
-                                > jiff::SignedDuration::from_secs(30)
-                            {
-                                "30s"
-                            } else {
-                                field.value.as_str()
-                            }
-                        })
-                        .to_owned(),
-                )
-            } else {
-                gate.timeout.as_ref().map(|field| field.value.clone())
-            },
-            execution,
-        });
+        gates.push(discover_gate(
+            catalog, issue, workflow, workspace, &reference,
+        )?);
     }
     Ok(GateDiscovery {
         issue: issue.into(),
@@ -628,6 +448,243 @@ pub fn discover(
         gates,
         disabled_reason: None,
     })
+}
+
+fn discover_gate(
+    catalog: &Catalog,
+    issue: &str,
+    workflow: &ResolvedReference,
+    workspace: &GateWorkspace,
+    reference: &ResolvedReference,
+) -> Result<DiscoveredGate, GraphError> {
+    let missing = |field: &str| GraphError {
+        origin: Some(Box::new(reference.origin.clone())),
+        import_chain: reference.import_chain.clone(),
+        message: format!("gate {:?} is missing {field}", reference.identity.name),
+    };
+    let gate = catalog
+        .resources
+        .gates
+        .get(&reference.identity)
+        .ok_or_else(|| missing("its definition"))?;
+    let aliases: Vec<_> = catalog
+        .gate_references
+        .iter()
+        .filter(|(_, candidate)| candidate.identity == reference.identity)
+        .map(|(spelling, _)| spelling.clone())
+        .collect();
+    let spelling = aliases
+        .first()
+        .cloned()
+        .unwrap_or_else(|| format!("gates.{}", reference.identity.name));
+    let purpose = gate
+        .purpose
+        .as_ref()
+        .ok_or_else(|| missing("purpose"))?
+        .value;
+    let mut disabled_reason = None;
+    if aliases.is_empty() {
+        disabled_reason =
+            Some("gate has no public reference in the current configuration namespace".into());
+    }
+    let requirements = gate.requirements();
+    if let Some(missing) = requirements.locks.iter().find(|key| match key.as_str() {
+        "repository" => workspace.repository.is_none(),
+        "base" => {
+            workspace.repository.is_none()
+                || workspace
+                    .base
+                    .as_deref()
+                    .is_none_or(|base| base.trim().is_empty())
+        }
+        "worktree" => !workspace.issue_worktree || workspace.repository.is_none(),
+        _ => false,
+    }) {
+        disabled_reason = Some(
+            GraphError {
+                origin: gate
+                    .locks
+                    .as_ref()
+                    .and_then(|field| field.origins.last())
+                    .or_else(|| gate.permissions.as_ref()?.origins.last())
+                    .cloned()
+                    .map(Box::new),
+                import_chain: reference.import_chain.clone(),
+                message: format!(
+                    "cannot bind {:?} lock; select a repository with the required Git identity",
+                    missing.as_str()
+                ),
+            }
+            .to_string(),
+        );
+    }
+    if matches!(purpose, GatePurpose::Completion)
+        && (!workspace.issue_worktree
+            || workspace.branch.is_none()
+            || workspace.base.is_none()
+            || workspace.repository.is_none())
+    {
+        disabled_reason = Some("branch completion requires an actual issue Git worktree and bound repository, branch and base identities".into());
+    }
+    let parameters = gate
+        .parameters
+        .as_ref()
+        .ok_or_else(|| missing("parameters"))?
+        .value
+        .clone();
+    let script = parameters
+        .values()
+        .any(|parameter| matches!(parameter, GateParameter::Script { .. }));
+    let mut execution = None;
+    if script {
+        match catalog.gate_execution_binding(&reference.identity, &workflow.identity) {
+            Ok(binding) => execution = Some(binding),
+            Err(reason) => disabled_reason = Some(reason),
+        }
+    }
+    let default_on_pass = purpose.default_on_pass();
+    let constraints = gate
+        .constraints
+        .as_ref()
+        .map(|field| field.value.clone())
+        .unwrap_or_default();
+    let example = example_command(issue, &spelling, purpose, &parameters, &constraints)?;
+    Ok(DiscoveredGate {
+        name: spelling.rsplit('.').next().unwrap_or(&spelling).into(),
+        reference: spelling,
+        aliases,
+        description: gate
+            .description
+            .as_ref()
+            .ok_or_else(|| missing("description"))?
+            .value
+            .clone(),
+        parameters,
+        constraints,
+        purpose,
+        completion_policy: gate.completion_policy.as_ref().map(|field| field.value),
+        default_on_pass,
+        concurrency: catalog
+            .settings
+            .queue
+            .concurrency
+            .ok_or_else(|| error("missing queue concurrency"))?
+            .get(),
+        pool_capacity: requirements
+            .pool
+            .as_ref()
+            .map(|name| {
+                catalog
+                    .settings
+                    .queue
+                    .pools
+                    .get(name)
+                    .map(|limit| limit.get())
+                    .ok_or_else(|| error(format!("unknown queue pool {:?}", name.as_str())))
+            })
+            .transpose()?,
+        requirements,
+        availability: if disabled_reason.is_some() {
+            "disabled"
+        } else {
+            "unprobed"
+        }
+        .into(),
+        disabled_reason,
+        example,
+        origins: gate.lineage.clone(),
+        definition_fingerprint: fingerprint(gate),
+        handler: gate
+            .handler
+            .as_ref()
+            .ok_or_else(|| missing("handler"))?
+            .value
+            .clone(),
+        permissions: gate
+            .permissions
+            .as_ref()
+            .ok_or_else(|| missing("permissions"))?
+            .value
+            .clone(),
+        display: gate
+            .display
+            .as_ref()
+            .ok_or_else(|| missing("display"))?
+            .value
+            .clone(),
+        receipt: gate.receipt.as_ref().map(|field| field.value.clone()),
+        schedule: gate.schedule.as_ref().map(|field| field.value.clone()),
+        interval: gate.interval.as_ref().map(|field| field.value.clone()),
+        timeout: gate_timeout(gate, script)?,
+        execution,
+    })
+}
+
+fn example_command(
+    issue: &str,
+    spelling: &str,
+    purpose: GatePurpose,
+    parameters: &BTreeMap<Name, GateParameter>,
+    constraints: &GateConstraints,
+) -> Result<String, GraphError> {
+    use std::fmt::Write;
+    let mut example = format!(
+        "trk wait {issue} --gate {spelling} --reason \"{}\"",
+        if matches!(purpose, GatePurpose::Completion) {
+            "land verified work"
+        } else {
+            "resume pending work after this prerequisite"
+        }
+    );
+    let mut examples: BTreeMap<String, String> = parameters
+        .iter()
+        .filter(|(_, parameter)| parameter.required() && parameter.default_value().is_none())
+        .map(|(name, parameter)| Ok((name.as_str().to_owned(), example_value(parameter)?)))
+        .collect::<Result<_, GraphError>>()?;
+
+    for group in &constraints.exactly_one {
+        if !group.iter().any(|name| {
+            examples.contains_key(name)
+                || parameters.iter().any(|(key, parameter)| {
+                    key.as_str() == name && parameter.default_value().is_some()
+                })
+        }) && let Some((name, parameter)) = group.iter().find_map(|name| {
+            parameters
+                .iter()
+                .find(|(key, _)| key.as_str() == name)
+                .map(|(_, parameter)| (name, parameter))
+        }) {
+            examples.insert(name.clone(), example_value(parameter)?);
+        }
+    }
+    for (name, value) in examples {
+        if parameters.iter().any(|(key, parameter)| {
+            key.as_str() == name && matches!(parameter, GateParameter::Script { .. })
+        }) {
+            example.push_str(" --script-file ./observation.sh");
+        } else {
+            let _ = write!(example, " --param {name}={value}");
+        }
+    }
+    if matches!(purpose, GatePurpose::Prerequisite) {
+        example.push_str(" --on-pass wake");
+    }
+    example.push_str(" --json");
+    Ok(example)
+}
+
+fn gate_timeout(gate: &EffectiveGate, script: bool) -> Result<Option<String>, GraphError> {
+    if script {
+        let Some(timeout) = &gate.timeout else {
+            return Ok(Some("30s".into()));
+        };
+        if parse_duration(&timeout.value).map_err(|e| error(e.to_string()))?
+            > jiff::SignedDuration::from_secs(30)
+        {
+            return Ok(Some("30s".into()));
+        }
+    }
+    Ok(gate.timeout.as_ref().map(|field| field.value.clone()))
 }
 
 pub(crate) fn fingerprint(gate: &EffectiveGate) -> String {
@@ -655,15 +712,15 @@ pub(crate) fn fingerprint(gate: &EffectiveGate) -> String {
     if let Some(pool) = &gate.pool {
         value["pool"] = serde_json::json!(pool.value);
     }
-    let digest = Sha256::digest(serde_json::to_vec(&value).expect("serializable gate"));
+    let digest = Sha256::digest(value.to_string());
     let mut result = String::with_capacity(71);
     result.push_str("sha256:");
     data_encoding::HEXLOWER.encode_append(&digest, &mut result);
     result
 }
 
-fn example_value(parameter: &GateParameter) -> String {
-    match parameter {
+fn example_value(parameter: &GateParameter) -> Result<String, GraphError> {
+    Ok(match parameter {
         GateParameter::Integer { min, max, .. } => 1i64
             .max(min.unwrap_or(i64::MIN))
             .min(max.unwrap_or(i64::MAX))
@@ -676,28 +733,24 @@ fn example_value(parameter: &GateParameter) -> String {
             )
         }
         GateParameter::Duration { min, max, .. } => {
-            let mut millis = 1_200_000i64;
+            let mut millis = 1_200_000i128;
             if let Some(min) = min {
                 millis = millis.max(
                     parse_duration(min)
-                        .expect("validated bound")
-                        .as_millis()
-                        .try_into()
-                        .expect("bounded duration"),
+                        .map_err(|e| error(e.to_string()))?
+                        .as_millis(),
                 );
             }
             if let Some(max) = max {
                 millis = millis.min(
                     parse_duration(max)
-                        .expect("validated bound")
-                        .as_millis()
-                        .try_into()
-                        .expect("bounded duration"),
+                        .map_err(|e| error(e.to_string()))?
+                        .as_millis(),
                 );
             }
             format!("{millis}ms")
         }
         GateParameter::Instant { .. } => "2030-01-01T12:00:00Z".into(),
         GateParameter::Script { .. } => "'immutable-script-submission'".into(),
-    }
+    })
 }

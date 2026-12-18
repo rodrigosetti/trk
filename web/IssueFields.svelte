@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Help from './Help.svelte';
   import type { Catalog, Detail, Snapshot } from './model';
   import { incompatible, list, needsConversion, type Draft } from './operations';
 
@@ -6,6 +7,7 @@
     issue?: Detail; draft: Draft; repositories: Snapshot['repositories']; choices?: Catalog;
     load: () => void; invalidate: () => void;
   } = $props();
+  const blockerModeId = $props.id();
   const type = $derived(choices?.types.find(item => item.name === draft.type));
   const legacy = $derived(issue?.content.kind === 'legacy_description');
   const selected = $derived(list(draft.tags));
@@ -70,8 +72,6 @@
     {/if}
     {#each type.fields as field (field)}
       <label class="answer">{field}<textarea required rows="3" bind:value={draft.answers[field]}></textarea></label>
-    {:else}
-      <div class="hint">No fields required.</div>
     {/each}
   {/if}
   <div class="form-grid">
@@ -92,17 +92,23 @@
   </div>
   <div>
     <label>Tags<input placeholder="Comma-separated names" bind:value={draft.tags} /></label>
-    <div class="actions tag-list">
-      {#each catalog.tags as tag}
-        <button type="button" aria-pressed={selected.includes(tag)} onclick={() => toggle(tag)}>{tag}</button>
-      {:else}<span class="hint">No tags defined in this catalog.</span>{/each}
-    </div>
+    {#if catalog.tags.length}
+      <div class="actions tag-list">
+        {#each catalog.tags as tag}
+          <button type="button" aria-pressed={selected.includes(tag)} onclick={() => toggle(tag)}>{tag}</button>
+        {/each}
+      </div>
+    {/if}
   </div>
-  <div>
-    <label>Blocker mode<select aria-label="Blocker mode" bind:value={draft.blocker_mode}>
+  <div class="blocker-mode">
+    <div class="actions">
+      <label for={blockerModeId}>Blocker mode</label>
+      <Help label="About blocker mode"
+        text={`${draft.blocker_mode === 'all' ? 'Every blocker must finish as done.' : 'One blocker finishing as done is enough.'} Abandoned blockers never count. No blockers satisfies either mode.`} />
+    </div>
+    <select id={blockerModeId} bind:value={draft.blocker_mode}>
       <option value="all">all</option><option value="any">any</option>
-    </select></label>
-    <div class="hint">{draft.blocker_mode === 'all' ? 'Every blocker must finish as done.' : 'One blocker finishing as done is enough.'} Abandoned blockers never count. No blockers satisfies either mode.</div>
+    </select>
   </div>
   {#if !issue}
     <div class="form-grid">

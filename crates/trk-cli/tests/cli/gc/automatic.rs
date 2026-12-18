@@ -11,7 +11,7 @@ fn check_gc_missing_keys_default_to_enabled_with_one_hour_grace() {
     assert!(before.get("gc").is_none(), "{before:#}");
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert_eq!(fixture.notes(&id), notes);
 
     let after = check_gc_at(&fixture, "2026-11-20T11:00:00Z", &["queue", "run"]);
@@ -72,7 +72,7 @@ fn check_gc_can_be_disabled_without_disabling_manual_gc() {
         assert!(data.get("gc").is_none(), "{data:#}");
         assert!(path.exists());
         assert!(fixture.branch_exists(&id));
-        assert!(fixture.closed_spaces().is_empty());
+        assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
         assert_eq!(fixture.notes(&id), notes);
 
         gc_status(
@@ -99,7 +99,7 @@ fn check_gc_explicit_id_does_not_sweep_other_closed_issues() {
     assert!(data.get("gc").is_none(), "{data:#}");
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert_eq!(fixture.notes(&id), notes);
 }
 
@@ -112,7 +112,7 @@ fn check_gc_ignores_abandoned_issues() {
     assert!(data.get("gc").is_none(), "{data:#}");
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert_eq!(fixture.notes(&id), notes);
 }
 
@@ -145,7 +145,7 @@ fn check_gc_dry_run_previews_without_changing_resources_notes_or_database() {
     assert_eq!(std::fs::read(database).unwrap(), bytes);
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
-    assert!(fixture.closed_spaces().is_empty());
+    assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
     assert_eq!(fixture.notes(&id), notes);
     assert_eq!(fixture.e.ok(&["show", &waiting, "--with", "notes"]), before);
 }
@@ -182,7 +182,10 @@ fi
     gc_status(gc_issue(&data["gc"], &id), "worktree", "removed");
     assert!(!path.exists());
     assert!(!fixture.branch_exists(&id));
-    assert!(!fixture.notes(&id).as_array().unwrap().is_empty());
+    assert_ne!(
+        fixture.notes(&id).as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]
@@ -387,7 +390,7 @@ fn check_gc_collected_targets_skip_resource_probes_until_reopened_and_closed() {
         gc_status(gc_issue(&first["gc"], &id), resource, "removed");
     }
     assert!(!path.exists());
-    assert!(!fixture.calls("herdr").is_empty());
+    assert_ne!(fixture.calls("herdr"), "");
     assert!(fixture.calls("git").contains(&id));
     let notes = fixture.notes(&id);
     fixture.clear_calls();
@@ -418,7 +421,7 @@ fn check_gc_collected_targets_skip_resource_probes_until_reopened_and_closed() {
     for resource in ["session", "worktree", "branch"] {
         gc_status(gc_issue(&reopened["gc"], &id), resource, "absent");
     }
-    assert!(!fixture.calls("herdr").is_empty());
+    assert_ne!(fixture.calls("herdr"), "");
     assert!(fixture.calls("git").contains(&id));
 }
 

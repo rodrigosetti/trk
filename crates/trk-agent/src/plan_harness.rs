@@ -9,6 +9,7 @@ use trk_core::error::{Code, Error, Result};
 
 use crate::harness::template::{Renderer, uses_briefing};
 
+#[derive(Clone, Copy)]
 pub struct LowerInput<'a> {
     pub adapter: &'a Harness,
     pub tools: &'a ToolPolicy,
@@ -50,6 +51,10 @@ struct TemplateServer<'a> {
 
 /// Validate the final selection before interpreting any adapter templates. This
 /// function never looks up commands, expands the environment, or writes files.
+///
+/// # Errors
+/// Rejects unsupported capabilities, missing command or context fields,
+/// invalid templates, malformed argument JSON and unusable file paths.
 pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
     let mode = input.tools.mode();
     let transports: Vec<_> = input
@@ -74,19 +79,22 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
         .into_iter()
         .filter_map(|key| trk_env[key].as_str().map(|value| (key, value)))
         .collect();
-    let mut mcp_servers = serde_json::json!({"mcpServers": {}});
-    let servers = mcp_servers["mcpServers"].as_object_mut().unwrap();
+    let mut servers = serde_json::Map::new();
     for (name, integration) in input.integrations {
         let config = match integration {
             Integration::Stdio { command, args, env } => {
-                let mut config = serde_json::json!({"command": command, "args": args, "env": env});
+                let mut env: serde_json::Map<_, _> = env
+                    .iter()
+                    .map(|(key, value)| (key.clone(), serde_json::Value::String(value.clone())))
+                    .collect();
                 if env.keys().any(|key| reserved(key)) {
-                    let env = config["env"].as_object_mut().unwrap();
                     env.retain(|key, _| !reserved(key));
                     for (&key, &value) in &authority {
                         env.insert(key.into(), value.into());
                     }
                 }
+                let mut config = serde_json::json!({"command": command, "args": args});
+                config["env"] = serde_json::Value::Object(env);
                 config
             }
             Integration::Http { url, headers } => {
@@ -108,7 +116,7 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
         mcp_servers => minijinja::value::Serde(&template_servers),
         ..minijinja::Value::from(minijinja::value::Serde(input.context))
     };
-    let renderer = Renderer::new();
+    let renderer = Renderer::new()?;
     let render = |source: &str| renderer.render(source, &context);
     let args = input.adapter.args.as_deref().unwrap_or_default();
     let model_args = input
@@ -121,7 +129,13 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
         .map(Vec::as_slice)
         .unwrap_or_default();
     // validate_binding has already required an exact policy-mode match.
-    let tool_args = input.adapter.tool_policy.as_ref().unwrap()[&mode].as_slice();
+    let tool_args = input
+        .adapter
+        .tool_policy
+        .as_ref()
+        .and_then(|policies| policies.get(&mode))
+        .ok_or_else(|| Error::new(Code::ConfigInvalid, "missing adapter tool policy"))?
+        .as_slice();
     let groups = [
         ("{model_args}", model_args),
         ("{reasoning_args}", reasoning_args),
@@ -145,15 +159,15 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
         })
         .transpose()?
         .unwrap_or_default();
-    let mut argv = Vec::with_capacity(
+    let mut arguments = Vec::with_capacity(
         1 + prefix_args.len()
             + args.len()
             + model_args.len()
             + reasoning_args.len()
             + tool_args.len(),
     );
-    argv.push(render(command)?);
-    argv.extend(prefix_args);
+    arguments.push(render(command)?);
+    arguments.extend(prefix_args);
     let insertion = args
         .iter()
         .position(|source| uses_briefing(source))
@@ -161,7 +175,7 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
     for index in 0..=args.len() {
         if index == insertion {
             for source in fallback_groups.into_iter().flatten() {
-                argv.push(render(source)?);
+                arguments.push(render(source)?);
             }
         }
         if let Some(source) = args.get(index) {
@@ -172,7 +186,7 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
                 _ => std::slice::from_ref(source),
             };
             for source in sources {
-                argv.push(render(source)?);
+                arguments.push(render(source)?);
             }
         }
     }
@@ -189,10 +203,36 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
             env.insert(key.clone(), value.into());
         }
     }
+    let mut mcp_servers = serde_json::json!({});
+    mcp_servers["mcpServers"] = serde_json::Value::Object(servers);
+    let files = render_files(input.adapter, input.context, &mcp_servers, render)?;
+    Ok(LoweredHarness {
+        argv: arguments,
+        env,
+        files,
+        mcp_servers,
+        send_briefing: match input.adapter.briefing {
+            Some(Briefing::Send) => true,
+            Some(Briefing::Arg) => false,
+            None => !input
+                .adapter
+                .args_json
+                .iter()
+                .chain(args)
+                .any(|source| uses_briefing(source)),
+        },
+    })
+}
+
+fn render_files(
+    adapter: &Harness,
+    context: &serde_json::Value,
+    mcp_servers: &serde_json::Value,
+    render: impl Fn(&str) -> Result<String>,
+) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     let context_string = |key: &str| {
-        input
-            .context
+        context
             .get(key)
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| {
@@ -213,15 +253,14 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
     );
     files.insert(
         format!("{session_dir}/mcp.json"),
-        serde_json::to_string_pretty(&mcp_servers)?,
+        serde_json::to_string_pretty(mcp_servers)?,
     );
-    for (path, source) in input.adapter.files.iter().flatten() {
+    for (path, source) in adapter.files.iter().flatten() {
         let path = render(path)?;
         let path = if Path::new(&path).is_absolute() {
             path
         } else {
-            let cwd = input
-                .context
+            let cwd = context
                 .get("cwd")
                 .and_then(serde_json::Value::as_str)
                 .filter(|cwd| Path::new(cwd).is_absolute())
@@ -235,20 +274,5 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
         };
         files.insert(path, render(source)?);
     }
-    Ok(LoweredHarness {
-        argv,
-        env,
-        files,
-        mcp_servers,
-        send_briefing: match input.adapter.briefing {
-            Some(Briefing::Send) => true,
-            Some(Briefing::Arg) => false,
-            None => !input
-                .adapter
-                .args_json
-                .iter()
-                .chain(args)
-                .any(|source| uses_briefing(source)),
-        },
-    })
+    Ok(files)
 }

@@ -69,9 +69,9 @@ impl Installation {
             runner.child.id().to_string(),
             "must exec, not spawn"
         );
-        let argv = std::fs::read(e.repo().join("restart-args")).unwrap();
+        let recorded_args = std::fs::read(e.repo().join("restart-args")).unwrap();
         let expected: Vec<u8> = args.iter().flat_map(|s| s.bytes().chain([0])).collect();
-        assert_eq!(argv, expected);
+        assert_eq!(recorded_args, expected);
         let lock: Value =
             serde_json::from_slice(&std::fs::read(e.repo().join("restart-lock.json")).unwrap())
                 .unwrap();

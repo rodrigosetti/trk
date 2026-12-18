@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 use super::Mode;
 
 fn owned(meta: &fs::Metadata) -> bool {
-    // SAFETY: geteuid takes no arguments and always succeeds.
-    meta.uid() == unsafe { libc::geteuid() }
+    meta.uid() == rustix::process::geteuid().as_raw()
 }
 
 pub(super) fn directory(home: &Path, mode: Mode, create: bool) -> Result<PathBuf> {
@@ -99,7 +98,7 @@ pub(super) struct Socket {
 }
 
 impl Socket {
-    pub fn bind(home: &Path, mode: Mode) -> Result<(Self, UnixListener)> {
+    pub(super) fn bind(home: &Path, mode: Mode) -> Result<(Self, UnixListener)> {
         let dir = directory(home, mode, true)?;
         let lock = File::open(&dir)?;
         lock.try_lock().map_err(|e| match e {

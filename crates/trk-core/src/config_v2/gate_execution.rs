@@ -31,6 +31,10 @@ pub struct ResolvedGateExecution {
 /// All fields attest operator enforcement, not assertions from the script/bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each independent operator attestation must be explicit in the wire format"
+)]
 pub struct GateExecutorIsolation {
     pub disposable: bool,
     pub unprivileged: bool,
@@ -90,6 +94,9 @@ fn concrete(value: &str) -> bool {
 
 impl GateExecutorProfile {
     /// Fail closed unless the operator has explicitly attested every boundary.
+    ///
+    /// # Errors
+    /// Rejects disabled profiles, invalid commands, unsafe isolation and missing limits.
     pub fn validate(&self) -> Result<(), String> {
         if !self.enabled {
             return Err("operator executor profile is disabled".into());
@@ -131,9 +138,7 @@ impl GateExecutorProfile {
         if self.read_scopes.is_empty()
             || self.read_scopes.iter().any(|scope| {
                 !concrete(scope)
-                    || scope
-                        .strip_suffix(":read")
-                        .is_none_or(|resource| resource.is_empty())
+                    || scope.strip_suffix(":read").is_none_or(str::is_empty)
                     || !scopes.insert(scope)
             })
         {

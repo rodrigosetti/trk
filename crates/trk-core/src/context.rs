@@ -13,15 +13,18 @@ pub struct TrackerHome {
 }
 
 impl TrackerHome {
+    #[must_use]
     pub fn new(dir: PathBuf) -> Self {
         let db = dir.join(DB_NAME);
         Self { dir, db }
     }
 
+    #[must_use]
     pub fn sessions_dir(&self) -> PathBuf {
         self.dir.join("sessions")
     }
 
+    #[must_use]
     pub fn checks_dir(&self) -> PathBuf {
         self.dir.join("checks")
     }

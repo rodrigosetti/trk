@@ -34,7 +34,7 @@ pub(crate) fn execute(
             "runtime operation requires caller context",
         ));
     }
-    env.actor = caller.actor.clone();
+    env.actor.clone_from(&caller.actor);
     env.caller = Some(caller);
     match request {
         Request::Read(Read::Runtime(query)) => {
@@ -202,7 +202,12 @@ fn dispatch(mut env: Env, key: Uuid, action: Action) -> Result<Value> {
     }
     let mut store = env.store()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;
-    let caller = env.caller.as_mut().expect("service invocation");
+    let caller = env.caller.as_mut().ok_or_else(|| {
+        Error::new(
+            Code::InvalidState,
+            "runtime dispatch requires a service caller",
+        )
+    })?;
     if let Some(run) = &mut caller.authority
         && run.generation.is_none()
     {
@@ -260,8 +265,8 @@ pub(crate) fn terminal(
         return Err(trk_core::error::bad_args("not a terminal operation"));
     }
     let binding = binding(&caller, &action)?;
-    let mut env = Env::installation(&Default::default())?;
-    env.actor = caller.actor.clone();
+    let mut env = Env::installation(&crate::Global::default())?;
+    env.actor.clone_from(&caller.actor);
     env.caller = Some(caller);
     let mut store = env.store()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;
@@ -328,7 +333,7 @@ fn write(env: &Env, key: Uuid, change: Change, dry_run: bool) -> Result<Value> {
 
 pub(super) fn resume(
     env: &Env,
-    id: String,
+    id: &str,
     message: String,
     chat_reply: bool,
     allow_pass_wake: bool,
@@ -337,12 +342,12 @@ pub(super) fn resume(
 ) -> Result<Out> {
     let change = if chat_reply {
         Change::ChatReply {
-            id: id.clone(),
+            id: id.to_owned(),
             message,
         }
     } else {
         Change::Resume {
-            id: id.clone(),
+            id: id.to_owned(),
             message,
             allow_pass_wake,
             start_if_gone,

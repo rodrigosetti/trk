@@ -17,7 +17,7 @@ pub(super) struct Scope {
 }
 
 impl Scope {
-    pub fn select(env: &Env, path: Option<&Path>, names: &mut [String]) -> Result<Self> {
+    pub(super) fn select(env: &Env, path: Option<&Path>, names: &mut [String]) -> Result<Self> {
         let mut owner = None;
         for name in names {
             let (id, local) = split(name)?;
@@ -37,24 +37,23 @@ impl Scope {
                 *name = local.to_owned();
             }
         }
-        let id = owner.flatten();
-        if path.is_none() && id.is_none() {
-            return Ok(Self::default());
-        }
-        let store = Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
+        let open = || Store::open_read_only(&env.loc.home.db, env.store_opts()?);
         if let Some(path) = path {
+            let store = open()?;
             let checkout = Checkout::discover(path)?;
             let id = store.read(None, |c| c.repository_id(&checkout))?;
             Ok(Self {
                 checkout: Some(checkout),
                 id,
             })
+        } else if let Some(id) = owner.flatten() {
+            open()?.read(None, |c| Self::stored(c, &id))
         } else {
-            store.read(None, |c| Self::stored(c, id.as_deref().unwrap()))
+            Ok(Self::default())
         }
     }
 
-    pub fn stored(c: &Ctx<'_>, id: &str) -> Result<Self> {
+    pub(super) fn stored(c: &Ctx<'_>, id: &str) -> Result<Self> {
         let repository = c.repository(id)?;
         Ok(Self {
             checkout: Some(repository.checkout),
@@ -62,7 +61,7 @@ impl Scope {
         })
     }
 
-    pub fn cwd<'a>(&'a self, env: &'a Env) -> &'a Path {
+    pub(super) fn cwd<'a>(&'a self, env: &'a Env) -> &'a Path {
         self.checkout
             .as_ref()
             .map_or(&env.loc.home.dir, |checkout| {
@@ -70,11 +69,11 @@ impl Scope {
             })
     }
 
-    pub fn unused(&self) -> bool {
+    pub(super) fn unused(&self) -> bool {
         self.checkout.is_some() && self.id.is_none()
     }
 
-    pub fn key(&self, name: &str) -> String {
+    pub(super) fn key(&self, name: &str) -> String {
         // Inspection only. This spelling cannot be parsed as a persisted key.
         if self.unused() {
             return format!("repo:unregistered:{name}");
@@ -82,7 +81,7 @@ impl Scope {
         key(self.id.as_deref(), name)
     }
 
-    pub fn register(&mut self, store: &mut Store, actor: &str) -> Result<()> {
+    pub(super) fn register(&mut self, store: &mut Store, actor: &str) -> Result<()> {
         if let Some(checkout) = &self.checkout {
             checkout.check_metadata()?;
             if self.id.is_none() {
@@ -93,7 +92,7 @@ impl Scope {
     }
 
     /// A missing overlay inherits ordinary settings, never worker definitions.
-    pub fn load(&self, env: &Env) -> Result<Env> {
+    pub(super) fn load(&self, env: &Env) -> Result<Env> {
         match &self.checkout {
             Some(checkout) => {
                 checkout.check_metadata()?;
@@ -146,7 +145,12 @@ pub(crate) fn original_slots(
         })?;
     Ok(Some(OriginalSlots {
         worker: slots,
-        installation: config.catalog.settings.capacity.slots.map(|n| n.get()),
+        installation: config
+            .catalog
+            .settings
+            .capacity
+            .slots
+            .map(std::num::NonZeroUsize::get),
     }))
 }
 

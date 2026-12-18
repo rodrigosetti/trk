@@ -1,3 +1,8 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require valid configuration fixtures"
+)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +34,10 @@ fn file_id(path: &Path) -> BundleId {
     BundleId::File(fs::canonicalize(path).unwrap())
 }
 
+#[allow(
+    clippy::panic,
+    reason = "Unexpected success must report the offending fixture path"
+)]
 fn load_error(path: &Path, provider: &dyn ResourceProvider) -> GraphError {
     match ImportGraph::load(path, provider) {
         Ok(_) => panic!("unexpectedly loaded {}", path.display()),
@@ -69,7 +78,10 @@ fn entry_paths_must_be_absolute() {
     let error = load_error(Path::new("config.toml"), &());
     assert!(error.message.contains("absolute"), "{error}");
     assert!(error.origin.is_none());
-    assert!(error.import_chain.is_empty());
+    assert_eq!(
+        error.import_chain,
+        [] as [trk_core::config_v2::graph::ImportHop; 0]
+    );
 }
 
 #[test]
@@ -309,7 +321,10 @@ text = "same name, distinct resource"
         .resolve(&graph.root, ResourceKind::Agent, "agents.same", &[])
         .unwrap();
     assert_eq!(local.identity.bundle, graph.root);
-    assert!(local.import_chain.is_empty());
+    assert_eq!(
+        local.import_chain,
+        [] as [trk_core::config_v2::graph::ImportHop; 0]
+    );
 }
 
 #[test]
@@ -401,8 +416,14 @@ extends = "wrapper.agents.renamed"
         .resolve(&file_id(&core), ResourceKind::Agent, "agents.private", &[])
         .unwrap();
     assert_eq!(private.identity.bundle, file_id(&core));
-    assert!(private.exports.is_empty());
-    assert!(private.import_chain.is_empty());
+    assert_eq!(
+        private.exports,
+        [] as [trk_core::config_v2::graph::SourceLocation; 0]
+    );
+    assert_eq!(
+        private.import_chain,
+        [] as [trk_core::config_v2::graph::ImportHop; 0]
+    );
 }
 
 #[test]
@@ -432,7 +453,7 @@ fn wrong_kinds_and_malformed_references_are_rejected_at_the_referring_field() {
             &["agents", "worker", "extends"],
         );
         assert_token(error.origin.as_ref().unwrap(), text, "\"agents.worker\"");
-        assert!(!error.message.is_empty());
+        assert_ne!(error.message, "");
     }
 }
 
@@ -497,7 +518,10 @@ fn forbidden_import_syntax_retains_the_original_import_origin() {
         let origin = error.origin.as_ref().unwrap();
         assert_eq!(origin.bundle, file_id(&root));
         assert_token(origin, &text, &token);
-        assert!(error.import_chain.is_empty());
+        assert_eq!(
+            error.import_chain,
+            [] as [trk_core::config_v2::graph::ImportHop; 0]
+        );
     }
 }
 

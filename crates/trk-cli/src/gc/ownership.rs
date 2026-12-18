@@ -1,7 +1,10 @@
 //! Snapshot durable owners under the GC reservation. Filesystem and process
 //! verification deliberately happen after the write transaction has ended.
 
-use super::*;
+use super::{
+    BTreeSet, Claim, Ctx, Path, PathBuf, Resource, Result, json, legacy_hc, protected_terminals,
+    resolved,
+};
 use rusqlite::OptionalExtension;
 use trk_core::repository::Checkout;
 use trk_core::run::{RunRecord, RunResources};
@@ -25,7 +28,7 @@ pub(super) struct Targets {
 }
 
 impl Targets {
-    pub fn load(c: &Ctx<'_>, id: &str, host: Option<&str>) -> Result<Self> {
+    pub(super) fn load(c: &Ctx<'_>, id: &str, host: Option<&str>) -> Result<Self> {
         let issue = c.issue(id)?;
         let checkout = issue
             .repository_id
@@ -60,7 +63,7 @@ impl Targets {
             if let Some(run) = &run
                 && !imported
             {
-                if run.issue_id != id
+                if run.issue_id.as_str() != id
                     || run.actor != claim.actor
                     || run.host != claim.host
                     || run.launcher != claim.launcher
@@ -85,7 +88,7 @@ impl Targets {
                        AND json_extract(e.payload, '$.run_resources.run_id') = ?3
                        AND NOT EXISTS (SELECT 1 FROM import_mapping m WHERE m.event_seq = e.seq)",
                 )?;
-                let mut rows = stmt.query([id, &run.actor, &run.id])?;
+                let mut rows = stmt.query((id, &run.actor, &run.id))?;
                 if let Some(row) = rows.next()? {
                     resources =
                         serde_json::from_str::<RunResources>(&row.get::<_, String>(0)?).ok();
@@ -148,7 +151,7 @@ impl Targets {
         })
     }
 
-    pub fn live(&self, host: Option<&str>) -> bool {
+    pub(super) fn live(&self, host: Option<&str>) -> bool {
         self.supervisors.iter().any(|(pid, birth, machine)| {
             Some(machine.as_str()) != host
                 || (process_liveness(*pid) != Liveness::Gone
@@ -156,7 +159,7 @@ impl Targets {
         })
     }
 
-    pub fn protects(&self, target: &Path) -> bool {
+    pub(super) fn protects(&self, target: &Path) -> bool {
         self.protected.iter().any(|path| {
             path.starts_with(target) || resolved(path).is_ok_and(|p| p.starts_with(target))
         })

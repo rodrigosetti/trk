@@ -11,7 +11,8 @@ const HUMAN: &str = "human:presentation@example.test";
 
 fn fixture() -> (tempfile::TempDir, Store, RunRecord) {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::install(&dir.path().join("trk.db"), Default::default()).unwrap();
+    let mut store =
+        Store::install(&dir.path().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     let run = store
         .write(AGENT, false, |c| {
             let issue = c.create(NewIssue {
@@ -27,7 +28,7 @@ fn fixture() -> (tempfile::TempDir, Store, RunRecord) {
                     ..Default::default()
                 },
             )?;
-            let run = c.prepare_run(claim.id, Default::default())?;
+            let run = c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
             c.run_phase(&run.id, "launching")?;
             c.run_phase(&run.id, "started")?;
             Ok(run)
@@ -86,7 +87,7 @@ fn gate_result(store: &mut Store, run: &RunRecord, outcome: GateOutcome, wake: b
                             outcome,
                             summary: "Gate observation".into(),
                             primary_link: None,
-                            facts: Default::default(),
+                            facts: std::collections::BTreeMap::new(),
                             receipt: None,
                         },
                     },
@@ -194,8 +195,8 @@ fn old_supervisor_never_adopts_replacement_wait_or_completion() {
     let replacement = "agent:omp:replacement";
     store
         .write(replacement, false, |c| {
-            let claim = c.claim(&run.issue_id, Default::default())?;
-            c.prepare_run(claim.id, Default::default())?;
+            let claim = c.claim(&run.issue_id, ClaimOpts::default())?;
+            c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
             c.wait(
                 &run.issue_id,
                 WaitOpts {

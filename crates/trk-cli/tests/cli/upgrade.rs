@@ -186,6 +186,32 @@ fn upgrade_reports_project_database_without_changing_wal_or_backups() {
 }
 
 #[test]
+fn pending_preview_checks_durable_owners_without_opening_the_scheduler() {
+    let e = Env::with_install(true);
+    let db = rusqlite::Connection::open(e.trk_dir().join("trk.db")).unwrap();
+    db.execute_batch(
+        "DROP TABLE queue_execution; PRAGMA user_version=30;
+         UPDATE queue_setting SET enabled=1;
+         INSERT INTO worker_setting(name,enabled) VALUES('preserve',1);",
+    )
+    .unwrap();
+    let report = unchanged(&e, &["upgrade"]);
+    assert_eq!(report["database"]["status"], "pending");
+    assert_eq!(report["activity"], Value::Null);
+    assert_eq!(report["offline_blockers"], json!([]));
+    db.execute_batch(
+        "INSERT INTO check_lock(id,pid,started_at) VALUES(1,42,'2026-01-01T00:00:00Z');
+         CREATE TABLE queue_execution(id);",
+    )
+    .unwrap();
+    let blocked = unchanged(&e, &["upgrade"]);
+    assert_eq!(
+        blocked["offline_blockers"],
+        json!(["queue lock", "unexpected queue_execution before migration"])
+    );
+}
+
+#[test]
 fn upgrade_minimal_and_standard_bundles_do_not_copy_resources() {
     for e in [Env::with_install(true), Env::with_install(false)] {
         let report = unchanged(&e, &["upgrade"]);
@@ -776,13 +802,13 @@ fn upgrade_apply_recomputes_reviewed_plans_and_diagnostics_not_only_the_hash() {
         let semantic = &mut report["data"]["semantic_migration"];
         match change {
             "instructions" => {
-                semantic["types"][0]["new"]["plan"]["instructions"] = json!("approved fiction")
+                semantic["types"][0]["new"]["plan"]["instructions"] = json!("approved fiction");
             }
             "workflow" => {
-                semantic["types"][0]["new"]["plan"]["workspace"]["deliverable"] = json!("notes")
+                semantic["types"][0]["new"]["plan"]["workspace"]["deliverable"] = json!("notes");
             }
             "diagnostics" => {
-                semantic["candidate"]["diagnostics"] = json!(["unreviewed diagnostic"])
+                semantic["candidate"]["diagnostics"] = json!(["unreviewed diagnostic"]);
             }
             "missing_type" => {
                 semantic["types"].as_array_mut().unwrap().pop();
@@ -798,10 +824,8 @@ fn upgrade_apply_recomputes_reviewed_plans_and_diagnostics_not_only_the_hash() {
             .as_object_mut()
             .unwrap()
             .remove("artifact_sha256");
-        let hash: String = Sha256::digest(serde_json::to_vec(semantic).unwrap())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hash =
+            data_encoding::HEXLOWER.encode(&Sha256::digest(serde_json::to_vec(semantic).unwrap()));
         semantic["identities"]["artifact_sha256"] = json!(hash);
         std::fs::write(&path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
         refuse_migration(
@@ -1375,6 +1399,12 @@ fn upgrade_apply_preserves_uncertain_rex_admissions_without_resolving_them() {
         let resources = snapshot(&rex.e.trk_dir());
         let (path, report) = migration_report(&rex.e, &["upgrade", "--bundle", "local"]);
         assert_eq!(report["data"]["activity"]["claimed"], 1);
+        assert!(
+            report["data"]["offline_blockers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("live claim"))
+        );
         if worker {
             assert_eq!(report["data"]["activity"]["worker_attempts"], 1);
         }

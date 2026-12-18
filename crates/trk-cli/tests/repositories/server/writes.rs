@@ -41,7 +41,11 @@ email = "owner@example.org"
 }
 
 pub(super) fn managed(e: &Fixture) -> (Store, String) {
-    let mut store = Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    let mut store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
     let run = store
         .write(AGENT, false, |c| {
             let claim = c.claim(
@@ -52,13 +56,13 @@ pub(super) fn managed(e: &Fixture) -> (Store, String) {
                     ..Default::default()
                 },
             )?;
-            let run = c.prepare_run(claim.id, Default::default())?;
+            let run = c.prepare_run(claim.id, trk_core::run::RunOpts::default())?;
             c.run_phase(&run.id, "launching")?;
             c.run_phase(&run.id, "started")?;
             Ok(run.id)
         })
         .unwrap();
-    (store, run)
+    (store, run.into())
 }
 
 fn key() -> String {
@@ -242,7 +246,11 @@ fn epic_operations_roll_back_members_and_audit_and_reject_stale_revisions() {
     cli(&["edit", "00002", "--epic", "crossing"]);
     cli(&["claim", "00002"]);
     cli(&["close", "00002"]);
-    let store = Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    let store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
     let (_server, origin) = serve(&e);
     let owner = human(&e, &origin);
     let entry = |name: &str| {
@@ -384,11 +392,11 @@ fn epic_operations_roll_back_members_and_audit_and_reject_stale_revisions() {
         post(&key(), &edit(&archived, "past", ""), 200),
         json!({"name":"past"})
     );
-    let past = entry("past");
-    assert_eq!(past["archived_at"], archived["archived_at"]);
-    assert_eq!(past["created_by"], original["created_by"]);
-    assert_eq!(past["issue_count"], 2);
-    assert_eq!(past["description"], "");
+    let previous = entry("past");
+    assert_eq!(previous["archived_at"], archived["archived_at"]);
+    assert_eq!(previous["created_by"], original["created_by"]);
+    assert_eq!(previous["issue_count"], 2);
+    assert_eq!(previous["description"], "");
     e.fail(&["edit", "00001", "--epic", "past"], "invalid_field");
     for id in ["00001", "00002"] {
         assert_eq!(cli(&["show", id])["epic"], "past");
@@ -451,11 +459,12 @@ fn writes_require_home_credential_exact_origin_and_strict_input() {
         &owner,
         400,
     );
-    assert!(
+    assert_eq!(
         local(&e, "issues/00001")["notes"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .as_slice(),
+        [] as [serde_json::Value; 0]
     );
     request(
         curl(&e, &origin, "operations").args(["-H", &header, "-H", &from, "--json", &body]),

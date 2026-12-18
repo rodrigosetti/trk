@@ -1,3 +1,8 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require valid configuration fixtures"
+)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -76,7 +81,7 @@ fields = []
         fields
             .value
             .iter()
-            .map(|name| name.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<Vec<_>>(),
         ["reproduction", "expected"]
     );
@@ -89,7 +94,7 @@ fields = []
         fields
             .value
             .iter()
-            .map(|name| name.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<Vec<_>>(),
         ["evidence"]
     );
@@ -121,7 +126,7 @@ fields = []
         ["types", "cleared", "extends"]
     );
     let fields = cleared.fields.unwrap();
-    assert!(fields.value.is_empty());
+    assert_eq!(fields.value, [] as [trk_core::config_v2::Name; 0]);
     assert_eq!(
         origin_fields(&fields),
         [
@@ -169,14 +174,14 @@ extends = "types.duplicate"
         .unwrap_err();
     assert!(error.message.contains("declare or inherit fields"));
     assert_eq!(error.origin.unwrap().field, ["types", "abstract", "fields"]);
-    assert!(
+    assert_eq!(
         resolver
             .issue_type(&selected(&graph, ResourceKind::Type, "types.concrete"))
             .unwrap()
             .fields
             .unwrap()
-            .value
-            .is_empty()
+            .value,
+        [] as [trk_core::config_v2::Name; 0]
     );
     let error = resolver
         .issue_type(&selected(
@@ -273,7 +278,10 @@ append_guidance = ["prompts.b"]
     let replaced = resolver
         .agent(&selected(&graph, ResourceKind::Agent, "agents.replaced"))
         .unwrap();
-    assert!(replaced.instructions.unwrap().value.is_empty());
+    assert_eq!(
+        replaced.instructions.unwrap().value,
+        [] as [trk_core::config_v2::graph::ResolvedReference; 0]
+    );
     let guidance = replaced.guidance.unwrap();
     assert_eq!(names(&guidance), ["c", "a", "c"]);
     assert_eq!(
@@ -289,7 +297,10 @@ append_guidance = ["prompts.b"]
     let cleared = resolver
         .agent(&selected(&graph, ResourceKind::Agent, "agents.cleared"))
         .unwrap();
-    assert!(cleared.guidance.unwrap().value.is_empty());
+    assert_eq!(
+        cleared.guidance.unwrap().value,
+        [] as [trk_core::config_v2::graph::ResolvedReference; 0]
+    );
     let issue_type = resolver
         .issue_type(&selected(&graph, ResourceKind::Type, "types.child"))
         .unwrap();
@@ -358,7 +369,7 @@ extends = "harnesses.child"
             .unwrap()
             .value
             .keys()
-            .map(|name| name.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<Vec<_>>(),
         ["new"]
     );
@@ -387,7 +398,10 @@ extends = "harnesses.child"
         BTreeMap::from([("NEW".into(), "2".into())])
     );
     assert!(harness.files.unwrap().value.is_empty());
-    assert!(harness.model_args.unwrap().value.is_empty());
+    assert_eq!(
+        harness.model_args.unwrap().value,
+        [] as [std::string::String; 0]
+    );
     assert_eq!(
         harness.reasoning_args.unwrap().value,
         BTreeMap::from([(Reasoning::Low, vec!["--low".into()])])
@@ -410,7 +424,10 @@ extends = "harnesses.child"
             .collect::<Vec<_>>(),
         [&vec!["--allow".to_owned()]]
     );
-    assert!(harness.integrations.unwrap().value.is_empty());
+    assert_eq!(
+        harness.integrations.unwrap().value,
+        [] as [trk_core::config_v2::IntegrationTransport; 0]
+    );
     assert!(matches!(
         harness.briefing.unwrap().value,
         trk_core::config_v2::Briefing::Send
@@ -753,7 +770,7 @@ fields = []
         types
             .value
             .keys()
-            .map(|name| name.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<Vec<_>>(),
         ["b"]
     );
@@ -766,7 +783,7 @@ fields = []
         routes
             .value
             .keys()
-            .map(|name| name.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<Vec<_>>(),
         ["b"]
     );

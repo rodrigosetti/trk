@@ -26,6 +26,10 @@ pub enum Outcome<T> {
 impl Store {
     /// Reauthorize after acquiring the lock, even for a cached result. Replays
     /// do not sweep leases, renew claims, or run the mutation again.
+    ///
+    /// # Errors
+    /// Propagates actor, authorization, mutation and journal errors. A reused ID
+    /// with a different binding returns `Outcome::Conflict`, not an error.
     pub fn operation<T>(
         &mut self,
         actor: &str,
@@ -44,6 +48,9 @@ impl Store {
     /// Reserve an external operation without advancing tracker state. The
     /// domain operation owns its transactions, including any lease sweep.
     /// A preparation error vetoes only a new dispatch, never a recorded one.
+    ///
+    /// # Errors
+    /// Propagates authorization and journal errors, and `prepared` errors for new dispatches.
     pub fn reserve_dispatch(
         &mut self,
         actor: &str,
@@ -110,6 +117,10 @@ impl Store {
 
     /// Publish a non-secret receipt only after a one-shot dispatch succeeded.
     /// A crash before this update leaves the reservation permanently uncertain.
+    ///
+    /// # Errors
+    /// Fails if the ID and binding no longer identify a pending dispatch or if
+    /// the binding or receipt cannot be encoded or stored.
     pub fn record_dispatch(
         &mut self,
         id: Uuid,
@@ -139,11 +150,11 @@ impl Store {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Managed {
     pub actor: String,
-    pub run_id: String,
-    pub generation: i64,
+    pub run_id: crate::identity::RunId,
+    pub generation: crate::identity::AuthorityGeneration,
     pub claim: i64,
     pub role: String,
-    pub issue: String,
+    pub issue: crate::identity::IssueId,
     pub repository: Option<String>,
 }
 
@@ -151,7 +162,15 @@ impl Ctx<'_> {
     /// Resolve from the current joined records, not a run label or an actor
     /// supplied by a client. A waiting, provisional or expired claim cannot
     /// issue credentials, even before the next lease sweep.
-    pub fn managed(&self, run_id: &str, generation: i64) -> Result<Managed> {
+    ///
+    /// # Errors
+    /// Returns `NotPermitted` without current authority for this run and generation.
+    /// Propagates errors reading the authority records.
+    pub fn managed(
+        &self,
+        run_id: &crate::identity::RunId,
+        generation: crate::identity::AuthorityGeneration,
+    ) -> Result<Managed> {
         self.conn
             .query_row(
                 "SELECT r.actor, r.id, r.authority_generation, c.id, c.agent, i.id, i.repository_id

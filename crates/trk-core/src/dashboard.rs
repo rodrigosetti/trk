@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::Result;
-use crate::model::*;
+use crate::model::{BlockerMode, Edge, Event, Issue, Link, State};
 use crate::repository::{Checkout, Repository};
 use crate::store::{CLAIM_COLS, Ctx, ISSUE_COLS, SESSION_CLAIM_FILTER, row_to_claim, row_to_issue};
 use crate::wake::{WakeDisposition, WakeStatus};
@@ -42,6 +42,7 @@ impl Group {
         Group::Blocked,
     ];
 
+    #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Group::Attention => "Attention",
@@ -93,6 +94,7 @@ pub enum CheckPhase {
 }
 
 impl CheckPhase {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Scheduled => "scheduled",
@@ -211,7 +213,7 @@ pub struct RecentCheckRun {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Dashboard {
-    /// Opaque content hash, excluding this field, generated_at and runner heartbeat_at.
+    /// Opaque content hash, excluding this field, `generated_at` and runner `heartbeat_at`.
     pub etag: String,
     pub generated_at: String,
     pub max_wakes: u32,
@@ -240,26 +242,11 @@ pub struct Dashboard {
 }
 
 impl Dashboard {
+    /// Hash the visible snapshot without volatile clock and heartbeat fields.
+    ///
+    /// # Errors
+    /// Fails if any part of the snapshot cannot be serialized.
     pub fn content_etag(&self) -> Result<String> {
-        // Destructure exhaustively so new snapshot/runner fields cannot silently
-        // disappear from the token. Stream borrowed data; no snapshot clone or JSON tree.
-        let Self {
-            etag: _,
-            generated_at: _,
-            max_wakes,
-            counts,
-            repository_filter,
-            repositories,
-            issues,
-            epic_totals,
-            epics_by_repository,
-            tags,
-            check_runner,
-            queue,
-            workers,
-            check_runs,
-            activity,
-        } = self;
         fn runner_content(runner: &CheckRunner) -> impl Serialize + '_ {
             let CheckRunner {
                 pid,
@@ -285,26 +272,6 @@ impl Dashboard {
                 running,
             )
         }
-        let runner = check_runner.as_ref().map(runner_content);
-        let QueueState {
-            setting,
-            runner: queue_runner,
-            supervisor,
-            last_failure,
-            status,
-            scheduler,
-        } = queue;
-        let supervisor = supervisor
-            .as_ref()
-            .map(|supervisor| (&supervisor.pid, &supervisor.host, &supervisor.started_at));
-        let queue = (
-            setting,
-            queue_runner.as_ref().map(runner_content),
-            supervisor,
-            last_failure,
-            status,
-            scheduler.content(),
-        );
         struct WorkersContent<'a>(&'a [crate::worker::WorkerStatus]);
         impl Serialize for WorkersContent<'_> {
             fn serialize<S: serde::Serializer>(
@@ -360,6 +327,45 @@ impl Dashboard {
                 Ok(())
             }
         }
+        // Destructure exhaustively so new snapshot/runner fields cannot silently
+        // disappear from the token. Stream borrowed data; no snapshot clone or JSON tree.
+        let Self {
+            etag: _,
+            generated_at: _,
+            max_wakes,
+            counts,
+            repository_filter,
+            repositories,
+            issues,
+            epic_totals,
+            epics_by_repository,
+            tags,
+            check_runner,
+            queue,
+            workers,
+            check_runs,
+            activity,
+        } = self;
+        let runner = check_runner.as_ref().map(runner_content);
+        let QueueState {
+            setting,
+            runner: queue_runner,
+            supervisor,
+            last_failure,
+            status,
+            scheduler,
+        } = queue;
+        let supervisor = supervisor
+            .as_ref()
+            .map(|supervisor| (&supervisor.pid, &supervisor.host, &supervisor.started_at));
+        let queue = (
+            setting,
+            queue_runner.as_ref().map(runner_content),
+            supervisor,
+            last_failure,
+            status,
+            scheduler.content(),
+        );
         let mut writer = HashWriter(Sha256::new());
         serde_json::to_writer(
             &mut writer,
@@ -466,11 +472,18 @@ fn overdue_check(
 
 impl Ctx<'_> {
     /// Project intent plus the same live runner used by waiting schedules.
+    ///
+    /// # Errors
+    /// Propagates errors reading the schedule, queue settings and supervisor state.
     pub fn queue(&self) -> Result<QueueState> {
         let schedule = self.check_schedule()?;
         self.queue_state(schedule.runner, schedule.scheduler)
     }
 
+    /// Combine a captured schedule with the persisted queue state.
+    ///
+    /// # Errors
+    /// Fails if the settings, supervisor, failure history or queue lock cannot be read.
     pub fn queue_from_schedule(&self, schedule: &CheckSchedule) -> Result<QueueState> {
         self.queue_state(schedule.runner.clone(), schedule.scheduler.clone())
     }
@@ -573,6 +586,9 @@ impl Ctx<'_> {
 
     /// Read runner identity once, keeping a stale queue lock distinct from a
     /// live process. Remote one-shot locks have no heartbeat to establish life.
+    ///
+    /// # Errors
+    /// Returns an error if reservations, the lock or watcher registrations cannot be read.
     pub fn queue_runner(&self) -> Result<Option<CheckRunner>> {
         self.runner_for(&self.executions()?)
     }
@@ -613,8 +629,10 @@ impl Ctx<'_> {
             }
             _ => Vec::new(),
         };
-        if !watcher_owns_lock && !running.is_empty() {
-            let (pid, host, started, _) = lock.unwrap();
+        if !watcher_owns_lock
+            && !running.is_empty()
+            && let Some((pid, host, started, _)) = lock
+        {
             let heartbeat_at = started.clone();
             return Ok(Some(CheckRunner {
                 pid,
@@ -646,22 +664,23 @@ impl Ctx<'_> {
     /// Shared by dashboard, show, list and queue schedule. All waiting issues
     /// participate even when the consumer filters its result, and retained
     /// history is read once. Reading never acquires queue ownership.
+    ///
+    /// # Errors
+    /// Fails if reservations, active waits or check history cannot be read,
+    /// or if the accepted gates and the runner's schedule are inconsistent.
     pub fn check_schedule(&self) -> Result<CheckSchedule> {
         let now = self.now;
         let executions = self.executions()?;
         let runner = self.runner_for(&executions)?;
         let mut durations: HashMap<String, Vec<u64>> = HashMap::new();
         let mut st = self.conn.prepare(
-            "SELECT r.issue_id, r.duration_ms FROM check_run r
+            "SELECT r.issue_id, max(r.duration_ms, 0) FROM check_run r
              JOIN issue i ON i.id = r.issue_id
              WHERE i.state = 'waiting'",
         )?;
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)))? {
             let (id, duration) = row?;
-            durations
-                .entry(id)
-                .or_default()
-                .push(duration.max(0) as u64);
+            durations.entry(id).or_default().push(duration);
         }
         let mut waiting = HashMap::new();
         let mut order = Vec::new();
@@ -713,8 +732,8 @@ impl Ctx<'_> {
                 });
                 if let Some(check) = running {
                     wait.phase = Some(CheckPhase::Running);
-                    wait.started_at = check.started_at.clone();
-                    wait.eta_at = check.started_at.clone();
+                    wait.started_at.clone_from(&check.started_at);
+                    wait.eta_at.clone_from(&check.started_at);
                 } else if wait.due {
                     wait.phase = Some(if runner.is_some() {
                         CheckPhase::Queued
@@ -731,13 +750,16 @@ impl Ctx<'_> {
             self.scheduler_snapshot(&executions, runner.as_ref(), &mut waiting, order)?;
         Ok(CheckSchedule {
             runner,
-            waiting,
             scheduler,
+            waiting,
         })
     }
 
     /// The snapshot. The caller probes terminal liveness from the pinned
     /// launcher, host and terminal.
+    ///
+    /// # Errors
+    /// Fails if issue, session or queue data cannot be read or the snapshot cannot be encoded.
     pub fn dashboard(&self, activity: usize, alive: &TerminalAlive<'_>) -> Result<Dashboard> {
         self.dashboard_with_sessions(activity, None, &|session| {
             if session.actor.starts_with("agent:") && session.run_id.is_none() {
@@ -751,38 +773,11 @@ impl Ctx<'_> {
         })
     }
 
-    /// Apply session observations before deriving attention, groups, counts and
-    /// the content token. Managed runs must be inspected by their recorded identity.
-    pub fn dashboard_with_sessions(
+    fn dashboard_sessions(
         &self,
-        activity: usize,
-        checkout: Option<&Checkout>,
+        filter: &[&dyn rusqlite::ToSql],
         observe: &dyn Fn(&mut Session) -> Result<()>,
-    ) -> Result<Dashboard> {
-        let now = self.ts();
-        // Resolve identity without registering an empty checkout. An unknown
-        // checkout must match nothing, not the unassociated issues.
-        let repository_id = checkout
-            .map(|r| self.repository_id(r))
-            .transpose()?
-            .flatten();
-        let filter = rusqlite::params![checkout.is_none(), repository_id];
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {ISSUE_COLS} FROM issue i WHERE i.state != 'closed'
-             AND (?1 OR i.repository_id = ?2)
-             ORDER BY i.priority, i.created_at, i.id"
-        ))?;
-        let issues: Vec<Issue> = st
-            .query_map(filter, row_to_issue)?
-            .collect::<std::result::Result<_, _>>()?;
-        drop(st);
-
-        let inventory = self.repositories()?;
-        let repositories: HashMap<_, _> = inventory
-            .iter()
-            .map(|repository| (repository.id.as_str(), repository))
-            .collect();
-
+    ) -> Result<HashMap<String, Session>> {
         // Sessions: the active claim, or the one released to wait.
         let mut st = self.conn.prepare(&format!(
             "SELECT {CLAIM_COLS}, a.harness
@@ -810,15 +805,17 @@ impl Ctx<'_> {
                 claimed_at: c.claimed_at,
                 lease_until: c.lease_until,
                 active: c.released_at.is_none(),
-                run_id: c.run_id,
+                run_id: c.run_id.map(String::from),
                 diagnostics: None,
             };
             session.result = self.restoration_result(session.cause.as_ref())?;
             observe(&mut session)?;
-            sessions.insert(c.issue_id, session);
+            sessions.insert(c.issue_id.into(), session);
         }
-        drop(st);
+        Ok(sessions)
+    }
 
+    fn dashboard_returns(&self) -> Result<HashMap<String, String>> {
         // The last lifecycle event of each open issue says how it got there.
         let mut st = self.conn.prepare(
             "SELECT e.issue_id, e.op, e.payload FROM event e
@@ -866,8 +863,10 @@ impl Ctx<'_> {
                 Some((id, why.to_string()))
             })
             .collect();
-        drop(st);
+        Ok(returned)
+    }
 
+    fn dashboard_links(&self) -> Result<HashMap<String, Vec<Link>>> {
         let mut st = self.conn.prepare(
             "SELECT l.issue_id, l.url, l.label FROM link l
              JOIN issue i ON i.id = l.issue_id AND i.state != 'closed' ORDER BY l.rowid",
@@ -886,7 +885,10 @@ impl Ctx<'_> {
             let (id, link) = row?;
             links.entry(id).or_default().push(link);
         }
-        drop(st);
+        Ok(links)
+    }
+
+    fn dashboard_wakes(&self) -> Result<HashMap<String, WakeDisposition>> {
         // Diagnostic notes survive the bounded check journal. Lifecycle revisions,
         // not timestamps, prevent an old failure from flagging a newer session.
         let mut st = self.conn.prepare(
@@ -905,8 +907,24 @@ impl Ctx<'_> {
                 wakes.entry(id).or_insert(wake);
             }
         }
-        drop(st);
+        Ok(wakes)
+    }
 
+    fn dashboard_issues(
+        &self,
+        issues: Vec<Issue>,
+        inventory: &[Repository],
+        mut sessions: HashMap<String, Session>,
+        now: &str,
+    ) -> Result<(Vec<DashIssue>, CheckSchedule)> {
+        let repositories: HashMap<_, _> = inventory
+            .iter()
+            .map(|repository| (repository.id.as_str(), repository))
+            .collect();
+
+        let mut returned = self.dashboard_returns()?;
+        let mut links = self.dashboard_links()?;
+        let mut wakes = self.dashboard_wakes()?;
         let mut schedule = self.check_schedule()?;
         let mut out = Vec::with_capacity(issues.len());
         for i in issues {
@@ -939,8 +957,8 @@ impl Ctx<'_> {
                             attention.push(format!("Next action: {action}"));
                         }
                     }
-                    if let Some(why) = returned.get(&i.id) {
-                        attention.push(why.clone());
+                    if let Some(why) = returned.remove(&i.id) {
+                        attention.push(why);
                     }
                 }
                 State::Claimed => {
@@ -955,7 +973,7 @@ impl Ctx<'_> {
                                 .into(),
                             );
                         }
-                        if s.lease_until.as_deref().is_some_and(|t| t < now.as_str()) {
+                        if s.lease_until.as_deref().is_some_and(|t| t < now) {
                             attention.push("lease expired".into());
                         }
                     }
@@ -980,15 +998,15 @@ impl Ctx<'_> {
                 }
                 State::Closed => {}
             }
-            let group = if !attention.is_empty() {
-                Group::Attention
-            } else {
+            let group = if attention.is_empty() {
                 match i.state {
                     State::Claimed => Group::Running,
                     State::Waiting => Group::Waiting,
                     _ if blocked => Group::Blocked,
                     _ => Group::Ready,
                 }
+            } else {
+                Group::Attention
             };
             let links = links.remove(&i.id).unwrap_or_default();
             let gate_result = if waiting.is_none() {
@@ -1001,7 +1019,14 @@ impl Ctx<'_> {
                 repository: i
                     .repository_id
                     .as_deref()
-                    .map(|id| repositories[id].clone()),
+                    .map(|id| {
+                        repositories
+                            .get(id)
+                            .copied()
+                            .cloned()
+                            .ok_or_else(|| crate::error::not_found("repository", id))
+                    })
+                    .transpose()?,
                 title: i.title,
                 priority: i.priority,
                 epic: i.epic,
@@ -1025,13 +1050,49 @@ impl Ctx<'_> {
         }
         // Stable: keeps priority, then age, inside each group.
         out.sort_by_key(|i| i.group);
+        Ok((out, schedule))
+    }
+
+    /// Apply session observations before deriving attention, groups, counts and
+    /// the content token. Managed runs must be inspected by their recorded identity.
+    ///
+    /// # Errors
+    /// Propagates errors resolving the checkout, reading tracker data, observing
+    /// a session or encoding the snapshot.
+    pub fn dashboard_with_sessions(
+        &self,
+        activity: usize,
+        checkout: Option<&Checkout>,
+        observe: &dyn Fn(&mut Session) -> Result<()>,
+    ) -> Result<Dashboard> {
+        let now = self.ts();
+        // Resolve identity without registering an empty checkout. An unknown
+        // checkout must match nothing, not the unassociated issues.
+        let repository_id = checkout
+            .map(|r| self.repository_id(r))
+            .transpose()?
+            .flatten();
+        let filter = rusqlite::params![checkout.is_none(), repository_id];
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {ISSUE_COLS} FROM issue i WHERE i.state != 'closed'
+             AND (?1 OR i.repository_id = ?2)
+             ORDER BY i.priority, i.created_at, i.id"
+        ))?;
+        let issues: Vec<Issue> = st
+            .query_map(filter, row_to_issue)?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(st);
+
+        let inventory = self.repositories()?;
+        let sessions = self.dashboard_sessions(filter, observe)?;
+        let (out, schedule) = self.dashboard_issues(issues, &inventory, sessions, &now)?;
 
         let mut counts = Counts {
             closed: self.conn.query_row(
                 "SELECT count(*) FROM issue WHERE state = 'closed' AND (?1 OR repository_id = ?2)",
                 filter,
-                |row| row.get::<_, i64>(0),
-            )? as usize,
+                |row| row.get(0),
+            )?,
             ..Default::default()
         };
         for i in &out {
@@ -1053,7 +1114,7 @@ impl Ctx<'_> {
         )?;
         let activity = st
             .query_map(
-                rusqlite::params![checkout.is_none(), repository_id, activity as i64],
+                rusqlite::params![checkout.is_none(), repository_id, activity],
                 |r| {
                     let payload: String = r.get(5)?;
                     Ok(Event {
@@ -1080,7 +1141,7 @@ impl Ctx<'_> {
                     issue_id: r.get(1)?,
                     result: r.get(2)?,
                     at: r.get(3)?,
-                    duration_ms: r.get::<_, i64>(4)? as u64,
+                    duration_ms: r.get(4)?,
                     exit: r.get(5)?,
                     timed_out: r.get(6)?,
                     output: r.get(7)?,
@@ -1101,7 +1162,7 @@ impl Ctx<'_> {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)? as usize,
+                r.get::<_, usize>(2)?,
             ))
         })?;
         let mut epic_totals = BTreeMap::new();
@@ -1137,6 +1198,9 @@ impl Ctx<'_> {
     }
 
     /// The parts of one issue the snapshot leaves out.
+    ///
+    /// # Errors
+    /// Fails if the issue does not exist or its notes or history cannot be read.
     pub fn dashboard_detail(&self, id: &str) -> Result<Detail> {
         let issue = self.issue(id)?;
         Ok(Detail {

@@ -1,6 +1,5 @@
 use super::*;
 use std::io::Read;
-use std::os::fd::AsRawFd;
 
 /// A real stdout terminal without borrowing the user's terminal or check queue.
 struct Terminal {
@@ -11,13 +10,7 @@ struct Terminal {
 impl Terminal {
     fn new() -> Self {
         let (reader, writer) = pty::pair();
-        // SAFETY: reader is live; only its file status flags are changed.
-        unsafe {
-            assert_eq!(
-                libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK),
-                0
-            );
-        }
+        pty::nonblocking(&reader);
         Self { reader, writer }
     }
 
@@ -47,7 +40,7 @@ impl Terminal {
                 Ok(0) => break,
                 Ok(n) => bytes.extend_from_slice(&buffer[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                Err(e) if e.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => break,
                 Err(e) => panic!("reading terminal: {e}"),
             }
         }

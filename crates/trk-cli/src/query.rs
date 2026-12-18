@@ -4,21 +4,21 @@ use trk_core::error::{Code, Error, Result};
 
 use crate::env::Env;
 
-pub struct Query {
+pub(crate) struct Selection {
     pub query: String,
     pub fields: Option<Vec<String>>,
     pub sort: Option<String>,
     pub limit: Option<usize>,
 }
 
-pub fn resolve(
+pub(crate) fn resolve(
     env: &Env,
     q: &str,
     mut fields: Option<Vec<String>>,
     mut sort: Option<String>,
     mut limit: Option<usize>,
     ready: bool,
-) -> Result<Query> {
+) -> Result<Selection> {
     let mut query = q.trim().to_string();
     if let Some(name) = query.strip_prefix('@') {
         let (name, rest) = name.split_once(' ').unwrap_or((name, ""));
@@ -41,7 +41,7 @@ pub fn resolve(
     if ready {
         query = format!("ready {query}");
     }
-    Ok(Query {
+    Ok(Selection {
         query,
         fields,
         sort,
@@ -50,7 +50,7 @@ pub fn resolve(
 }
 
 /// Recheck membership inside the claim transaction, preserving normal readiness errors.
-pub fn revalidate(c: &trk_core::Ctx<'_>, id: &str, query: Option<&str>) -> Result<()> {
+pub(crate) fn revalidate(c: &trk_core::Ctx<'_>, id: &str, query: Option<&str>) -> Result<()> {
     if let Some(query) = query
         && !c.query_matches(id, query)?
         && c.query_matches(id, "ready")?

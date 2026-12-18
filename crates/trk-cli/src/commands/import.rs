@@ -11,6 +11,7 @@ pub(super) use candidate::run;
 pub(crate) use journal::guard;
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,29 @@ use crate::render::Out;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(Code::InvalidState, message)
+}
+
+fn parent(path: &Path) -> Result<&Path> {
+    path.parent()
+        .ok_or_else(|| invalid(format!("missing import path parent: {}", path.display())))
+}
+
+fn file_name(path: &Path) -> Result<&std::ffi::OsStr> {
+    path.file_name()
+        .ok_or_else(|| invalid(format!("missing import file name: {}", path.display())))
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    value[key]
+        .as_str()
+        .ok_or_else(|| invalid(format!("expected string for import field '{key}'")))
+}
+
+fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
+    value[key]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| invalid(format!("expected array for import field '{key}'")))
 }
 
 #[derive(Default)]
@@ -98,9 +122,9 @@ impl Input {
                 path.display()
             )));
         }
-        let dir = database.parent().unwrap();
+        let dir = parent(&database)?;
         let archive = !dir.ends_with(DIR_NAME);
-        let root = if archive { dir } else { dir.parent().unwrap() }.to_owned();
+        let root = if archive { dir } else { parent(dir)? }.to_owned();
         let database = database.canonicalize()?;
         if root.to_str().is_none() || database.to_str().is_none() {
             return Err(bad_args("import paths must be UTF-8"));
@@ -219,9 +243,9 @@ impl Project {
         Ok(Self {
             input,
             snapshot,
+            source_inputs,
             checkout,
             report,
-            source_inputs,
         })
     }
 
@@ -263,14 +287,14 @@ pub(super) fn plan(
     let name = output
         .file_name()
         .ok_or_else(|| bad_args("--output requires a new review directory"))?;
-    let output = output.parent().unwrap().canonicalize()?.join(name);
+    let output = parent(&output)?.canonicalize()?.join(name);
     let publication_review = publication_review
         .map(|path| -> Result<_> {
             let path = std::path::absolute(path)?;
             let name = path
                 .file_name()
                 .ok_or_else(|| bad_args("select a publication review file"))?;
-            Ok(path.parent().unwrap().canonicalize()?.join(name))
+            Ok(parent(&path)?.canonicalize()?.join(name))
         })
         .transpose()?;
     let Review { report, .. } = inspect(
@@ -286,20 +310,24 @@ pub(super) fn plan(
     save(&plan_path, &report)?;
     let mut summary = format!(
         "Import {}: {}\nReview {}",
-        report["status"].as_str().unwrap(),
-        report["destination"]["database"].as_str().unwrap(),
+        text(&report, "status")?,
+        text(&report["destination"], "database")?,
         plan_path.display()
     );
-    for source in report["sources"].as_array().unwrap() {
-        summary.push_str(&format!(
+    for source in array(&report, "sources")? {
+        let _ = write!(
+            summary,
             "\n{}: {} ({})",
-            source["token"].as_str().unwrap(),
-            source["database"].as_str().unwrap(),
-            source["status"].as_str().unwrap()
-        ));
+            text(source, "token")?,
+            text(source, "database")?,
+            text(source, "status")?
+        );
     }
-    for problem in report["blockers"].as_array().unwrap() {
-        summary.push_str(&format!("\nBlocked: {}", problem.as_str().unwrap()));
+    for problem in array(&report, "blockers")? {
+        let problem = problem
+            .as_str()
+            .ok_or_else(|| invalid("invalid import blocker"))?;
+        let _ = write!(summary, "\nBlocked: {problem}");
     }
     Ok(Out::Text(summary, report))
 }
@@ -320,7 +348,7 @@ fn inspect(
     if destination != home.db {
         blockers.push("destination database must not be a symlink".to_owned());
     }
-    let mut protected = vec![home.dir.clone(), destination.parent().unwrap().to_owned()];
+    let mut protected = vec![home.dir.clone(), parent(&destination)?.to_owned()];
     let dest_identity = identity(&destination)?;
     for path in sources {
         let input = Input::project(path)?;
@@ -330,7 +358,7 @@ fn inspect(
         if !input.archive && input.database != input.root.join(DIR_NAME).join(DB_NAME) {
             blockers.push("project database must not be a symlink".to_owned());
         }
-        protected.push(input.database.parent().unwrap().to_owned());
+        protected.push(parent(&input.database)?.to_owned());
         if !input.archive {
             protected.push(input.root.join(DIR_NAME).canonicalize()?);
         }
@@ -367,7 +395,7 @@ fn inspect(
         "home":home.dir, "database":destination, "identity":dest_identity, "version":dest.version, "fingerprint":dest.fingerprint,
         "contains_work": (["issue","event","epic","import_source"].iter().any(|key| inventory.counts[*key]>0)),
         "inventory":inventory,"configuration":config::destination(&home.dir,&dest.conn,&mut blockers),
-        "files":runtime::inventory(&home.dir,&dest.conn,None,&mut Default::default(),&mut blockers)?,
+        "files":runtime::inventory(&home.dir,&dest.conn,None,&mut BTreeMap::new(),&mut blockers)?,
     });
     dest_report["input_fingerprint"] = digest(&dest_report)?.into();
     let mut projects = Vec::new();
@@ -400,8 +428,10 @@ fn inspect(
                 {
                     blockers.push(format!("{token} and {other} share checkout {}; reconcile roots, catalogs, working directories and routes",repo.primary_root));
                 }
-                for worker in project.report["inventory"]["workers"].as_array().unwrap() {
-                    let name = worker.as_str().unwrap();
+                for worker in array(&project.report["inventory"], "workers")? {
+                    let name = worker
+                        .as_str()
+                        .ok_or_else(|| invalid("invalid worker name in import inventory"))?;
                     if let Some(other) = workers.insert(name.to_owned(), token.clone()) {
                         blockers.push(format!(
                             "{token}: worker name conflict with {other}: {name}"

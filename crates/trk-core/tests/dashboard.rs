@@ -1,11 +1,16 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
 mod common;
 
 use serde_json::{Value, json};
 use trk_core::model::OnPass;
-use trk_core::ops::{Edit, NewIssue};
+use trk_core::ops::{ClaimOpts, Edit, NewIssue};
 use trk_core::repository::Checkout;
 use trk_core::view::With;
-use trk_core::{Store, StoreOpts};
+use trk_core::{Ctx, Store, StoreOpts};
 
 const HUMAN: &str = "human:alice@example.com";
 
@@ -454,7 +459,12 @@ fn check_watch_is_visible_while_idle_and_uses_physical_time() {
         .write(HUMAN, false, |c| c.check_watch_release(pid, None))
         .unwrap();
     assert!(snapshot(&store)["queue_runner"].is_null());
-    assert!(store.read(None, |c| c.check_lock()).unwrap().is_some());
+    assert!(
+        store
+            .read(None, |c: &Ctx<'_>| c.check_lock())
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -595,7 +605,7 @@ fn waiting_issue(store: &mut Store, id: &str, priority: &str, due: Option<&str>,
                 priority: Some(priority.into()),
                 ..Default::default()
             })?;
-            c.claim(id, Default::default())?;
+            c.claim(id, ClaimOpts::default())?;
             if gated {
                 let mut gate = common::gate("review-ready", OnPass::Close);
                 gate.obligations["requirements"] =
@@ -1126,7 +1136,7 @@ fn subsecond_snapshots_agree_with_queue_eligibility() {
         true,
     );
     let queue = store.read(None, |c| c.check_queue(false)).unwrap();
-    assert!(queue.is_empty());
+    assert_eq!(queue, [] as [trk_core::model::Issue; 0]);
     let dashboard = snapshot(&store);
     let waiting = &row(&dashboard, "r0vnded")["waiting"];
     assert_eq!(waiting["due"], false);
@@ -1281,7 +1291,12 @@ fn queue_status_combines_intent_liveness_and_lock_ownership() {
         let state = snapshot(&store);
         assert_eq!(state["queue"]["status"], absent);
         assert!(state["queue"]["runner"].is_null());
-        assert!(store.read(None, |c| c.check_lock()).unwrap().is_some());
+        assert!(
+            store
+                .read(None, |c: &Ctx<'_>| c.check_lock())
+                .unwrap()
+                .is_some()
+        );
         store
             .write(HUMAN, false, |c| {
                 c.check_lock_release(41)?;

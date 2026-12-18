@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -70,6 +72,10 @@ fn lower_with(
     })
 }
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "fixture names must be valid configuration names"
+)]
 fn name(text: &str) -> Name {
     serde_json::from_value(json!(text)).unwrap()
 }

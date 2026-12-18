@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -62,8 +63,8 @@ fn native_rex_harness(name: &str) -> bool {
 }
 
 fn set_rex_profile(config: &mut toml_edit::DocumentMut, server: &str) {
-    guided::set(config, "launcher.profiles.rex", "driver", &"rex".into());
-    guided::set(config, "launcher.profiles.rex", "server", &server.into());
+    guided::set(config, "launcher.profiles.rex", "driver", "rex");
+    guided::set(config, "launcher.profiles.rex", "server", server);
 }
 
 /// Never adopt a project database, a partial install or an unknown layout.
@@ -97,8 +98,10 @@ fn preflight(loc: &env::Location) -> Result<Vec<String>> {
             let inventory = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
-                .map(|table| table.keys().cloned().collect::<Vec<_>>().join(", "))
-                .unwrap_or_else(|| "unreadable or invalid TOML".into());
+                .map_or_else(
+                    || "unreadable or invalid TOML".into(),
+                    |table| table.keys().cloned().collect::<Vec<_>>().join(", "),
+                );
             let message = format!(
                 "Legacy user settings at {} (sections: {}). Not inherited or modified. Conversion target: {}",
                 path.display(),
@@ -131,46 +134,57 @@ fn select_compute(config: &mut toml_edit::DocumentMut, harness: &str) {
                 config,
                 "compute.profiles.installed",
                 "harness",
-                &"std.harnesses.opencode".into(),
+                "std.harnesses.opencode",
             );
             guided::set(
                 config,
                 "compute.profiles.installed",
                 "model",
-                &"openai/gpt-6.1-sol".into(),
+                "openai/gpt-6.1-sol",
             );
             "compute.installed"
         }
         _ => unreachable!("detected built-in harness"),
     };
-    guided::set(config, "compute", "default", &profile.into());
+    guided::set(config, "compute", "default", profile);
 }
 
-fn available_bundle_profiles(config: &toml_edit::DocumentMut) -> DetectedProfiles {
-    let source = &config["launcher"];
-    let profiles = &source["profiles"];
-    DetectedProfiles {
-        launchers: source["use"]
-            .as_array()
-            .expect("launcher preferences")
-            .iter()
-            .filter_map(|name| {
-                let name = name.as_str().expect("launcher name");
-                let profile = profiles[name]
-                    .clone()
-                    .into_value()
-                    .expect("builtin launcher table");
-                let profile = trk_core::config_v2::settings::LauncherProfile::deserialize(
-                    profile.into_deserializer(),
-                )
-                .expect("builtin launcher");
-                let launcher = launcher::Launcher {
-                    profile,
-                    ..Default::default()
-                };
-                launcher.is_available(None).then(|| name.to_owned())
-            })
-            .collect(),
+fn available_bundle_profiles(config: &toml_edit::DocumentMut) -> Result<DetectedProfiles> {
+    let source = config
+        .get("launcher")
+        .ok_or_else(|| bad_args("missing launcher settings in bundle"))?;
+    let profiles = source
+        .get("profiles")
+        .ok_or_else(|| bad_args("missing launcher profiles in bundle"))?;
+    let preferences = source
+        .get("use")
+        .and_then(toml_edit::Item::as_array)
+        .ok_or_else(|| bad_args("invalid launcher preferences in bundle"))?;
+    let mut launchers = Vec::new();
+    for name in preferences {
+        let name = name
+            .as_str()
+            .ok_or_else(|| bad_args("invalid launcher name in bundle"))?;
+        let profile = profiles
+            .get(name)
+            .ok_or_else(|| bad_args(format!("missing launcher profile '{name}'")))?
+            .clone()
+            .into_value()
+            .map_err(|_| bad_args(format!("invalid launcher profile '{name}'")))?;
+        let profile = trk_core::config_v2::settings::LauncherProfile::deserialize(
+            profile.into_deserializer(),
+        )
+        .map_err(|error| bad_args(format!("invalid launcher profile '{name}': {error}")))?;
+        let launcher = launcher::Launcher {
+            profile,
+            ..Default::default()
+        };
+        if launcher.is_available(None) {
+            launchers.push(name.to_owned());
+        }
+    }
+    Ok(DetectedProfiles {
+        launchers,
         harnesses: [
             ("omp", "omp"),
             ("claude-code", "claude"),
@@ -183,11 +197,11 @@ fn available_bundle_profiles(config: &toml_edit::DocumentMut) -> DetectedProfile
         .map(|(name, _)| name.to_owned())
         .collect(),
         rex_server: None,
-    }
+    })
 }
 
-fn detect_bundle_profiles(config: &mut toml_edit::DocumentMut) -> DetectedProfiles {
-    let mut detected = available_bundle_profiles(config);
+fn detect_bundle_profiles(config: &mut toml_edit::DocumentMut) -> Result<DetectedProfiles> {
+    let mut detected = available_bundle_profiles(config)?;
     if detected
         .harnesses
         .first()
@@ -201,14 +215,11 @@ fn detect_bundle_profiles(config: &mut toml_edit::DocumentMut) -> DetectedProfil
         config,
         "launcher",
         "use",
-        &toml::Value::Array(
-            detected
-                .launchers
-                .iter()
-                .cloned()
-                .map(toml::Value::String)
-                .collect(),
-        ),
+        detected
+            .launchers
+            .iter()
+            .map(String::as_str)
+            .collect::<toml_edit::Array>(),
     );
     if let Some(server) = &detected.rex_server {
         set_rex_profile(config, server);
@@ -216,7 +227,7 @@ fn detect_bundle_profiles(config: &mut toml_edit::DocumentMut) -> DetectedProfil
     if let Some(harness) = detected.harnesses.first() {
         select_compute(config, harness);
     }
-    detected
+    Ok(detected)
 }
 
 fn landing_mode(schema: &crate::schema2::Schema2) -> &str {
@@ -318,6 +329,108 @@ pub(super) fn source_files(
     Ok(files)
 }
 
+struct FileReport {
+    written: Vec<String>,
+    kept: Vec<String>,
+    differ: Vec<String>,
+}
+
+fn publish_files(
+    dir: &Path,
+    files: InstallFiles,
+    record_source: bool,
+    builtin: bool,
+) -> Result<FileReport> {
+    let mut written = vec![];
+    let mut kept = vec![];
+    // Compare kept files with the selected source, not another preset.
+    let mut differ = vec![];
+    for (rel, content) in files {
+        let p = dir.join(&rel);
+        let name = rel.to_string_lossy().into_owned();
+        if !record_source {
+            kept.push(name.clone());
+            if std::fs::read(&p).is_ok_and(|installed| {
+                if rel == Path::new("config.toml") {
+                    match (
+                        config_bytes(&installed, builtin),
+                        config_bytes(&content, builtin),
+                    ) {
+                        (Some(installed), Some(source)) => installed != source,
+                        _ => true,
+                    }
+                } else {
+                    installed != content.as_ref()
+                }
+            }) {
+                differ.push(name);
+            }
+            continue;
+        }
+        std::fs::File::create_new(&p)?.write_all(&content)?;
+        written.push(name);
+    }
+    Ok(FileReport {
+        written,
+        kept,
+        differ,
+    })
+}
+
+fn agent_warnings(env: &Env, detected: Option<&DetectedProfiles>, warnings: &mut Vec<String>) {
+    match landing_mode(&env.schema2) {
+            "merge" if env.user.run.verify.trim().is_empty() => warnings.push(
+                "local landing needs no review or approval and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
+            ),
+            "pr" => {
+                warnings.push(
+                    "GitHub landing requires authenticated `gh`; run `gh auth login` before running agents".to_owned(),
+                );
+                if !trk_agent::harness::installed("gh") {
+                    warnings.push(
+                        "`gh` is not on PATH: install the GitHub CLI for pull-request landing".to_owned(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    if let Some(detected) = detected {
+        if detected.launchers.is_empty() {
+            warnings.push(
+                "no launcher detected: make qualified local Rex, Herdr, hc, or tmux available and select [launcher] use in config.toml (for example [\"tmux\"] or [\"hc\"]), or run `trk run --foreground`".to_owned(),
+            );
+        }
+        if detected.harnesses.is_empty() {
+            warnings.push(
+                "no harness detected: install omp, claude, codex, opencode, or pi and select [compute] default in config.toml".to_owned(),
+            );
+        }
+    }
+}
+
+fn next_steps(text: &mut String, env: &Env) {
+    let schema2 = &env.schema2;
+    text.push_str("\n\nNext: trk create \"First task\"");
+    if let Ok((_, issue_type)) = schema2
+        .catalog
+        .select_for_filing(None, env.loc.project_git.is_some())
+    {
+        if let Some(fields) = &issue_type.fields {
+            for field in &fields.value {
+                let _ = write!(
+                    text,
+                    " --field {}=\"Describe {}\"",
+                    field.as_str(),
+                    field.as_str()
+                );
+            }
+        }
+    } else {
+        text.push_str(" --type TYPE --field NAME=\"Text\"");
+    }
+    text.push_str("\n  trk run --dry-run --json");
+}
+
 /// Prepare and validate before publishing any installation files.
 fn install(
     g: &Global,
@@ -376,7 +489,7 @@ fn install(
             .parse::<toml_edit::DocumentMut>()
             .map_err(|error| bad_args(format!("install source config.toml: {error}")))?;
         if !minimal && from.is_none() && record_source && guided.is_none() {
-            detected = Some(detect_bundle_profiles(&mut document));
+            detected = Some(detect_bundle_profiles(&mut document)?);
         }
         if let Some(setup) = guided
             && !config_path.exists()
@@ -395,7 +508,8 @@ fn install(
         let schema = if config_path.exists() {
             crate::schema2::Schema2::load(&trk_core::config::ConfigDir::new(&dir))?
         } else {
-            preview_schema.expect("new configuration validated before confirmation")
+            preview_schema
+                .ok_or_else(|| bad_args("no validated configuration available for guided setup"))?
         };
         let user = schema.user_config(loc.project_git.is_some())?;
         trk_core::config::parse_duration(&user.claims.agent_lease)?;
@@ -424,35 +538,11 @@ fn install(
             "tracker home changed during setup; review and rerun `trk install`",
         ));
     }
-    let mut written = vec![];
-    let mut kept = vec![];
-    // Compare kept files with the selected source, not another preset.
-    let mut differ = vec![];
-    for (rel, content) in files {
-        let p = dir.join(&rel);
-        let name = rel.to_string_lossy().into_owned();
-        if !record_source {
-            kept.push(name.clone());
-            if std::fs::read(&p).is_ok_and(|installed| {
-                if rel == Path::new("config.toml") {
-                    match (
-                        config_bytes(&installed, from.is_none()),
-                        config_bytes(&content, from.is_none()),
-                    ) {
-                        (Some(installed), Some(source)) => installed != source,
-                        _ => true,
-                    }
-                } else {
-                    installed != content.as_ref()
-                }
-            }) {
-                differ.push(name);
-            }
-            continue;
-        }
-        std::fs::File::create_new(&p)?.write_all(&content)?;
-        written.push(name);
-    }
+    let FileReport {
+        written,
+        kept,
+        differ,
+    } = publish_files(&dir, files, record_source, from.is_none())?;
     let env = Env::at(loc, g)?;
     let created = !env.loc.home.db.is_file();
     trk_core::Store::install(&env.loc.home.db, env.store_opts()?)?;
@@ -486,54 +576,27 @@ fn install(
             ("launchers", &detected.launchers),
             ("harnesses", &detected.harnesses),
         ] {
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 "\n{label:10}{}",
                 if names.is_empty() {
                     "none detected".to_owned()
                 } else {
                     names.join(" > ")
                 }
-            ));
+            );
         }
     }
     if !differ.is_empty() {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n\nKept files that differ from the selected install source (your edits, or newer defaults):\n  {}",
             differ.join("\n  ")
-        ));
+        );
     }
     warnings.extend(skill.warnings);
     if !minimal && from.is_none() && guided.is_none_or(|setup| setup.agents) {
-        match landing_mode(&env.schema2) {
-            "merge" if env.user.run.verify.trim().is_empty() => warnings.push(
-                "local landing needs no review or approval and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
-            ),
-            "pr" => {
-                warnings.push(
-                    "GitHub landing requires authenticated `gh`; run `gh auth login` before running agents".to_owned(),
-                );
-                if !trk_agent::harness::installed("gh") {
-                    warnings.push(
-                        "`gh` is not on PATH: install the GitHub CLI for pull-request landing".to_owned(),
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(detected) = &detected
-        && guided.is_none_or(|setup| setup.agents)
-    {
-        if detected.launchers.is_empty() {
-            warnings.push(
-                "no launcher detected: make qualified local Rex, Herdr, hc, or tmux available and select [launcher] use in config.toml (for example [\"tmux\"] or [\"hc\"]), or run `trk run --foreground`".to_owned(),
-            );
-        }
-        if detected.harnesses.is_empty() {
-            warnings.push(
-                "no harness detected: install omp, claude, codex, opencode, or pi and select [compute] default in config.toml".to_owned(),
-            );
-        }
+        agent_warnings(&env, detected.as_ref(), &mut warnings);
     }
     if env.actor.is_none() {
         warnings.push(format!(
@@ -542,29 +605,9 @@ fn install(
         ));
     }
     for w in &warnings {
-        text.push_str(&format!("\nwarning: {w}"));
+        let _ = write!(text, "\nwarning: {w}");
     }
-    {
-        let schema2 = &env.schema2;
-        text.push_str("\n\nNext: trk create \"First task\"");
-        if let Ok((_, issue_type)) = schema2
-            .catalog
-            .select_for_filing(None, env.loc.project_git.is_some())
-        {
-            if let Some(fields) = &issue_type.fields {
-                for field in &fields.value {
-                    text.push_str(&format!(
-                        " --field {}=\"Describe {}\"",
-                        field.as_str(),
-                        field.as_str()
-                    ));
-                }
-            }
-        } else {
-            text.push_str(" --type TYPE --field NAME=\"Text\"");
-        }
-        text.push_str("\n  trk run --dry-run --json");
-    }
+    next_steps(&mut text, &env);
     Ok(Out::Text(
         text,
         json!({"home": dir, "dir": dir, "db": env.loc.home.db, "db_created": created,

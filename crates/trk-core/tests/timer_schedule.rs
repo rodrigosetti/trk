@@ -3,7 +3,7 @@ use trk_core::gate::DisplaySchema;
 use trk_core::model::OnPass;
 use trk_core::ops::{ClaimOpts, NewIssue};
 use trk_core::waits::{GatePurpose, GateSchedule, GatedWait};
-use trk_core::{Store, StoreOpts};
+use trk_core::{Ctx, Store, StoreOpts};
 
 #[test]
 fn mixed_precision_deadlines_order_and_become_due_at_the_exact_instant() {
@@ -75,14 +75,15 @@ fn mixed_precision_deadlines_order_and_become_due_at_the_exact_instant() {
     )
     .unwrap();
     assert_eq!(
-        store.read(None, |c| c.check_delay()).unwrap().unwrap(),
+        store
+            .read(None, |c: &Ctx<'_>| c.check_delay())
+            .unwrap()
+            .unwrap(),
         std::time::Duration::from_secs(1)
     );
-    assert!(
-        store
-            .read(None, |c| c.check_queue(false))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.read(None, |c| c.check_queue(false)).unwrap(),
+        [] as [trk_core::model::Issue; 0]
     );
     let ordered = store.read(None, |c| c.check_queue(true)).unwrap();
     assert_eq!(ordered[0].id, ids[1]);

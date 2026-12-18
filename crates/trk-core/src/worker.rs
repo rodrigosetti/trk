@@ -132,6 +132,9 @@ pub(crate) fn check_worker_scope(name: &str, issue: &crate::model::Issue) -> Res
 
 impl Ctx<'_> {
     /// Persisted workers and outstanding manual attempts, including removed configuration.
+    ///
+    /// # Errors
+    /// Fails if the settings or outstanding attempts cannot be queried.
     pub fn worker_names(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT name FROM worker_setting
@@ -144,6 +147,9 @@ impl Ctx<'_> {
     }
 
     /// List persisted rows, including disabled workers, in name order.
+    ///
+    /// # Errors
+    /// Fails if settings cannot be read or their saved diagnostics cannot be decoded.
     pub fn worker_settings(&self) -> Result<Vec<WorkerSetting>> {
         let mut stmt = self.conn.prepare(
             "SELECT name, enabled, set_by, set_at, last_failure, last_dispatch FROM worker_setting ORDER BY name",
@@ -154,6 +160,9 @@ impl Ctx<'_> {
     }
 
     /// An unrecorded worker is disabled without attribution or diagnostics.
+    ///
+    /// # Errors
+    /// Returns an error if an existing setting or its diagnostics cannot be read.
     pub fn worker_setting(&self, name: &str) -> Result<WorkerSetting> {
         Ok(self.conn.query_row(
             "SELECT name, enabled, set_by, set_at, last_failure, last_dispatch FROM worker_setting WHERE name = ?1",
@@ -170,16 +179,16 @@ impl Ctx<'_> {
     }
 
     /// Only humans may control intent, even when the requested state is unchanged.
+    ///
+    /// # Errors
+    /// Fails without a human actor or if the setting, audit or retry update fails.
     pub fn set_worker_enabled(&self, name: &str, enabled: bool) -> Result<WorkerSetting> {
-        let actor = match self.actor.as_ref() {
-            Some(actor @ ActorId::Human { .. }) => actor,
-            _ => {
-                return Err(Error::new(
-                    Code::NotPermitted,
-                    "only a human may change worker enablement",
-                )
-                .with_hint("ask the human to enable or disable the project's worker"));
-            }
+        let Some(actor @ ActorId::Human { .. }) = self.actor.as_ref() else {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "only a human may change worker enablement",
+            )
+            .with_hint("ask the human to enable or disable the project's worker"));
         };
         let setting = self.worker_setting(name)?;
         if setting.enabled != enabled {
@@ -261,6 +270,9 @@ impl Ctx<'_> {
     }
 
     /// Keep the most recent worker failure without changing enablement or attribution.
+    ///
+    /// # Errors
+    /// Fails if the diagnostic cannot be encoded or saved.
     pub fn record_worker_failure(&self, name: &str, failure: &QueueFailure) -> Result<()> {
         self.conn.execute(
             "INSERT INTO worker_setting (name, last_failure) VALUES (?1, ?2)
@@ -271,6 +283,9 @@ impl Ctx<'_> {
     }
 
     /// Keep the last real dispatch without changing intent, attribution or failure history.
+    ///
+    /// # Errors
+    /// Fails if the dispatch record cannot be encoded or saved.
     pub fn record_worker_dispatch(&self, name: &str, dispatch: &Value) -> Result<()> {
         self.conn.execute(
             "INSERT INTO worker_setting (name, last_dispatch) VALUES (?1, ?2)
@@ -281,6 +296,9 @@ impl Ctx<'_> {
     }
 
     /// Cancel a scheduled retry without discarding the failure.
+    ///
+    /// # Errors
+    /// Fails if the stored failure cannot be updated.
     pub fn clear_worker_retry(&self, name: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE worker_setting SET last_failure = json_set(last_failure, '$.next_retry_at', NULL)
@@ -291,6 +309,9 @@ impl Ctx<'_> {
     }
 
     /// Check intent and reserve in the caller's same write transaction.
+    ///
+    /// # Errors
+    /// Propagates setting lookup and reservation errors. A disabled or full worker yields `None`.
     pub fn reserve_enabled_worker(
         &self,
         name: &str,
@@ -314,6 +335,9 @@ impl Ctx<'_> {
     }
 
     /// Outstanding reservations and sessions, including waits and uncertain launches.
+    ///
+    /// # Errors
+    /// Returns an error if outstanding attempts cannot be read.
     pub fn worker_attempts(&self, name: &str) -> Result<Vec<WorkerAttempt>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLS} FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended' ORDER BY claim"
@@ -325,6 +349,9 @@ impl Ctx<'_> {
 
     /// Free installation slots, including all scopes and even removed workers'
     /// outstanding attempts. Lowering the limit does not evict existing owners.
+    ///
+    /// # Errors
+    /// Fails if the number of occupied slots cannot be read as a `usize`.
     pub fn worker_capacity_remaining(&self) -> Result<Option<usize>> {
         let Some(limit) = self.opts.worker_capacity else {
             return Ok(None);
@@ -332,7 +359,7 @@ impl Ctx<'_> {
         let occupied: usize = self.conn.query_row(
             "SELECT count(*) FROM worker_attempt WHERE phase <> 'ended'",
             [],
-            |row| row.get::<_, isize>(0).map(|count| count as usize),
+            |row| row.get(0),
         )?;
         Ok(Some(limit.saturating_sub(occupied)))
     }
@@ -345,7 +372,7 @@ impl Ctx<'_> {
         let occupied: usize = self.conn.query_row(
             "SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended'",
             [name],
-            |row| row.get::<_, isize>(0).map(|count| count as usize),
+            |row| row.get(0),
         )?;
         if occupied >= slots {
             return Ok(Some("the original worker has no free slots"));
@@ -358,6 +385,10 @@ impl Ctx<'_> {
 
     /// Check capacity, claim ready work and persist its identity in one write transaction.
     /// `None` means full; claim/readiness errors retain their ordinary domain errors.
+    ///
+    /// # Errors
+    /// Rejects forced claims, zero slots and ineligible issues. Propagates errors
+    /// claiming the issue, preparing its run or recording the attempt.
     pub fn reserve_worker(
         &self,
         name: &str,
@@ -405,7 +436,7 @@ impl Ctx<'_> {
             issue,
             actor: claim.actor,
             claim: claim.id,
-            run_id: run.id,
+            run_id: run.id.into(),
             phase: "reserved".into(),
             pid: i64::from(std::process::id()),
             host: crate::system::hostname().map(str::to_owned),
@@ -422,6 +453,10 @@ impl Ctx<'_> {
     }
 
     /// Advance only the owning session's launch phase. A fast session may already have ended.
+    ///
+    /// # Errors
+    /// Fails for an unknown attempt, a different actor, an invalid phase transition
+    /// or an error reading or updating the run and attempt.
     pub fn worker_phase(&self, id: &str, phase: &str) -> Result<bool> {
         let previous = match phase {
             "launching" => "reserved",
@@ -429,7 +464,7 @@ impl Ctx<'_> {
             _ => return Err(bad_args("worker phase must be launching or started")),
         };
         let attempt = self.worker_attempt(id)?;
-        if attempt.actor != self.actor_str() {
+        if attempt.actor != self.actor_str()? {
             return Err(Error::new(
                 Code::NotClaimant,
                 "only the worker session may advance its launch phase",
@@ -456,19 +491,25 @@ impl Ctx<'_> {
         if phase == "launching" {
             self.conn.execute(
                 "UPDATE worker_attempt SET phase = ?2 WHERE id = ?1 AND actor = ?3 AND phase = ?4",
-                params![id, phase, self.actor_str(), previous],
+                params![id, phase, attempt.actor, previous],
             )?;
         }
         Ok(true)
     }
 
     /// End this actor's slots when its harness process exits, even if it left work waiting.
+    ///
+    /// # Errors
+    /// Propagates errors identifying the session or ending its runs.
     pub fn worker_session_ended(&self) -> Result<()> {
         self.run_session_ended()
     }
 
     /// Cancel only a never-launched reservation whose exact local owner is proven gone.
     /// Uncertain (`launching`) attempts are deliberately never recovered automatically.
+    ///
+    /// # Errors
+    /// Fails if the attempt is unknown or the claim release or audit cannot be recorded.
     pub fn worker_cancel_reserved(&self, id: &str) -> Result<bool> {
         let attempt = self.worker_attempt(id)?;
         if attempt.phase != "reserved"

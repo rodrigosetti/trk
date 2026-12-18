@@ -112,7 +112,7 @@ pub(crate) fn write(env: &Env, change: impl Into<Change>, dry_run: bool) -> Resu
 
 pub(crate) fn complete(prefix: &str) -> Result<Vec<String>> {
     read(
-        &Env::installation(&Default::default())?,
+        &Env::installation(&crate::Global::default())?,
         queries::Read::Complete {
             prefix: prefix.into(),
         },
@@ -132,7 +132,7 @@ pub(in crate::server) fn send_to<T: DeserializeOwned>(
     request: &Request,
 ) -> Result<T> {
     // Keep the negotiated instance, not the start lock, through long polls.
-    client._transition = None;
+    client.transition = None;
     let (route, key, body) = match request {
         Request::Read(read) => ("tracking/read", None, serde_json::to_vec(&read)?),
         Request::Write {

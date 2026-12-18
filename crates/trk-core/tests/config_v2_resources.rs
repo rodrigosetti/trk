@@ -45,6 +45,10 @@ fn embedded(manifest: &str) -> ResourceContext {
     }
 }
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 fn write(root: &Path, path: &str, text: &str) -> PathBuf {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();

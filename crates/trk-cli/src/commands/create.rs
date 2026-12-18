@@ -9,7 +9,7 @@ use crate::{editor, server};
 use trk_app::tracking::issues::{Change, CreateEditor, Read};
 use trk_app::tracking::runtime::{Action, Launch};
 use trk_core::error::Error;
-use trk_core::model::{BlockerMode, DEFAULT_PRIORITY};
+use trk_core::model::DEFAULT_PRIORITY;
 use trk_core::ops::NewIssue;
 use trk_core::repository::Checkout;
 
@@ -51,8 +51,7 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
                 tags: tags.into_iter().collect(),
                 blocked_by,
                 blocks,
-                blocker_mode: BlockerMode::parse(&blocker_mode)
-                    .expect("clap validates blocker mode"),
+                blocker_mode: super::blocker_mode(&blocker_mode)?,
                 ..Default::default()
             },
             dry_run,

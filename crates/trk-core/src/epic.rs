@@ -79,6 +79,9 @@ impl Ctx<'_> {
     }
 
     /// Create a curated epic. No issue claim is required, including for agents.
+    ///
+    /// # Errors
+    /// Rejects invalid or duplicate names and missing attribution. Propagates write errors.
     pub fn create_epic(&self, name: &str, description: &str) -> Result<Epic> {
         check_name(name)?;
         if self.epic_named(name)?.is_some() {
@@ -89,7 +92,7 @@ impl Ctx<'_> {
         }
         self.conn.execute(
             "INSERT INTO epic (name, description, created_by, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![name, description, self.actor_str(), self.ts()],
+            params![name, description, self.actor_str()?, self.ts()],
         )?;
         self.event(
             None,
@@ -100,6 +103,9 @@ impl Ctx<'_> {
     }
 
     /// List epics in name order, counting members in every issue state.
+    ///
+    /// # Errors
+    /// Returns an error if the catalog or its member counts cannot be read.
     pub fn epics(&self, include_archived: bool) -> Result<Vec<Epic>> {
         let mut stmt = self.conn.prepare(&format!(
             "{EPIC_SELECT} WHERE ?1 OR e.archived_at IS NULL ORDER BY e.name"
@@ -111,6 +117,9 @@ impl Ctx<'_> {
 
     /// Count only matching members, without hydrating issues or scoping the
     /// catalog itself. An unfiltered catalog also includes empty epics.
+    ///
+    /// # Errors
+    /// Returns an error if member selection fails or the catalog cannot be read.
     pub fn epics_matching(
         &self,
         include_archived: bool,
@@ -135,17 +144,26 @@ impl Ctx<'_> {
     }
 
     /// Replace the description without changing identity, archival or membership.
+    ///
+    /// # Errors
+    /// Fails if the epic is unknown or the edit cannot be recorded.
     pub fn edit_epic(&self, name: &str, description: &str) -> Result<Epic> {
         self.update_epic(self.require_epic(name)?, name, Some(description))
     }
 
     /// Rename the epic; its foreign key cascades membership without per-issue edits.
+    ///
+    /// # Errors
+    /// Fails for an unknown epic, an invalid or occupied name, or a database error.
     pub fn rename_epic(&self, old: &str, new: &str) -> Result<Epic> {
         check_name(new)?;
         self.update_epic(self.require_epic(old)?, new, None)
     }
 
     /// Optimistic write token for the catalog entry, not its changing member count.
+    ///
+    /// # Errors
+    /// Fails if the last catalog event cannot be read or the revision data cannot be encoded.
     pub fn epic_revision(&self, epic: &Epic) -> Result<String> {
         // The last catalog event also catches edits that changed a value and
         // then changed it back, and names that were vacated and reused.
@@ -179,6 +197,9 @@ impl Ctx<'_> {
     }
 
     /// Save both fields together under the write transaction's revision check.
+    ///
+    /// # Errors
+    /// Rejects stale revisions and invalid or occupied names. Propagates catalog errors.
     pub fn edit_epic_checked(
         &self,
         name: &str,
@@ -225,11 +246,17 @@ impl Ctx<'_> {
     }
 
     /// Archive without removing existing members. Repeated archival is a no-op.
+    ///
+    /// # Errors
+    /// Fails if the epic is unknown or the archive operation cannot be recorded.
     pub fn archive_epic(&self, name: &str) -> Result<Epic> {
         self.archive(self.require_epic(name)?)
     }
 
     /// Archive only the catalog entry the client reviewed.
+    ///
+    /// # Errors
+    /// Fails if the epic disappeared, its revision changed, or the database operation fails.
     pub fn archive_epic_checked(&self, name: &str, revision: &str) -> Result<Epic> {
         self.archive(self.checked_epic(name, revision)?)
     }

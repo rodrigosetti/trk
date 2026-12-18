@@ -272,7 +272,7 @@ fn gc_skips_imported_runs_and_uuid_shaped_manual_actors() {
         gc_status(gc_issue(&result, &id), "session_dir", "skipped");
         if !imported {
             gc_status(gc_issue(&result, &id), "session", "skipped");
-            assert!(fixture.closed_spaces().is_empty());
+            assert_eq!(fixture.closed_spaces(), [] as [String; 0]);
         }
         assert!(path.is_dir());
         assert_eq!(

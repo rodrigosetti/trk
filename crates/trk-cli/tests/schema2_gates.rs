@@ -1,4 +1,10 @@
 //! Discovery is read-only and policy-bound; diagnostics stay distinct from session briefings.
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
 use std::path::Path;
 use std::process::Command;
 
@@ -70,10 +76,10 @@ impl Fixture {
         };
         fixture.ok(&["install", "--minimal"]);
         fixture.config(CONFIG);
-        fixture.id = fixture.ok(&["create", "Inspect report"])["id"]
+        fixture.ok(&["create", "Inspect report"])["id"]
             .as_str()
             .unwrap()
-            .to_owned();
+            .clone_into(&mut fixture.id);
         fixture
     }
 
@@ -264,7 +270,10 @@ fn live_policy_edit_and_missing_selected_workflow_require_explicit_reselection()
     fixture.config(&CONFIG.replace("Observe the immutable report", "Observe a different report"));
     let changed = fixture.discover();
     assert_eq!(changed["manual"]["available"], true);
-    assert!(changed["gates"].as_array().unwrap().is_empty());
+    assert_eq!(
+        changed["gates"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
     assert!(
         changed["disabled_reason"]
             .as_str()
@@ -283,7 +292,10 @@ fn live_policy_edit_and_missing_selected_workflow_require_explicit_reselection()
             .unwrap()
             .contains("workflow")
     );
-    assert!(removed["gates"].as_array().unwrap().is_empty());
+    assert_eq!(
+        removed["gates"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]
@@ -292,7 +304,10 @@ fn zero_gates_still_offer_manual_waiting() {
     fixture.config(&CONFIG.replace("gates = [\"gates.report\"]", "gates = []"));
     let discovery = fixture.discover();
     assert_eq!(discovery["manual"]["available"], true);
-    assert!(discovery["gates"].as_array().unwrap().is_empty());
+    assert_eq!(
+        discovery["gates"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]
@@ -454,6 +469,7 @@ fn discovery_never_launches_git_or_any_other_probe_command() {
 #[cfg(unix)]
 #[test]
 fn named_admission_freezes_typed_inputs_and_separate_trusted_context_without_execution() {
+    use sha2::{Digest, Sha256};
     let fixture = Fixture::new();
     let config = CONFIG
         .replace(
@@ -516,15 +532,12 @@ fn named_admission_freezes_typed_inputs_and_separate_trusted_context_without_exe
             .to_str()
             .unwrap()
     );
-    use sha2::{Digest, Sha256};
     assert_eq!(
         wait["handler"]["pin"]["sha256"],
         format!(
             "sha256:{}",
-            Sha256::digest(b"#!/bin/sh\ntouch admission-ran-handler\n")
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
+            data_encoding::HEXLOWER
+                .encode(&Sha256::digest(b"#!/bin/sh\ntouch admission-ran-handler\n"))
         )
     );
     assert!(!fixture.root().join("admission-ran-handler").exists());
@@ -652,7 +665,7 @@ fn removed_shell_options_and_manual_parameter_modes_are_rejected() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(fixture.ok(&["show", &fixture.id])["state"], "claimed");
     }
 }
@@ -873,10 +886,7 @@ fn script_file_freezes_exact_limit_utf8_bytes_and_executor_without_running_eithe
     assert_eq!(wait["inputs"]["payload"]["content"], content);
     assert_eq!(
         wait["inputs"]["payload"]["sha256"],
-        Sha256::digest(content.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
+        data_encoding::HEXLOWER.encode(&Sha256::digest(content.as_bytes())),
     );
     assert_eq!(wait["handler"]["script_parameter"], "payload");
     assert_eq!(wait["handler"]["executor"]["argv"][1], "--fixed");
@@ -909,8 +919,8 @@ fn script_file_freezes_exact_limit_utf8_bytes_and_executor_without_running_eithe
 #[cfg(unix)]
 #[test]
 fn admission_rejects_claim_replacement_and_revision_changes_during_input_read() {
+    use rustix::fs::{Mode, OFlags, open};
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
@@ -945,20 +955,22 @@ fn admission_rejects_claim_replacement_and_revision_changes_during_input_read() 
         // reading its input. Hold EOF until a competing lifecycle write commits.
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut writer = loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&fifo)
-            {
-                Ok(writer) => break writer,
-                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+            match open(
+                &fifo,
+                OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(writer) => break std::fs::File::from(writer),
+                Err(rustix::io::Errno::NXIO) => {
                     assert!(Instant::now() < deadline, "admission never opened input");
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(error) => panic!("open FIFO: {error}"),
             }
         };
-        if change != "revision" {
+        if change == "revision" {
+            fixture.ok(&["edit", &fixture.id, "--type", "keep"]);
+        } else {
             fixture.ok(&["release", &fixture.id]);
             fixture.executable_config(&script_config().replacen(
                 "workflow = \"workflows.notes\"",
@@ -987,8 +999,6 @@ fn admission_rejects_claim_replacement_and_revision_changes_during_input_read() 
                     })
                     .unwrap();
             }
-        } else {
-            fixture.ok(&["edit", &fixture.id, "--type", "keep"]);
         }
         writer.write_all(b"inspect report").unwrap();
         drop(writer);
@@ -1186,7 +1196,7 @@ fn script_param_is_immutable_and_project_timeout_can_lower_the_wall_limit() {
         "payload={}",
         serde_json::json!({
             "content": "exit 75\n",
-            "sha256": Sha256::digest(b"exit 75\n").iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+            "sha256": data_encoding::HEXLOWER.encode(&Sha256::digest(b"exit 75\n")),
         }),
     );
     let accepted = fixture.ok(&[
@@ -1217,10 +1227,7 @@ fn script_defaults_or_multiple_schema_slots_cannot_release_the_claim() {
     let before = fixture.ok(&["show", &fixture.id])["claim"].clone();
     let default = format!(
         "type = \"script\", default = {{ content = \"exit 0\", sha256 = \"{}\" }},",
-        Sha256::digest(b"exit 0")
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
+        data_encoding::HEXLOWER.encode(&Sha256::digest(b"exit 0")),
     );
     for config in [
         script_config().replace("type = \"script\",", &default),

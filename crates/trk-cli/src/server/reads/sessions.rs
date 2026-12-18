@@ -1,5 +1,9 @@
 //! Terminal controls use a recorded run, never a name from HTTP.
-use super::*;
+use super::{
+    Access, Arc, Code, Env, Error, Extension, Failure, HeaderMap, Json, Outcome, Path, Principal,
+    Response, Result, Router, Serialize, Service, Session, State, StatusCode, Store, encode, get,
+    human, json, request_id,
+};
 use crate::{gates as discovery, launcher, render::Out, run, run_status};
 use axum::extract::Request;
 use axum::middleware::{Next, from_fn};
@@ -49,6 +53,8 @@ async fn history(
     service.call(move |r| {
         let env = r.snapshot_env()?;
         r.store.read(None, |c| {
+            #[derive(Serialize)]
+            struct History { runs: Vec<run_status::RunStatus>, current: Option<Value>, can_wait: bool }
             let issue = c.issue(&c.resolve_id(&id)?)?;
             let claim = c.session_claim(&id)?;
             let may_wait = session.as_ref().is_some_and(|s| can_wait(&s.principal, &id, issue.state, claim.as_ref().filter(|x| x.released_at.is_none())));
@@ -66,8 +72,6 @@ async fn history(
                 }
                 runs.push(status);
             }
-            #[derive(Serialize)]
-            struct History { runs: Vec<run_status::RunStatus>, current: Option<Value>, can_wait: bool }
             Ok(json(encode(&History {runs, current, can_wait: may_wait})?))
         })
     }).await
@@ -166,7 +170,7 @@ async fn action(
                             }
                             Ok(())
                         })
-                        .and_then(|_| prepare_gate(&env, writer, wait, gate)),
+                        .and_then(|()| prepare_gate(&env, writer, wait, gate)),
                 )
             } else {
                 None
@@ -182,7 +186,12 @@ async fn action(
                 principal,
                 id,
                 || session.active(),
-                |c, reason| admission.expect("named wait")?.0.write(c, reason),
+                |c, reason| {
+                    let (gate, _) = admission.ok_or_else(|| {
+                        Error::new(Code::Internal, "named wait has no admission")
+                    })??;
+                    gate.write(c, reason)
+                },
             );
             writer.opts = prior;
             let result = result?;
@@ -249,7 +258,7 @@ fn dispatch(env: &Env, store: &Store, op: &Action) -> Result<Value> {
             {
                 return Err(unavailable());
             }
-            if let Out::Silent(_) = run::send_to(env, issue.clone(), claim, route, message)? {
+            if let Out::Silent(_) = run::send_to(env, issue, claim, &route, message)? {
                 return Err(unavailable());
             }
             Ok(json!({"run_id":run_id,"delivered":true}))

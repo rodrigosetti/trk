@@ -130,7 +130,7 @@ fn action(e: &Fixture, token: &str, id: &str, body: &Value, status: u16) -> Valu
     )
 }
 
-fn preview(e: &Fixture, token: &str, destination: Value) -> Value {
+fn preview(e: &Fixture, token: &str, destination: &Value) -> Value {
     let data = post(
         e,
         token,
@@ -145,8 +145,11 @@ fn preview(e: &Fixture, token: &str, destination: Value) -> Value {
         data["repository"]["primary_root"],
         e.root.join("primary").to_str().unwrap()
     );
-    assert!(!data["manifests"].as_array().unwrap().is_empty());
-    assert_eq!(data["destination"], destination);
+    assert_ne!(
+        data["manifests"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
+    assert_eq!(&data["destination"], destination);
     json!({"launch":{"issue":ISSUE,"destination":destination,"approval":data["approval"]}})
 }
 
@@ -158,15 +161,22 @@ pub(super) fn state(e: &Fixture) -> Value {
     serde_json::from_slice(&fs::read(e.root.join("state")).unwrap()).unwrap()
 }
 
+fn supervisor_pid(value: &Value) -> rustix::process::Pid {
+    // Each supervisor leads its own process group. Group 1 would signal every process.
+    let raw = i32::try_from(value.as_u64().unwrap()).unwrap();
+    assert!(raw > 1);
+    rustix::process::Pid::from_raw(raw).unwrap()
+}
+
 pub(super) struct Children<'a>(pub &'a Fixture);
 impl Drop for Children<'_> {
     fn drop(&mut self) {
         if let Some(pids) = state(self.0)["pids"].as_array() {
             for pid in pids {
-                // SAFETY: rex_server.py spawns each fixture supervisor in its own group.
-                unsafe {
-                    libc::kill(-(pid.as_i64().unwrap() as i32), libc::SIGKILL);
-                }
+                let _ = rustix::process::kill_process_group(
+                    supervisor_pid(pid),
+                    rustix::process::Signal::KILL,
+                );
             }
         }
     }
@@ -342,7 +352,7 @@ fn explicit_legacy_profiles_never_fall_through_or_attach_and_receipts_survive_re
     for (profile, terminal) in [("tmux", "$47"), ("hc", "hc/42"), ("herdr", "herdr/41")] {
         let e = fixture();
         let (first, token) = server(&e);
-        let launch = preview(&e, &token, json!({"profile":profile}));
+        let launch = preview(&e, &token, &json!({"profile":profile}));
         let id = key();
         let receipt = action(&e, &token, &id, &launch, 200);
         assert_eq!(receipt["launcher"], profile);
@@ -363,8 +373,8 @@ fn explicit_legacy_profiles_never_fall_through_or_attach_and_receipts_survive_re
         action(&e, &token, &id, &send, 409);
         let send_id = key();
         for _ in 0..2 {
-            let sent = action(&e, &token, &send_id, &send, 200);
-            assert_eq!(sent, json!({"run_id":run,"delivered":true}));
+            let delivery = action(&e, &token, &send_id, &send, 200);
+            assert_eq!(delivery, json!({"run_id":run,"delivered":true}));
         }
         let messages = fs::read_to_string(e.root.join("messages")).unwrap();
         assert_eq!(messages.matches("Steer once").count(), 1);
@@ -442,7 +452,7 @@ fn readers_cannot_probe_launchers_or_submit_session_actions() {
 fn wait_is_generation_bound_and_only_a_human_may_resume_the_exact_accepted_wait() {
     let e = fixture();
     let (_server, owner) = server(&e);
-    let launch = preview(&e, &owner, json!({"profile":"tmux"}));
+    let launch = preview(&e, &owner, &json!({"profile":"tmux"}));
     let started = action(&e, &owner, &key(), &launch, 200);
     let run = &started["run_id"];
     let delegated = operation(
@@ -556,7 +566,7 @@ fn missing_changed_and_stale_destinations_do_not_admit_or_fall_back() {
     gone["session_targets"] = json!([]);
     fs::write(e.root.join("state"), gone.to_string()).unwrap();
     action(&e, &token, &key(), &launch, 409);
-    let legacy = preview(&e, &token, json!({"profile":"tmux"}));
+    let legacy = preview(&e, &token, &json!({"profile":"tmux"}));
     let config = e.root.join("tracker/config.toml");
     fs::write(
         &config,
@@ -634,7 +644,5 @@ fn project_rex_session_and_supervisor_survive_server_exit_and_caller_move() {
     assert_eq!(now["terminal_inputs"][1]["key"], "enter");
     assert_eq!(now["windows"].as_array().unwrap().len(), 1);
     assert!(!now["requests"].to_string().contains(CALLER));
-    let pid = now["pids"][0].as_i64().unwrap() as i32;
-    // SAFETY: signal zero only checks existence of the fixture supervisor.
-    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    rustix::process::test_kill_process(supervisor_pid(&now["pids"][0])).unwrap();
 }

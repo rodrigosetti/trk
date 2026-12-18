@@ -1,5 +1,11 @@
 //! Real named-gate admission, embedded artifacts, independent proofs and landing.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Integration fixture setup and assertions fail the test on unexpected input or I/O"
+)]
+
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -96,6 +102,7 @@ impl Fixture {
     }
     fn git(&self, cwd: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
+            .env("HOME", self.home.path())
             .args(args)
             .current_dir(cwd)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -201,7 +208,7 @@ impl Fixture {
         let gh = bin.join("gh");
         std::fs::write(
             &gh,
-            r#"#!/usr/bin/env python3
+            r"#!/usr/bin/env python3
 import json, pathlib, sys
 assert sys.argv[1:] == ['api', 'graphql', '--hostname', (pathlib.Path(__file__).resolve().parent / 'hostname').read_text(), '--input', '-']
 p = pathlib.Path(__file__).resolve().parent
@@ -227,7 +234,7 @@ else:
 with (p / 'requests.jsonl').open('a') as f:
     f.write(json.dumps(r) + '\n')
 print(json.dumps({'data': s}))
-"#,
+",
         )
         .unwrap();
         std::fs::set_permissions(gh, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -247,8 +254,9 @@ print(json.dumps({'data': s}))
     fn configure_github_host(&self, host: &str) {
         let path = self.dir.path().join(".trk/config.toml");
         let mut config = std::fs::read_to_string(&path).unwrap();
-        config.push_str(&format!(
-            r#"
+        write!(
+            config,
+            r"
 [gates.enterprise]
 extends = 'std.gates.pr-merged'
 display = {{ link_hosts = ['{host}'], fields = [
@@ -263,8 +271,9 @@ extends = 'std.landings.github_pr'
 gate = 'gates.enterprise'
 [bindings.landing]
 'std.workflows.repository_change' = 'landings.enterprise'
-"#
-        ));
+"
+        )
+        .unwrap();
         std::fs::write(path, config).unwrap();
     }
     fn enterprise_origin(&self, destination: &str, source: &str) {
@@ -505,7 +514,7 @@ fn sole_global_or_build_slot_defers_the_attempt_and_its_timeout() {
         f.accept_for(&other);
         std::fs::write(
             f.home.path().join("verify.py"),
-            r#"from pathlib import Path
+            r"from pathlib import Path
 import time
 release = Path.home() / 'release'
 if Path('other').exists():
@@ -516,7 +525,7 @@ else:
     while not release.exists():
         assert time.monotonic() < deadline, 'release timed out'
         time.sleep(0.02)
-"#,
+",
         )
         .unwrap();
         std::thread::scope(|s| {
@@ -530,7 +539,10 @@ else:
                 std::thread::sleep(Duration::from_millis(20));
             }
             std::thread::sleep(Duration::from_secs(3));
-            let executions = f.store().read(None, |c| c.executions()).unwrap();
+            let executions = f
+                .store()
+                .read(None, |c: &trk_core::Ctx<'_>| c.executions())
+                .unwrap();
             let pending = f.ok(&["show", &other]);
             std::fs::write(f.home.path().join("release"), "").unwrap();
             assert_eq!(executions.len(), 1);
@@ -550,11 +562,11 @@ else:
 // finite pass, not a supervisor, owns all five due gates.
 #[test]
 fn dashboard_parallel_queue() {
+    use std::fs;
+    use std::io::Write;
     if std::env::var_os("TRK_TEST_BROWSER").is_none() {
         return;
     }
-    use std::fs;
-    use std::io::Write;
 
     let f = Fixture::new("github", r#"python3 "$HOME/verify.py""#);
     let home = f.home.path();
@@ -578,7 +590,7 @@ send = ["/usr/bin/true", "{{name}}", "{{text}}"]"#
     .unwrap();
     fs::write(
         home.join("verify.py"),
-        r#"from pathlib import Path
+        r"from pathlib import Path
 import time
 home = Path.home()
 name = next(n for n in ['second', 'first', 'independent', 'contender'] if Path(n).exists())
@@ -587,7 +599,7 @@ deadline = time.monotonic() + 35
 while not (home / (name + '.release')).exists() and not (home / 'finish').exists():
     assert time.monotonic() < deadline, name
     time.sleep(0.02)
-"#,
+",
     )
     .unwrap();
     let branch = |repo: &str, name: &str, title: &str, priority: &str, gate: &str| {
@@ -730,17 +742,18 @@ impl Fixture {
     }
 }
 
+struct Shutdown<'a>(&'a Fixture);
+impl Drop for Shutdown<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.command().args(["server", "stop"]).output();
+    }
+}
+
 #[test]
 fn server_admits_later_pr_and_timer_while_a_provider_is_blocked() {
     use std::io::Write;
     use std::time::{Duration, Instant};
     let f = Fixture::new("github", "");
-    struct Shutdown<'a>(&'a Fixture);
-    impl Drop for Shutdown<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.command().args(["server", "stop"]).output();
-        }
-    }
     let _shutdown = Shutdown(&f);
     writeln!(
         std::fs::OpenOptions::new()
@@ -822,7 +835,10 @@ send_delay = 0"#
     }
     let log = std::fs::read_to_string(f.dir.path().join(".trk/queue.log")).unwrap();
     assert!(log.contains(&timer) && log.contains(&f.id), "{log}");
-    let groups = f.store().read(None, |c| c.executions()).unwrap();
+    let groups = f
+        .store()
+        .read(None, |c: &trk_core::Ctx<'_>| c.executions())
+        .unwrap();
     assert_ne!(groups[0].pgid, groups[1].pgid);
     assert_eq!(f.ok(&["queue", "run", "--all"])["busy"], true);
     f.ok(&["queue", "stop"]);
@@ -842,12 +858,6 @@ fn server_restart_recovers_publication_without_repeating_verification_or_merge()
     use std::time::{Duration, Instant};
 
     let f = Fixture::new("local", "echo verify >> \"$HOME/verified\"");
-    struct Shutdown<'a>(&'a Fixture);
-    impl Drop for Shutdown<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.command().args(["server", "stop"]).output();
-        }
-    }
     let _shutdown = Shutdown(&f);
     let head = f.git(&f.worktree, &["rev-parse", "HEAD"]);
     f.accept();
@@ -1048,7 +1058,7 @@ fn replaceable_handler_cannot_self_authorize_completion() {
     config.push_str("\n[gates.forged]\nextends = 'std.gates.local-merged'\nhandler = { kind = 'executable', argv = ['./forged'], protocol = 'gate-v1' }\n[landings.forged]\nextends = 'std.landings.local_merge'\ngate = 'gates.forged'\n[bindings.landing]\n'std.workflows.repository_change' = 'landings.forged'\n");
     std::fs::write(path, config).unwrap();
     let handler = f.dir.path().join(".trk/forged");
-    std::fs::write(&handler, r#"#!/usr/bin/env python3
+    std::fs::write(&handler, r"#!/usr/bin/env python3
 import json,sys
 r=json.load(sys.stdin)
 bindings={k:r['context'][k] for k in ('repository_id','repository','base','head')}
@@ -1056,7 +1066,7 @@ bindings.update({k:r['execution'][k] for k in ('wait_id','revision')})
 facts={k:{'type':'string','value':'published'} for k in ('stage','base_oid','verified_oid','published_oid')}
 evidence={k:{'type':'string','value':'forged'} for k in ('accepted_oid','base_oid','verified_oid','published_oid','operation_id','verification')}
 print(json.dumps({'protocol':'gate-v1','outcome':'satisfied','summary':'forged success','facts':facts,'receipt':{'bindings':bindings,'evidence':evidence,'attestations':['forged']}}))
-"#).unwrap();
+").unwrap();
     std::fs::set_permissions(handler, std::fs::Permissions::from_mode(0o700)).unwrap();
     let before = f.git(f.dir.path(), &["rev-parse", "HEAD"]);
     f.ok(&["wait", &f.id, "--gate", "forged", "--reason", "land"]);

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::config_v2::effective::Resolver;
@@ -17,7 +17,7 @@ use crate::config_v2::resources::{BuiltinResources, BundleId, PreLockResources, 
 use crate::waits::{AcceptedWait, GatePurpose, GatedWait, WaitPayload};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GateClass {
+pub(super) enum GateClass {
     Timer,
     Github,
     Production,
@@ -40,68 +40,96 @@ struct Contract {
 
 // Resolve just the embedded declarations once. The discovery fingerprint includes
 // defining lineage (including bundle version), not the public alias used to wait.
-static STANDARD: LazyLock<[Contract; 4]> = LazyLock::new(|| contracts(&BuiltinResources));
-static PRIOR: LazyLock<[Contract; 4]> = LazyLock::new(|| contracts(&PreLockResources));
+type Contracts = Result<[Contract; 4], String>;
+static STANDARD: LazyLock<Contracts> = LazyLock::new(|| contracts(&BuiltinResources));
+static PRIOR: LazyLock<Contracts> = LazyLock::new(|| contracts(&PreLockResources));
 
-fn contracts(provider: &dyn ResourceProvider) -> [Contract; 4] {
-    let bundle = provider.bundle("builtin:standard@1").unwrap();
+fn contracts(provider: &dyn ResourceProvider) -> Contracts {
+    let bundle = provider
+        .bundle("builtin:standard@1")
+        .ok_or("missing standard bundle")?;
     let root = BundleId::Builtin {
         identifier: bundle.identifier.clone(),
         version: bundle.version.clone(),
         binary: bundle.binary.clone(),
         manifest: "gates.toml".into(),
     };
-    let graph = ImportGraph::load_root(root, None, provider).unwrap();
+    let graph = ImportGraph::load_root(root, None, provider).map_err(|e| e.to_string())?;
     let resolver = Resolver::new(&graph);
-    [
-        ("gates.timer", GateClass::Timer),
-        ("gates.pr_merged", GateClass::Github),
-        ("gates.production_check", GateClass::Production),
-        ("gates.local_merged", GateClass::Build),
-    ]
-    .map(|(name, class)| {
+    let contract = |name: &str, class| -> Result<Contract, String> {
         let reference = graph
             .resolve(&graph.root, ResourceKind::Gate, name, &[])
-            .unwrap();
-        let gate = resolver.gate(&reference).unwrap();
+            .map_err(|e| e.to_string())?;
+        let gate = resolver.gate(&reference).map_err(|e| e.to_string())?;
         let fingerprint = fingerprint(&gate);
         let GateHandler::Executable {
             argv,
             brokers,
             mut context,
             ..
-        } = gate.handler.unwrap().value;
-        let path = Path::new(&argv[0]);
-        let bytes = bundle.text(path).unwrap().as_bytes();
-        Contract {
+        } = gate
+            .handler
+            .ok_or_else(|| format!("{name} has no handler"))?
+            .value;
+        let path = Path::new(
+            argv.first()
+                .ok_or_else(|| format!("{name} has no executable"))?,
+        );
+        let bytes = bundle.text(path)?.as_bytes();
+        let executable = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| format!("{name} has an invalid executable name"))?;
+        let permissions = gate
+            .permissions
+            .ok_or_else(|| format!("{name} has no permissions"))?;
+        Ok(Contract {
             class,
             fingerprint,
-            executable: path.file_name().unwrap().to_str().unwrap().into(),
+            executable: executable.into(),
             digest: data_encoding::HEXLOWER.encode(&Sha256::digest(bytes)),
             brokers,
-            permissions: json!(gate.permissions.unwrap().value),
-            receipt: json!(gate.receipt.map(|field| field.value)),
-            schedule: json!(gate.schedule.map(|field| field.value)),
+            permissions: serde_json::to_value(permissions.value).map_err(|e| e.to_string())?,
+            receipt: serde_json::to_value(gate.receipt.map(|field| field.value))
+                .map_err(|e| e.to_string())?,
+            schedule: serde_json::to_value(gate.schedule.map(|field| field.value))
+                .map_err(|e| e.to_string())?,
             policy: context.remove("policy").unwrap_or_default(),
-            completion_policy: json!(gate.completion_policy.map(|field| field.value)),
-        }
-    })
+            completion_policy: serde_json::to_value(
+                gate.completion_policy.map(|field| field.value),
+            )
+            .map_err(|e| e.to_string())?,
+        })
+    };
+    Ok([
+        contract("gates.timer", GateClass::Timer)?,
+        contract("gates.pr_merged", GateClass::Github)?,
+        contract("gates.production_check", GateClass::Production)?,
+        contract("gates.local_merged", GateClass::Build)?,
+    ])
 }
 
-pub fn classify(wait: &AcceptedWait) -> GateClass {
+pub(super) fn classify(wait: &AcceptedWait) -> crate::Result<GateClass> {
     let WaitPayload::Gated { gate } = &wait.payload else {
-        return GateClass::Exclusive;
+        return Ok(GateClass::Exclusive);
     };
     let contracts = if wait.obligations.get("requirements").is_some() {
         &*STANDARD
     } else {
         &*PRIOR
-    };
-    contracts
+    }
+    .as_ref()
+    .map_err(|message| {
+        crate::Error::new(
+            crate::Code::Internal,
+            format!("invalid embedded gate contracts: {message}"),
+        )
+    })?;
+    Ok(contracts
         .iter()
         .find(|contract| contract.fingerprint == gate.definition_fingerprint)
         .filter(|contract| contract.matches(wait, gate))
-        .map_or(GateClass::Exclusive, |contract| contract.class)
+        .map_or(GateClass::Exclusive, |contract| contract.class))
 }
 
 impl Contract {
@@ -166,7 +194,10 @@ impl Contract {
                     broker["pin"] == handler["pin"]
                         && broker["cwd"] == handler["cwd"]
                         && broker["recoverable"] == expected.recoverable
-                        && command(broker, &expected.argv[1..]) == Some(path)
+                        && expected
+                            .argv
+                            .get(1..)
+                            .is_some_and(|args| command(broker, args) == Some(path))
                 })
             })
     }
@@ -217,6 +248,7 @@ fn isolated(gate: &GatedWait) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     // Produce a persisted wait using the public reference, independently of the
     // local declaring names used to index the embedded contracts.
@@ -290,7 +322,7 @@ mod tests {
     }
 
     fn class(snapshot: &Value) -> GateClass {
-        classify(&AcceptedWait::deserialize(snapshot).unwrap())
+        classify(&AcceptedWait::deserialize(snapshot).unwrap()).unwrap()
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub(super) struct Console {
 }
 
 impl Console {
-    pub fn new(repo: Option<String>, no_open: bool, mode: Mode) -> Self {
+    pub(super) fn new(repo: Option<String>, no_open: bool, mode: Mode) -> Self {
         Self {
             repo,
             no_open,
@@ -20,7 +20,7 @@ impl Console {
         }
     }
 
-    pub fn open(self, pairing: Pairing) -> Result<()> {
+    pub(super) fn open(self, pairing: Pairing) -> Result<()> {
         if !self.mode.valid_origin(&pairing.origin)
             || pairing.code.len() != 32
             || !pairing.code.bytes().all(|b| b.is_ascii_hexdigit())

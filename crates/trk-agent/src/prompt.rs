@@ -38,15 +38,18 @@ pub fn issue_context(issue: &Value) -> Value {
 }
 
 /// Insert the same normalized issue into every rendering surface's variables.
-pub fn rendering_context(issue: &Value, mut variables: Value) -> Value {
+///
+/// # Errors
+/// Returns a configuration error if the template variables are not a JSON object.
+pub fn rendering_context(issue: &Value, mut variables: Value) -> Result<Value> {
     variables
         .as_object_mut()
-        .expect("prompt variables must be an object")
+        .ok_or_else(|| Error::new(Code::ConfigInvalid, "prompt variables must be an object"))?
         .insert("issue".into(), issue_context(issue));
-    variables
+    Ok(variables)
 }
 
-/// Render original filing text as data, never as MiniJinja source.
+/// Render original filing text as data, never as `MiniJinja` source.
 pub fn issue_text(issue: &Value) -> String {
     let content = &issue["content"];
     match content["kind"].as_str() {
@@ -55,10 +58,7 @@ pub fn issue_text(issue: &Value) -> String {
             let Some(answers) = content["answers"].as_object() else {
                 return String::new();
             };
-            let fields = content["fields"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let fields = content["fields"].as_array().map_or(&[][..], Vec::as_slice);
             let mut text = String::new();
             let mut append = |name: &str, answer: &str| {
                 if !text.is_empty() {
@@ -91,9 +91,14 @@ pub fn issue_text(issue: &Value) -> String {
 }
 
 /// Reject stale assignments before a launch acquires a claim or prepares work.
+///
+/// # Errors
+/// Rejects non-string tag names and assignments with no matching project definition.
 pub fn validate_assigned_tags(issue: &Value, tags: &BTreeMap<String, String>) -> Result<()> {
     for name in issue["tags"].as_array().into_iter().flatten() {
-        let name = name.as_str().expect("issue tags are names");
+        let name = name
+            .as_str()
+            .ok_or_else(|| Error::new(Code::ConfigInvalid, "assigned tag names must be strings"))?;
         if !tags.contains_key(name) {
             let id = issue["id"].as_str().unwrap_or_default();
             return Err(Error::new(

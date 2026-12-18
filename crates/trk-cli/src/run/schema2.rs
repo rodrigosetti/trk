@@ -1,6 +1,13 @@
 //! Compile and execute a schema-2 plan in the issue's selected context.
 
-use super::*;
+use super::{
+    ActorId, BTreeMap, ClaimOpts, Code, DirBuilderExt, Duration, Env, Error, Launcher,
+    OpenOptionsExt, Out, Path, PathBuf, PermissionsExt, Replacement, Result, RexInput, RunArgs,
+    RunOpts, State, Value, With, WorktreePlan, Write, delivery, ensure_worktree, foreground_status,
+    harness, hostname, issue_branch, issue_branch_binding, json, launch_store, launcher,
+    original_admission, qualify_launch, require_ready, select_worktree, send_with_retry, trk_bin,
+    worktree_identity,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use trk_agent::plan::{
@@ -8,7 +15,11 @@ use trk_agent::plan::{
 };
 use trk_app::launch::{Destination, Launch, Preview};
 use trk_core::config_v2::Workspace;
+use trk_core::context::RunPaths;
+use trk_core::model::Epic;
 use trk_core::repository::Repository;
+use trk_core::run::RunRecord;
+use trk_core::worker::WorkerAttempt;
 use uuid::Uuid;
 
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
@@ -47,7 +58,10 @@ fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String
         harness::sh_quote(&plan.workspace.cwd.to_string_lossy())
     );
     for (key, value) in &plan.execution.env {
-        shell.push_str(&format!(" {}={}", key, harness::sh_quote(value)));
+        shell.push(' ');
+        shell.push_str(key);
+        shell.push('=');
+        shell.push_str(&harness::sh_quote(value));
     }
     for arg in [
         binary.to_string_lossy().as_ref(),
@@ -85,10 +99,14 @@ fn launch_worktree(
     Ok(plan)
 }
 
-fn check_session_root(session_dir: &Path) -> Result<()> {
-    let root = session_dir
+fn sessions_root(session_dir: &Path) -> Result<&Path> {
+    session_dir
         .parent()
-        .expect("installation sessions directory");
+        .ok_or_else(|| Error::new(Code::InvalidState, "session directory has no parent"))
+}
+
+fn check_session_root(session_dir: &Path) -> Result<()> {
+    let root = sessions_root(session_dir)?;
     if worktree_identity(root)? != root || (root.exists() && !root.is_dir()) {
         return Err(Error::new(
             Code::InvalidState,
@@ -116,7 +134,7 @@ fn write_files(
         let decision = launch_worktree(checkout, worktree, id, branch, reuse_worktree)?;
         ensure_worktree(checkout, worktree, branch, base, decision)?;
     }
-    let sessions = paths.session_dir.parent().expect("sessions directory");
+    let sessions = sessions_root(&paths.session_dir)?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -319,6 +337,41 @@ pub(super) fn run(
     )
 }
 
+/// Inputs frozen before compilation. Reuse this exact scope through admission
+/// and delivery, even if the invoking checkout differs from the issue checkout.
+struct Proposal<'a> {
+    env: &'a Env,
+    args: &'a RunArgs,
+    id: &'a str,
+    sponsor: &'a str,
+    admission: Admission<'a>,
+    revision: i64,
+    launch_id: Uuid,
+    uuid: String,
+    repository: Option<Repository>,
+    paths: RunPaths<'a>,
+    branch: Option<String>,
+    base: String,
+    binary: PathBuf,
+}
+
+struct Prepared {
+    actor: String,
+    terminal: String,
+    plan: RunPlan,
+    selected: Option<Launcher>,
+}
+
+struct Started {
+    launcher: Launcher,
+    terminal: String,
+    output: String,
+    placement: Option<crate::herdr::Placement>,
+    vars: BTreeMap<&'static str, String>,
+    identity: Value,
+    snapshot: Value,
+}
+
 fn execute(
     env: &Env,
     read_store: &trk_core::Store,
@@ -326,13 +379,8 @@ fn execute(
     id: &str,
     admission: Admission<'_>,
 ) -> Result<Out> {
-    let Admission {
-        worker,
-        selection_query,
-        replacement,
-        browser,
-    } = admission;
-    let queue_replacement = matches!(&replacement, Some(Replacement::Queue(_)));
+    let browser = admission.browser;
+    let queue_replacement = matches!(&admission.replacement, Some(Replacement::Queue(_)));
     let sponsor = if queue_replacement {
         trk_core::wake::QUEUE_WAKE_ACTOR
     } else {
@@ -386,179 +434,256 @@ fn execute(
         id,
         repository.as_ref().map(|repo| repo.id.as_str()),
         &uuid,
-    );
-    let session_dir = &paths.session_dir;
-    check_session_root(session_dir)?;
-    let checkout = paths.repository.as_ref().map(|repo| repo.primary);
+    )?;
+    check_session_root(&paths.session_dir)?;
     let worktree = paths
         .repository
         .as_ref()
         .map(|repo| repo.worktree.as_path());
     let branch = worktree
         .map(|_| {
-            let original = replacement
+            let original = admission
+                .replacement
                 .as_ref()
                 .and_then(|r| r.previous().run_id.as_deref());
             read_store.read(Some(sponsor), |c| issue_branch_binding(c, id, original))
         })
         .transpose()?
         .map(|recorded| recorded.unwrap_or_else(|| issue_branch(id)));
-    let base = env.base();
-    let binary = PathBuf::from(trk_bin());
-    let mut trk_env = env.launch_env(&uuid);
-    if let Ok(path) = std::env::var("PATH") {
-        trk_env.insert("PATH".into(), path);
-    }
-    let overrides = Overrides {
-        agent: args.agent.clone(),
-        harness: args.harness.clone(),
-        model: args.model.clone(),
-        ..Default::default()
+    let proposal = Proposal {
+        env,
+        args,
+        id,
+        sponsor,
+        admission,
+        revision,
+        launch_id,
+        uuid,
+        repository,
+        paths,
+        branch,
+        base: env.base(),
+        binary: PathBuf::from(trk_bin()),
     };
-    let compiler = config.compiler();
-    let mut selection = None;
-    let mut compile =
-        |issue: &Value, actor: &str, terminal: &str, trk_env: &BTreeMap<String, String>| {
-            let input = CompileInput {
-                issue,
-                epics: &epics,
-                note: args.note.as_deref(),
-                overrides: overrides.clone(),
-                session: SessionContext {
-                    paths: &paths,
-                    base: &base,
-                    actor,
-                    terminal,
-                    trk_bin: &binary,
-                    trk_env,
-                    gate_discovery: Some(crate::gates::current(
-                        env,
-                        issue,
-                        worktree,
-                        branch.as_deref(),
-                    )?),
-                },
-            };
-            if selection.is_none() {
-                selection = Some(compiler.select(&input)?);
-            }
-            compiler.render(selection.as_ref().expect("selected resources"), input)
-        };
-    // Allocate identity in memory. Even a worker must render and qualify the
-    // exact command it will launch before claiming or reserving a slot.
-    let preliminary = compile(
-        &issue,
-        "agent:preview:prospective",
-        &format!("trk-{id}"),
-        &trk_env,
-    )?;
-    let harness_name = preliminary.harness.reference.identity.name.clone();
-    let agent_name = preliminary.agent.reference.identity.name.clone();
-    let actor = format!("agent:{harness_name}:{uuid}");
-    ActorId::parse(&actor)?;
-    let mut decisions = preliminary;
-    if let Some(target) = &decisions.workspace.configuration
-        && (worktree_identity(target)? != *target
-            || (checkout.is_some() && Some(target) == config.user_manifest.as_ref()))
-    {
-        return Err(Error::new(
-            Code::InvalidState,
-            format!(
-                "configuration target {} is not isolated to its selected scope",
-                target.display()
-            ),
-        )
-        .with_issue(id));
+    let mut prepared = proposal.compile(read_store, &mut issue, &epics)?;
+    let (mut identity, reuse_worktree, reuse) = proposal.workspace(&prepared)?;
+    if let Some(preview) = proposal.preflight(&mut prepared, &mut identity, reuse)? {
+        return Ok(preview);
     }
-    let mut selected = match browser {
-        Some(request) => request
-            .destination
-            .map(|destination| launcher::explicit(env, destination))
-            .transpose()?,
-        None if !args.dry_run && !args.print && !args.foreground => {
-            Some(choose_launcher(&mut decisions, env)?)
+    proposal.start(
+        prepared,
+        identity,
+        reuse_worktree,
+        issue["title"].as_str().unwrap_or_default(),
+    )
+}
+
+impl Proposal<'_> {
+    fn compile(
+        &self,
+        read_store: &trk_core::Store,
+        issue: &mut Value,
+        epics: &[Epic],
+    ) -> Result<Prepared> {
+        let (env, args, id, uuid) = (self.env, self.args, self.id, self.uuid.as_str());
+        let config = &env.schema2;
+        let (paths, branch) = (&self.paths, self.branch.as_deref());
+        let checkout = paths.repository.as_ref().map(|repo| repo.primary);
+        let worktree = paths
+            .repository
+            .as_ref()
+            .map(|repo| repo.worktree.as_path());
+        let mut trk_env = env.launch_env(uuid);
+        if let Ok(path) = std::env::var("PATH") {
+            trk_env.insert("PATH".into(), path);
         }
-        None => None,
-    };
-    let repository_worker = worker
-        .as_ref()
-        .filter(|w| w.rex_routing == trk_core::config_v2::settings::WorkerRexRouting::Repository);
-    if let Some(worker) = repository_worker {
-        let issue_profile = selected.as_ref().filter(|l| l.is_rex()).map(|l| {
-            let repository = repository.as_ref().map(|r| r.id.as_str());
-            (
-                crate::rex::profile_key(env, repository, l),
-                l.profile.server.as_deref(),
-            )
-        });
-        if issue_profile.as_ref().map(|(key, server)| (key, *server))
-            != worker
-                .rex_profile
-                .map(|(key, server)| (key, server.as_deref()))
+        let overrides = Overrides {
+            agent: args.agent.clone(),
+            harness: args.harness.clone(),
+            model: args.model.clone(),
+            ..Default::default()
+        };
+        let compiler = config.compiler();
+        let mut selection = None;
+        let mut compile =
+            |issue: &Value, actor: &str, terminal: &str, trk_env: &BTreeMap<String, String>| {
+                let input = CompileInput {
+                    issue,
+                    epics,
+                    note: args.note.as_deref(),
+                    overrides: overrides.clone(),
+                    session: SessionContext {
+                        paths,
+                        base: &self.base,
+                        actor,
+                        terminal,
+                        trk_bin: &self.binary,
+                        trk_env,
+                        gate_discovery: Some(crate::gates::current(env, issue, worktree, branch)?),
+                    },
+                };
+                let resources = match &selection {
+                    Some(resources) => resources,
+                    None => selection.insert(compiler.select(&input)?),
+                };
+                compiler.render(resources, input)
+            };
+        // Allocate identity in memory. Even a worker must render and qualify the
+        // exact command it will launch before claiming or reserving a slot.
+        let preliminary = compile(
+            issue,
+            "agent:preview:prospective",
+            &format!("trk-{id}"),
+            &trk_env,
+        )?;
+        let harness_name = preliminary.harness.reference.identity.name.clone();
+        let agent_name = preliminary.agent.reference.identity.name.clone();
+        let actor = format!("agent:{harness_name}:{uuid}");
+        ActorId::parse(&actor)?;
+        let mut decisions = preliminary;
+        if let Some(target) = &decisions.workspace.configuration
+            && (worktree_identity(target)? != *target
+                || (checkout.is_some() && Some(target) == config.user_manifest.as_ref()))
         {
             return Err(Error::new(
-                Code::ConfigInvalid,
+                Code::InvalidState,
                 format!(
-                    "issue launcher does not match worker '{}' Rex profile or endpoint",
-                    worker.name
+                    "configuration target {} is not isolated to its selected scope",
+                    target.display()
                 ),
             )
-            .with_hint("use a checkout worker for a checkout-specific Rex profile")
             .with_issue(id));
         }
-    }
-    if let Some(launcher) = selected
-        .as_mut()
-        .filter(|l| (browser.is_some() || repository_worker.is_some()) && l.is_rex())
-    {
-        let name = read_store.read(Some(sponsor), |ctx| {
-            crate::rex::project_session_name(ctx, repository.as_ref())
-        })?;
-        launcher.project_session = Some(crate::rex::project_session(
-            launcher.profile.server.as_deref().unwrap_or_default(),
-            name,
-        )?);
-    }
-    let defaults = Launcher::default();
-    let naming = selected.as_ref().unwrap_or(&defaults);
-    let project = checkout
-        .and_then(Path::file_name)
-        .unwrap_or_default()
-        .to_string_lossy();
-    let issue_type = issue["type"].as_str().unwrap_or_default().to_owned();
-    let mut terminal = naming.terminal_name(&[
-        ("id", id),
-        ("project", &project),
-        ("agent", &agent_name),
-        ("type", &issue_type),
-    ]);
-    issue["state"] = json!("claimed");
-    issue["claim"] = json!({"actor": actor, "agent": agent_name, "worktree": decisions.workspace.worktree, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()), "run_id": uuid, "authority_generation": 1});
-    let mut plan = compile(&issue, &actor, &terminal, &trk_env)?;
-    // Only launcher availability is reusable across identity-dependent renderings.
-    for (target, source) in plan.availability.iter_mut().zip(&decisions.availability) {
-        if matches!(target.kind, AvailabilityKind::Launcher) {
-            target.availability = source.availability.clone();
+        let selected = self.route(read_store, &mut decisions)?;
+        let defaults = Launcher::default();
+        let naming = selected.as_ref().unwrap_or(&defaults);
+        let project = checkout
+            .and_then(Path::file_name)
+            .unwrap_or_default()
+            .to_string_lossy();
+        let issue_type = issue["type"].as_str().unwrap_or_default();
+        let terminal = naming.terminal_name(&[
+            ("id", id),
+            ("project", &project),
+            ("agent", &agent_name),
+            ("type", issue_type),
+        ]);
+        issue["state"] = json!("claimed");
+        issue["claim"] = json!({"actor": actor, "agent": agent_name, "worktree": decisions.workspace.worktree, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()), "run_id": uuid, "authority_generation": 1});
+        let mut plan = compile(issue, &actor, &terminal, &trk_env)?;
+        // Only launcher availability is reusable across identity-dependent renderings.
+        for (target, source) in plan.availability.iter_mut().zip(&decisions.availability) {
+            if matches!(target.kind, AvailabilityKind::Launcher) {
+                target.availability = source.availability.clone();
+            }
         }
+        for (target, source) in plan.launchers.iter_mut().zip(decisions.launchers) {
+            target.availability = source.availability;
+        }
+        if selected.is_some() {
+            qualify_launch(&harness_name, selected.as_ref())?;
+        }
+        Ok(Prepared {
+            actor,
+            terminal,
+            plan,
+            selected,
+        })
     }
-    for (target, source) in plan.launchers.iter_mut().zip(decisions.launchers) {
-        target.availability = source.availability;
+
+    fn route(
+        &self,
+        read_store: &trk_core::Store,
+        decisions: &mut RunPlan,
+    ) -> Result<Option<Launcher>> {
+        let (env, args, id, sponsor) = (self.env, self.args, self.id, self.sponsor);
+        let (browser, worker, repository) = (
+            self.admission.browser,
+            self.admission.worker,
+            self.repository.as_ref(),
+        );
+        let mut selected = match browser {
+            Some(request) => request
+                .destination
+                .map(|destination| launcher::explicit(env, destination))
+                .transpose()?,
+            None if !args.dry_run && !args.print && !args.foreground => {
+                Some(choose_launcher(decisions, env)?)
+            }
+            None => None,
+        };
+        let repository_worker = worker.as_ref().filter(|w| {
+            w.rex_routing == trk_core::config_v2::settings::WorkerRexRouting::Repository
+        });
+        if let Some(worker) = repository_worker {
+            let issue_profile = selected
+                .as_ref()
+                .filter(|l| l.is_rex())
+                .map(|l| {
+                    Ok::<_, Error>((
+                        crate::rex::profile_key(env, repository.map(|r| r.id.as_str()), l)?,
+                        l.profile.server.as_deref(),
+                    ))
+                })
+                .transpose()?;
+            if issue_profile.as_ref().map(|(key, server)| (key, *server))
+                != worker
+                    .rex_profile
+                    .map(|(key, server)| (key, server.as_deref()))
+            {
+                return Err(Error::new(
+                    Code::ConfigInvalid,
+                    format!(
+                        "issue launcher does not match worker '{}' Rex profile or endpoint",
+                        worker.name
+                    ),
+                )
+                .with_hint("use a checkout worker for a checkout-specific Rex profile")
+                .with_issue(id));
+            }
+        }
+        if let Some(launcher) = selected
+            .as_mut()
+            .filter(|l| (browser.is_some() || repository_worker.is_some()) && l.is_rex())
+        {
+            let name = read_store.read(Some(sponsor), |ctx| {
+                crate::rex::project_session_name(ctx, repository)
+            })?;
+            launcher.project_session = Some(crate::rex::project_session(
+                launcher.profile.server.as_deref().unwrap_or_default(),
+                name,
+            )?);
+        }
+        Ok(selected)
     }
-    if selected.is_some() {
-        qualify_launch(&harness_name, selected.as_ref())?;
+
+    fn branch_for(&self, plan: &RunPlan) -> Option<&str> {
+        plan.workspace.worktree.as_ref().and(self.branch.as_deref())
     }
-    if let Some(old) = replacement
-        .as_ref()
-        .and_then(|r| r.previous().worktree.as_deref())
-        && plan
-            .workspace
-            .worktree
-            .as_deref()
-            .map(worktree_identity)
-            .transpose()?
-            != Some(worktree_identity(Path::new(old))?)
-    {
-        return Err(Error::new(
+
+    fn workspace(&self, prepared: &Prepared) -> Result<(Value, bool, bool)> {
+        let Prepared {
+            actor,
+            terminal,
+            plan,
+            selected,
+        } = prepared;
+        let (env, id, sponsor) = (self.env, self.id, self.sponsor);
+        let replacement = &self.admission.replacement;
+        let queue_replacement = matches!(replacement, Some(Replacement::Queue(_)));
+        let checkout = self.paths.repository.as_ref().map(|repo| repo.primary);
+        if let Some(old) = replacement
+            .as_ref()
+            .and_then(|r| r.previous().worktree.as_deref())
+            && plan
+                .workspace
+                .worktree
+                .as_deref()
+                .map(worktree_identity)
+                .transpose()?
+                != Some(worktree_identity(Path::new(old))?)
+        {
+            return Err(Error::new(
             Code::InvalidState,
             "replacement launch would use a different worktree",
         )
@@ -566,65 +691,87 @@ fn execute(
         .with_hint(
             "restore the original issue worktree routing before retrying; no worktree was moved",
         ));
+        }
+        let reuse_worktree = queue_replacement && plan.workspace.worktree.is_some();
+        if reuse_worktree
+            && replacement
+                .as_ref()
+                .is_some_and(|r| r.previous().worktree.is_none())
+        {
+            return Err(Error::new(
+                Code::InvalidState,
+                "replacement launch would introduce a different workspace",
+            ));
+        }
+        let branch = self.branch_for(plan);
+        let reuse = if let (Some(checkout), Some(worktree), Some(branch)) =
+            (checkout, &plan.workspace.worktree, branch)
+        {
+            matches!(
+                launch_worktree(checkout, worktree, id, branch, reuse_worktree)?,
+                WorktreePlan::Reuse
+            )
+        } else {
+            false
+        };
+        if queue_replacement
+            && plan.execution.send_briefing
+            && selected
+                .as_ref()
+                .is_some_and(|l| !l.is_rex() && l.profile.send.as_ref().is_none_or(Vec::is_empty))
+        {
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                "replacement launcher cannot deliver the gate briefing",
+            ));
+        }
+        let mut identity = json!({
+            "actor": actor, "on_behalf_of": sponsor, "branch": branch,
+            "terminal": selected.as_ref().map(|_| terminal),
+            "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()),
+            "session_dir": self.paths.session_dir, "home": env.loc.home.dir,
+        });
+        if let Some(launcher) = selected {
+            identity["launcher_pin"] = json!(launcher::pin(
+                env,
+                launcher,
+                self.repository.as_ref().map(|repo| repo.id.as_str())
+            )?);
+        }
+        if branch.is_some() {
+            identity["verification"] = json!(crate::gates::verification_pin(env));
+        }
+        Ok((identity, reuse_worktree, reuse))
     }
-    let reuse_worktree = queue_replacement && plan.workspace.worktree.is_some();
-    if reuse_worktree
-        && replacement
-            .as_ref()
-            .is_some_and(|r| r.previous().worktree.is_none())
-    {
-        return Err(Error::new(
-            Code::InvalidState,
-            "replacement launch would introduce a different workspace",
-        ));
-    }
-    let branch = plan.workspace.worktree.as_ref().and(branch.as_deref());
-    let reuse = if let (Some(checkout), Some(worktree), Some(branch)) =
-        (checkout, &plan.workspace.worktree, branch)
-    {
-        matches!(
-            launch_worktree(checkout, worktree, id, branch, reuse_worktree)?,
-            WorktreePlan::Reuse
-        )
-    } else {
-        false
-    };
-    if queue_replacement
-        && plan.execution.send_briefing
-        && selected
-            .as_ref()
-            .is_some_and(|l| !l.is_rex() && l.profile.send.as_ref().is_none_or(Vec::is_empty))
-    {
-        return Err(Error::new(
-            Code::ConfigInvalid,
-            "replacement launcher cannot deliver the gate briefing",
-        ));
-    }
-    let mut identity = json!({
-        "actor": actor, "on_behalf_of": sponsor, "branch": branch,
-        "terminal": selected.as_ref().map(|_| &terminal),
-        "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()),
-        "session_dir": session_dir, "home": env.loc.home.dir,
-    });
-    if let Some(launcher) = &selected {
-        identity["launcher_pin"] = json!(launcher::pin(
-            env,
-            launcher,
-            repository.as_ref().map(|repo| repo.id.as_str())
-        ));
-    }
-    if branch.is_some() {
-        identity["verification"] = json!(crate::gates::verification_pin(env));
-    }
-    if let Some(request) = browser {
-        let token = selected
-            .as_ref()
-            .map(|launcher| approval(env, &uuid, revision, &plan, &identity, launcher, reuse))
-            .transpose()?;
-        if args.dry_run {
-            let mut data = receipt(&plan, &identity, "preview", "not_started");
-            data["manifests"] = json!(plan.provenance.manifests);
-            data["profiles"] = Value::Array(
+
+    /// Browser authorization must succeed before probing either launcher or harness.
+    fn preflight(
+        &self,
+        prepared: &mut Prepared,
+        identity: &mut Value,
+        reuse: bool,
+    ) -> Result<Option<Out>> {
+        let (env, args, id, browser) = (self.env, self.args, self.id, self.admission.browser);
+        let Prepared { selected, plan, .. } = prepared;
+        if let Some(request) = browser {
+            let token = selected
+                .as_ref()
+                .map(|launcher| {
+                    approval(
+                        env,
+                        &self.uuid,
+                        self.revision,
+                        plan,
+                        identity,
+                        launcher,
+                        reuse,
+                    )
+                })
+                .transpose()?;
+            if args.dry_run {
+                let mut data = receipt(plan, identity, "preview", "not_started");
+                data["manifests"] = json!(plan.provenance.manifests);
+                data["profiles"] = Value::Array(
                 plan.launchers
                     .iter()
                     .map(|candidate| {
@@ -635,222 +782,149 @@ fn execute(
                     })
                     .collect(),
             );
-            if let Some(token) = token {
-                data["destination"] = json!(request.destination);
-                data["approval"] = json!(token);
-                if let Some(session) = selected.as_ref().and_then(|l| l.project_session.as_ref()) {
-                    data["rex_session"] =
-                        json!({"name": session.name, "decision": session.decision()});
+                if let Some(token) = token {
+                    data["destination"] = json!(request.destination);
+                    data["approval"] = json!(token);
+                    if let Some(session) =
+                        selected.as_ref().and_then(|l| l.project_session.as_ref())
+                    {
+                        data["rex_session"] =
+                            json!({"name": session.name, "decision": session.decision()});
+                    }
                 }
+                return Ok(Some(Out::Data(data)));
             }
-            return Ok(Out::Data(data));
-        }
-        if submitted != token.as_deref() {
-            return Err(stale_preview().with_issue(id));
-        }
-        // Do not let an unapproved launch run even a configured availability
-        // probe. Unlike the CLI, an unavailable selection never falls through.
-        let launcher = selected.as_ref().expect("approved named launcher");
-        if !launcher.is_rex() && !launcher.is_available(None) {
-            return Err(Error::new(
-                Code::ConfigInvalid,
-                "selected launcher is unavailable",
-            ));
-        }
-        for candidate in &mut plan.launchers {
-            if Some(&candidate.name) == launcher.name.as_ref() {
-                candidate.availability = Availability::Available;
+            if request.approval != token.as_deref() {
+                return Err(stale_preview().with_issue(id));
             }
-        }
-        for candidate in &mut plan.availability {
-            if matches!(candidate.kind, AvailabilityKind::Launcher)
-                && Some(&candidate.name) == launcher.name.as_ref()
-            {
-                candidate.availability = Availability::Available;
-            }
-        }
-    }
-    if args.dry_run {
-        let data = if args.full {
-            let mut snapshot = plan.inspection();
-            snapshot["identity"] = identity;
-            snapshot
-        } else {
-            let mut data = receipt(&plan, &identity, "preview", "not_started");
-            data["manifests"] = json!(plan.provenance.manifests);
-            data
-        };
-        return Ok(Out::Text(crate::render::kv(&data, 0), data));
-    }
-    if !args.print {
-        let available = harness::executable(
-            &plan.execution.argv[0],
-            plan.execution.env.get("PATH").map(std::ffi::OsStr::new),
-            &plan.workspace.cwd,
-        );
-        plan.availability[0].availability = if available {
-            Availability::Available
-        } else {
-            Availability::Unavailable
-        };
-        if !available {
-            if browser.is_some() {
+            // Do not let an unapproved launch run even a configured availability
+            // probe. Unlike the CLI, an unavailable selection never falls through.
+            let launcher = selected.as_ref().ok_or_else(stale_preview)?;
+            if !launcher.is_rex() && !launcher.is_available(None) {
                 return Err(Error::new(
                     Code::ConfigInvalid,
-                    "selected harness is not executable on the launch PATH",
+                    "selected launcher is unavailable",
                 ));
             }
-            return Err(Error::new(
-                Code::ConfigInvalid,
-                format!(
-                    "harness command {:?} is not executable on the launch PATH",
-                    plan.execution.argv[0]
-                ),
-            )
-            .with_detail("plan", plan.inspection()));
-        }
-    }
-    if let Some(repo) = &repository {
-        repo.checkout
-            .check_metadata()
-            .map_err(|error| error.with_issue(id))?;
-    }
-    identity["run_id"] = json!(uuid);
-    let mut snapshot = plan.inspection();
-    snapshot["identity"] = identity.clone();
-    snapshot["run_id"] = json!(uuid);
-    let mut store = launch_store(env, browser.is_some())?;
-    if worker.is_some() {
-        // Both reservation and the irreversible launching boundary must
-        // survive power loss before an external launcher can observe the run.
-        store.conn().pragma_update(None, "synchronous", "FULL")?;
-    }
-    let claim_opts = ClaimOpts {
-        lease: None,
-        worktree: plan
-            .workspace
-            .worktree
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned()),
-        host: hostname().map(str::to_owned),
-        agent: Some(agent_name.clone()),
-        terminal: selected
-            .as_ref()
-            .filter(|l| !l.is_rex())
-            .map(|_| terminal.clone()),
-        launcher: selected.as_ref().and_then(|launcher| launcher.name.clone()),
-        force: false,
-        on_behalf_of: Some(sponsor.to_owned()),
-    };
-    let mut attempt = None;
-    let reservation = replacement.as_ref().map(|r| match r {
-        Replacement::Queue(request) => request.execution,
-        Replacement::Human { execution, .. } => *execution,
-    });
-    let run = store.write(&actor, false, |c| {
-        crate::query::revalidate(c, id, selection_query)?;
-        let current = c.issue(id)?;
-        if current.state == State::Open && c.issue_revision(id)? != revision {
-            return Err(Error::new(
-                Code::InvalidState,
-                "issue changed while preparing the launch",
-            )
-            .with_issue(id)
-            .with_hint("inspect the changed issue and retry the launch"));
-        }
-        c.launch_id = Some(launch_id);
-        if current.repository_id.as_deref() != repository.as_ref().map(|repo| repo.id.as_str())
-            || match &repository {
-                Some(repo) => c.repository(&repo.id)?.checkout != repo.checkout,
-                None => false,
-            }
-        {
-            return Err(Error::new(
-                Code::InvalidState,
-                "repository changed while preparing the launch",
-            )
-            .with_issue(id)
-            .with_hint("inspect the current association and retry the launch"));
-        }
-        if let Some(session) = selected.as_ref().and_then(|l| l.project_session.as_ref())
-            && crate::rex::project_session_name(c, repository.as_ref())? != session.name
-        {
-            return Err(stale_preview().with_issue(id));
-        }
-        if let Some(crate::worker::Launch {
-            name,
-            slots,
-            supervised,
-            ..
-        }) = worker
-        {
-            attempt = Some(
-                if supervised {
-                    c.reserve_enabled_worker(name, slots, id, claim_opts)?
-                } else {
-                    c.reserve_worker(name, slots, id, claim_opts)?
+            for candidate in &mut plan.launchers {
+                if Some(&candidate.name) == launcher.name.as_ref() {
+                    candidate.availability = Availability::Available;
                 }
-                .ok_or_else(|| {
-                    Error::new(
-                        Code::Busy,
-                        format!("worker {name} is disabled or has no free slots"),
-                    )
-                    .with_detail("worker_full", true)
-                })?,
+            }
+            for candidate in &mut plan.availability {
+                if matches!(candidate.kind, AvailabilityKind::Launcher)
+                    && Some(&candidate.name) == launcher.name.as_ref()
+                {
+                    candidate.availability = Availability::Available;
+                }
+            }
+        }
+        if args.dry_run {
+            let data = if args.full {
+                let mut snapshot = plan.inspection();
+                snapshot["identity"] = identity.take();
+                snapshot
+            } else {
+                let mut data = receipt(plan, identity, "preview", "not_started");
+                data["manifests"] = json!(plan.provenance.manifests);
+                data
+            };
+            return Ok(Some(Out::Text(crate::render::kv(&data, 0), data)));
+        }
+        if !args.print {
+            let available = harness::executable(
+                &plan.execution.argv[0],
+                plan.execution.env.get("PATH").map(std::ffi::OsStr::new),
+                &plan.workspace.cwd,
             );
-        } else if let Some(replacement) = &replacement {
-            let note = args
-                .note
-                .as_deref()
-                .expect("replacement briefing instructions");
-            match replacement {
-                Replacement::Human {
-                    execution,
-                    previous,
-                    wait_id,
-                    revision,
-                } => {
-                    execution.require_current(c)?;
-                    execution.phase(c, "replacing", None)?;
-                    c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
+            plan.availability[0].availability = if available {
+                Availability::Available
+            } else {
+                Availability::Unavailable
+            };
+            if !available {
+                if browser.is_some() {
+                    return Err(Error::new(
+                        Code::ConfigInvalid,
+                        "selected harness is not executable on the launch PATH",
+                    ));
                 }
-                Replacement::Queue(request) => {
-                    attempt = c.claim_replacing_gate_wait(request, note, claim_opts)?;
+                return Err(Error::new(
+                    Code::ConfigInvalid,
+                    format!(
+                        "harness command {:?} is not executable on the launch PATH",
+                        plan.execution.argv[0]
+                    ),
+                )
+                .with_detail("plan", plan.inspection()));
+            }
+        }
+        if let Some(repo) = &self.repository {
+            repo.checkout
+                .check_metadata()
+                .map_err(|error| error.with_issue(id))?;
+        }
+        Ok(None)
+    }
+
+    fn reservation(&self) -> Option<&trk_core::execution::Execution> {
+        self.admission.replacement.as_ref().map(|r| match r {
+            Replacement::Queue(request) => request.execution,
+            Replacement::Human { execution, .. } => *execution,
+        })
+    }
+
+    fn start(
+        &self,
+        prepared: Prepared,
+        mut identity: Value,
+        reuse_worktree: bool,
+        title: &str,
+    ) -> Result<Out> {
+        let (env, args, id) = (self.env, self.args, self.id);
+        let Prepared {
+            actor,
+            terminal,
+            plan,
+            selected,
+        } = prepared;
+        let session_dir = &self.paths.session_dir;
+        let harness_name = &plan.harness.reference.identity.name;
+        identity["run_id"] = json!(self.uuid);
+        let mut snapshot = plan.inspection();
+        snapshot["identity"] = identity.clone();
+        snapshot["run_id"] = json!(self.uuid);
+        let mut store = launch_store(env, self.admission.browser.is_some())?;
+        if self.admission.worker.is_some() {
+            // Both reservation and the irreversible launching boundary must
+            // survive power loss before an external launcher can observe the run.
+            store.conn().pragma_update(None, "synchronous", "FULL")?;
+        }
+        let (run, attempt) = self.reserve(
+            &mut store,
+            &actor,
+            &terminal,
+            &plan,
+            selected.as_ref(),
+            &snapshot,
+        )?;
+        let undo = |store: &mut trk_core::Store, reason: &str| {
+            let _ = store.write(&actor, false, |c| {
+                c.run_launch_failed(&run.id, reason)?;
+                if original_admission(c, &run)? {
+                    c.release_claim(id, false, Some(reason))?;
                 }
-            }
-        } else {
-            c.claim(id, claim_opts)?;
-        }
-        let claim = c.active_claim(id)?.expect("new claim");
-        if let Some(execution) = reservation {
-            execution.phase(c, "replacing", Some(claim.id))?;
-        }
-        let run = c.prepare_run(
-            claim.id,
-            RunOpts {
-                branch: branch.map(str::to_owned),
-                launch_intent: Some(uuid::Uuid::new_v4().to_string()),
-            },
-        )?;
-        // Append-only, claim-linked snapshot survives later config edits and session GC.
-        c.event(
-            Some(id),
-            "set",
-            json!({"claim": claim.id, "launch_plan": snapshot}),
-        )?;
-        Ok(run)
-    })?;
-    let undo = |store: &mut trk_core::Store, reason: &str| {
-        let _ = store.write(&actor, false, |c| {
-            c.run_launch_failed(&run.id, reason)?;
-            if original_admission(c, &run)? {
-                c.release_claim(id, false, Some(reason))?;
-            }
-            Ok(())
-        });
-    };
-    let mut warnings = Vec::new();
-    write_files(&plan, &paths, id, branch, &base, reuse_worktree)
+                Ok(())
+            });
+        };
+        write_files(
+            &plan,
+            &self.paths,
+            id,
+            self.branch_for(&plan),
+            &self.base,
+            reuse_worktree,
+        )
         .and_then(|()| {
             // Admission records intent, not proof that creation succeeded. Pin
             // actual directories before any launcher or harness can use them.
@@ -858,127 +932,288 @@ fn execute(
             store.write(&actor, false, |c| c.record_resources(&resources))
         })
         .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
-    if args.print {
-        let data = if args.full {
-            snapshot
-        } else {
-            let mut data = receipt(&plan, &identity, "prepared", "not_started");
-            data["warnings"] = json!(warnings);
-            data
+        if args.print {
+            let data = if args.full {
+                snapshot
+            } else {
+                receipt(&plan, &identity, "prepared", "not_started")
+            };
+            return Ok(Out::Text(crate::render::kv(&data, 0), data));
+        }
+        if args.foreground {
+            let shell = shell_command(&plan, &self.binary, id, &actor);
+            store.write(&actor, false, |c| c.run_phase(&run.id, "launching"))?;
+            let status = foreground_status(&shell)
+                .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
+            store.write(&actor, false, |c| c.run_session_ended())?;
+            let mut data = receipt(&plan, &identity, "exited", "harness_invocation");
+            data["exit_code"] = json!(status.code());
+            if args.full {
+                data = json!({"issue": id, "actor": actor, "run_id": run.id, "exit_code": status.code(), "plan": snapshot});
+            }
+            return Ok(Out::Text(format!("{harness_name} exited ({status})"), data));
+        }
+        let launcher = selected
+            .ok_or_else(|| Error::new(Code::ConfigInvalid, "background launch needs a launcher"))?;
+        let mut started = Started {
+            launcher,
+            terminal,
+            snapshot,
+            identity,
+            output: String::new(),
+            placement: None,
+            vars: BTreeMap::new(),
         };
-        return Ok(Out::Text(crate::render::kv(&data, 0), data));
-    }
-    let shell = shell_command(&plan, &binary, id, &actor);
-    if args.foreground {
-        store.write(&actor, false, |c| c.run_phase(&run.id, "launching"))?;
-        let status = foreground_status(&shell)
-            .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
-        store.write(&actor, false, |c| c.run_session_ended())?;
-        let mut data = receipt(&plan, &identity, "exited", "harness_invocation");
-        data["exit_code"] = json!(status.code());
-        data["warnings"] = json!(warnings);
-        if args.full {
-            data = json!({"issue": id, "actor": actor, "run_id": run.id, "exit_code": status.code(), "plan": snapshot});
-        }
-        return Ok(Out::Text(format!("{harness_name} exited ({status})"), data));
-    }
-    let launcher = selected.expect("background launcher");
-    let cwd = plan.workspace.cwd.to_string_lossy().into_owned();
-    let title = issue["title"].as_str().unwrap_or_default();
-    let mut vars = BTreeMap::from([
-        ("name", terminal.clone()),
-        ("cwd", cwd.clone()),
-        ("shell_command", shell),
-        ("title", title.to_owned()),
-    ]);
-    if !store.write(&actor, false, |c| {
-        if let Some(execution) = reservation {
-            execution.delivery(c, None)?;
-        }
-        if !original_admission(c, &run)? {
-            return Ok(false);
-        }
-        if let Some(crate::worker::Launch {
-            name,
-            supervised: true,
-            ..
-        }) = worker
-            && !c.worker_setting(name)?.enabled
-        {
-            c.release_claim(id, false, Some("worker stopped before launch"))?;
-            return Ok(false);
-        }
-        if let Some(attempt) = &attempt {
-            c.worker_phase(&attempt.id, "launching")
-        } else {
-            c.run_phase(&run.id, "launching")
-        }
-    })? {
-        return Err(
-            Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(id),
-        );
-    }
-    let (output, placement) = if launcher.is_rex() {
-        terminal = super::rex_start(
-            env,
+        self.background(
             &mut store,
             &run,
-            &launcher,
-            &plan.workspace.cwd,
-            RexInput {
-                argv: &plan.execution.argv,
-                environment: &plan.execution.env,
-            },
-        )?;
-        (String::new(), None)
-    } else if launcher.is_herdr() {
-        let (address, placement) = match crate::herdr::start(
+            attempt.as_ref(),
+            &plan,
+            &mut started,
             title,
-            &cwd,
-            &vars["shell_command"],
-            checkout.is_some()
-                && matches!(
-                    plan.workspace.kind,
-                    Workspace::ProjectRoot
-                        | Workspace::RepositoryOrSession
-                        | Workspace::TrackerConfiguration
-                ),
-            session_dir,
-        ) {
-            Ok(launched) => launched,
-            Err(failure) => {
-                return Err(super::herdr_launch_error(
-                    &mut store, &actor, &run, failure,
-                )?);
-            }
+        )?;
+        self.report(&mut store, &run, &plan, started)
+    }
+
+    fn reserve(
+        &self,
+        store: &mut trk_core::Store,
+        actor: &str,
+        terminal: &str,
+        plan: &RunPlan,
+        selected: Option<&Launcher>,
+        snapshot: &Value,
+    ) -> Result<(RunRecord, Option<WorkerAttempt>)> {
+        let (id, sponsor, revision, launch_id) =
+            (self.id, self.sponsor, self.revision, self.launch_id);
+        let (worker, selection_query) = (self.admission.worker, self.admission.selection_query);
+        let reservation = self.reservation();
+        let claim_opts = ClaimOpts {
+            lease: None,
+            worktree: plan
+                .workspace
+                .worktree
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            host: hostname().map(str::to_owned),
+            agent: Some(plan.agent.reference.identity.name.clone()),
+            terminal: selected
+                .filter(|l| !l.is_rex())
+                .map(|_| terminal.to_owned()),
+            launcher: selected.and_then(|launcher| launcher.name.clone()),
+            force: false,
+            on_behalf_of: Some(sponsor.to_owned()),
         };
-        terminal = address;
-        (String::new(), Some(placement))
-    } else {
-        let output = match launcher::capture(
-            launcher.profile.start.as_deref().expect("validated start"),
-            &vars,
-            launcher.cwd.as_deref(),
-        ) {
-            Ok(output) if output.success => output,
-            result => {
-                let reason = match result {
-                    Ok(output) => output.text,
-                    Err(error) => error.to_string(),
-                };
-                let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &reason));
+        let mut attempt = None;
+        let run = store.write(actor, false, |c| {
+            crate::query::revalidate(c, id, selection_query)?;
+            let current = c.issue(id)?;
+            if current.state == State::Open && c.issue_revision(id)? != revision {
                 return Err(Error::new(
+                    Code::InvalidState,
+                    "issue changed while preparing the launch",
+                )
+                .with_issue(id)
+                .with_hint("inspect the changed issue and retry the launch"));
+            }
+            c.launch_id = Some(launch_id);
+            if current.repository_id.as_deref()
+                != self.repository.as_ref().map(|repo| repo.id.as_str())
+                || match &self.repository {
+                    Some(repo) => c.repository(&repo.id)?.checkout != repo.checkout,
+                    None => false,
+                }
+            {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "repository changed while preparing the launch",
+                )
+                .with_issue(id)
+                .with_hint("inspect the current association and retry the launch"));
+            }
+            if let Some(session) = selected.and_then(|l| l.project_session.as_ref())
+                && crate::rex::project_session_name(c, self.repository.as_ref())? != session.name
+            {
+                return Err(stale_preview().with_issue(id));
+            }
+            if let Some(crate::worker::Launch {
+                name,
+                slots,
+                supervised,
+                ..
+            }) = worker
+            {
+                attempt = Some(
+                    if supervised {
+                        c.reserve_enabled_worker(name, slots, id, claim_opts)?
+                    } else {
+                        c.reserve_worker(name, slots, id, claim_opts)?
+                    }
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::Busy,
+                            format!("worker {name} is disabled or has no free slots"),
+                        )
+                        .with_detail("worker_full", true)
+                    })?,
+                );
+            } else if let Some(replacement) = &self.admission.replacement {
+                let note = self.args.note.as_deref().ok_or_else(|| {
+                    Error::new(Code::InvalidState, "replacement briefing is missing")
+                })?;
+                match replacement {
+                    Replacement::Human {
+                        execution,
+                        previous,
+                        wait_id,
+                        revision,
+                    } => {
+                        execution.require_current(c)?;
+                        execution.phase(c, "replacing", None)?;
+                        c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
+                    }
+                    Replacement::Queue(request) => {
+                        attempt = c.claim_replacing_gate_wait(request, note, claim_opts)?;
+                    }
+                }
+            } else {
+                c.claim(id, claim_opts)?;
+            }
+            let claim = c.active_claim(id)?.ok_or_else(|| {
+                Error::new(Code::InvalidState, "launch did not establish a claim")
+            })?;
+            if let Some(execution) = reservation {
+                execution.phase(c, "replacing", Some(claim.id))?;
+            }
+            let run = c.prepare_run(
+                claim.id,
+                RunOpts {
+                    branch: self.branch_for(plan).map(str::to_owned),
+                    launch_intent: Some(uuid::Uuid::new_v4().to_string()),
+                },
+            )?;
+            // Append-only, claim-linked snapshot survives later config edits and session GC.
+            c.event(
+                Some(id),
+                "set",
+                json!({"claim": claim.id, "launch_plan": snapshot}),
+            )?;
+            Ok(run)
+        })?;
+        Ok((run, attempt))
+    }
+
+    fn background(
+        &self,
+        store: &mut trk_core::Store,
+        run: &RunRecord,
+        attempt: Option<&WorkerAttempt>,
+        plan: &RunPlan,
+        started: &mut Started,
+        title: &str,
+    ) -> Result<()> {
+        let (env, id, actor) = (self.env, self.id, run.actor.as_str());
+        let (worker, reservation) = (self.admission.worker, self.reservation());
+        let (launcher, vars) = (&started.launcher, &mut started.vars);
+        if !store.write(actor, false, |c| {
+            if let Some(execution) = reservation {
+                execution.delivery(c, None)?;
+            }
+            if !original_admission(c, run)? {
+                return Ok(false);
+            }
+            if let Some(crate::worker::Launch {
+                name,
+                supervised: true,
+                ..
+            }) = worker
+                && !c.worker_setting(name)?.enabled
+            {
+                c.release_claim(id, false, Some("worker stopped before launch"))?;
+                return Ok(false);
+            }
+            if let Some(attempt) = attempt {
+                c.worker_phase(&attempt.id, "launching")
+            } else {
+                c.run_phase(&run.id, "launching")
+            }
+        })? {
+            return Err(
+                Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(id),
+            );
+        }
+        if launcher.is_rex() {
+            started.terminal = super::rex_start(
+                env,
+                store,
+                run,
+                launcher,
+                &plan.workspace.cwd,
+                RexInput {
+                    argv: &plan.execution.argv,
+                    environment: &plan.execution.env,
+                },
+            )?;
+            return Ok(());
+        }
+        let cwd = plan.workspace.cwd.to_string_lossy();
+        let shell = shell_command(plan, &self.binary, id, actor);
+        let herdr = launcher.is_herdr();
+        if herdr {
+            let (address, placement) = match crate::herdr::start(
+                title,
+                &cwd,
+                &shell,
+                self.paths.repository.is_some()
+                    && matches!(
+                        plan.workspace.kind,
+                        Workspace::ProjectRoot
+                            | Workspace::RepositoryOrSession
+                            | Workspace::TrackerConfiguration
+                    ),
+                &self.paths.session_dir,
+            ) {
+                Ok(result) => result,
+                Err(failure) => {
+                    return Err(super::herdr_launch_error(store, actor, run, failure)?);
+                }
+            };
+            started.terminal = address;
+            started.placement = Some(placement);
+        }
+        if !herdr || plan.execution.send_briefing {
+            vars.insert("cwd", cwd.into_owned());
+            vars.insert("title", title.to_owned());
+            vars.insert("shell_command", shell);
+        }
+        if !herdr {
+            vars.insert("name", started.terminal.clone());
+            let output = match launcher::capture(
+                launcher.profile.start.as_deref().ok_or_else(|| {
+                    Error::new(Code::ConfigInvalid, "launcher has no start operation")
+                })?,
+                vars,
+                launcher.cwd.as_deref(),
+            ) {
+                Ok(output) if output.success => output,
+                result => {
+                    let reason = match result {
+                        Ok(output) => output.text,
+                        Err(error) => error.to_string(),
+                    };
+                    let _ = store.write(actor, false, |c| c.run_launch_failed(&run.id, &reason));
+                    return Err(Error::new(
                     Code::Internal,
                     format!("launcher start failed: {reason}"),
                 )
                 .with_issue(id)
                 .with_hint("claim and any worker slot retained: launch ownership is uncertain; inspect the launcher, then release the claim only after confirming no session started"));
-            }
-        };
-        if let Some(address) = launcher
+                }
+            };
+            if let Some(address) = launcher
             .start_address(&output.stdout)
             .map_err(|error| {
-                let _ = store.write(&actor, false, |c| {
+                let _ = store.write(actor, false, |c| {
                     c.run_launch_failed(&run.id, &error.to_string())
                 });
                 error.with_issue(id).with_hint(
@@ -986,117 +1221,147 @@ fn execute(
                 )
             })?
         {
-            terminal = address;
+            started.terminal = address;
         }
-        (output.text, None)
-    };
-    if !launcher.is_rex() {
-        store.write(&actor, false, |c| {
-            if !original_admission(c, &run)? {
+            started.output = output.text;
+        }
+        store.write(actor, false, |c| {
+            if !original_admission(c, run)? {
                 return Ok(());
             }
-            c.bind_terminal(id, &terminal)?;
-            if let Some(attempt) = &attempt {
+            c.bind_terminal(id, &started.terminal)?;
+            if let Some(attempt) = attempt {
                 c.worker_phase(&attempt.id, "started")?;
             } else {
                 c.run_phase(&run.id, "started")?;
             }
             Ok(())
+        })
+    }
+
+    fn report(
+        &self,
+        store: &mut trk_core::Store,
+        run: &RunRecord,
+        plan: &RunPlan,
+        started: Started,
+    ) -> Result<Out> {
+        let Started {
+            launcher,
+            terminal,
+            mut vars,
+            output,
+            placement,
+            mut identity,
+            snapshot,
+        } = started;
+        let (env, id, sponsor, actor) = (self.env, self.id, self.sponsor, run.actor.as_str());
+        let reservation = self.reservation();
+        let browser = self.admission.browser;
+        let mut warnings = Vec::new();
+        let mut sent = false;
+        if launcher.is_rex() && plan.execution.send_briefing {
+            std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
+            if let Some(execution) = reservation {
+                store.read(None, |c| execution.delivery(c, None))?;
+            }
+            let record = store.read(None, |c| c.rex_run(&run.id))?.ok_or_else(|| {
+                Error::new(Code::InvalidState, "started Rex run has no registration")
+            })?;
+            match crate::rex::send(&record, &delivery("briefing", sponsor, &plan.briefing)) {
+                Ok(()) => sent = true,
+                Err(error) => {
+                    eprintln!("warning: sending the briefing failed: {error}");
+                    warnings.push(format!("sending the briefing failed: {error}"));
+                }
+            }
+        }
+        if !launcher.is_rex()
+            && plan.execution.send_briefing
+            && let Some(send) = &launcher.profile.send
+        {
+            vars.insert("name", terminal.clone());
+            std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
+            vars.insert("text", delivery("briefing", sponsor, &plan.briefing));
+            let (ok, output) = match send_with_retry(
+                send,
+                &vars,
+                launcher.send_retries,
+                launcher.send_retry_delay,
+                launcher.cwd.as_deref(),
+                reservation.map(|execution| (env, execution)),
+            ) {
+                Ok(result) => result,
+                // A replacement already started. Report its identity even when
+                // instructions could not be delivered, so it is not retried.
+                Err(error) if self.admission.replacement.is_some() || browser.is_some() => {
+                    (false, error.to_string())
+                }
+                Err(error) => return Err(error),
+            };
+            if !ok {
+                eprintln!("warning: sending the briefing failed: {output}");
+                warnings.push(format!("sending the briefing failed: {output}"));
+            }
+            sent = ok;
+        }
+        // Keep potentially large launcher diagnostics recoverable without echoing them
+        // in every caller's receipt. Match the plan's environment-value redaction.
+        let mut diagnostics =
+            json!({"launcher_output": output, "briefing_sent": sent, "warnings": warnings})
+                .to_string();
+        let mut secrets: Vec<_> = plan.execution.env.values().collect();
+        for integration in plan.integrations.values() {
+            match integration {
+                trk_core::config_v2::Integration::Stdio { env, .. } => secrets.extend(env.values()),
+                trk_core::config_v2::Integration::Http { headers, .. } => {
+                    secrets.extend(headers.values());
+                }
+            }
+        }
+        secrets.retain(|value| !value.is_empty());
+        secrets.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
+        for secret in secrets {
+            let encoded = serde_json::to_string(secret)?;
+            diagnostics = diagnostics.replace(&encoded[1..encoded.len() - 1], "[redacted]");
+        }
+        let mut diagnostics: Value = serde_json::from_str(&diagnostics)?;
+        diagnostics["run_id"] = json!(run.id);
+        store.write(actor, false, |c| {
+            c.event(Some(id), "set", json!({"launch_delivery": diagnostics}))?;
+            Ok(())
         })?;
-    }
-    vars.insert("name", terminal.clone());
-    let mut sent = false;
-    if launcher.is_rex() && plan.execution.send_briefing {
-        std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
-        if let Some(execution) = reservation {
-            store.read(None, |c| execution.delivery(c, None))?;
-        }
-        let record = store
-            .read(None, |c| c.rex_run(&run.id))?
-            .expect("started Rex run");
-        match crate::rex::send(&record, &delivery("briefing", sponsor, &plan.briefing)) {
-            Ok(()) => sent = true,
-            Err(error) => {
-                eprintln!("warning: sending the briefing failed: {error}");
-                warnings.push(format!("sending the briefing failed: {error}"));
-            }
-        }
-    }
-    if !launcher.is_rex()
-        && plan.execution.send_briefing
-        && let Some(send) = &launcher.profile.send
-    {
-        std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
-        vars.insert("text", delivery("briefing", sponsor, &plan.briefing));
-        let (ok, output) = match send_with_retry(
-            send,
-            &vars,
-            launcher.send_retries,
-            launcher.send_retry_delay,
-            launcher.cwd.as_deref(),
-            reservation.map(|execution| (env, execution)),
-        ) {
-            Ok(result) => result,
-            // A replacement already started. Report its identity even when
-            // instructions could not be delivered, so it is not retried.
-            Err(error) if replacement.is_some() || browser.is_some() => (false, error.to_string()),
-            Err(error) => return Err(error),
+        identity["terminal"] = json!(terminal);
+        identity["launcher"] = json!(launcher.name);
+        let delivery = if !plan.execution.send_briefing {
+            "harness_invocation"
+        } else if sent {
+            "launcher_delivered"
+        } else {
+            "not_delivered"
         };
-        if !ok {
-            eprintln!("warning: sending the briefing failed: {output}");
-            warnings.push(format!("sending the briefing failed: {output}"));
+        let mut data = receipt(plan, &identity, "started", delivery);
+        data["briefing_sent"] = json!(sent);
+        data["placement"] = json!(placement);
+        data["warnings"] = diagnostics["warnings"].clone();
+        data["diagnostics"] = json!({"command": format!("trk log {id} --json")});
+        if browser.is_some() {
+            return Ok(Out::Data(data));
         }
-        sent = ok;
-    }
-    // Keep potentially large launcher diagnostics recoverable without echoing them
-    // in every caller's receipt. Match the plan's environment-value redaction.
-    let mut diagnostics =
-        json!({"launcher_output": output, "briefing_sent": sent, "warnings": warnings}).to_string();
-    let mut secrets: Vec<_> = plan.execution.env.values().collect();
-    for integration in plan.integrations.values() {
-        match integration {
-            trk_core::config_v2::Integration::Stdio { env, .. } => secrets.extend(env.values()),
-            trk_core::config_v2::Integration::Http { headers, .. } => {
-                secrets.extend(headers.values())
-            }
+        let (agent_name, harness_name) = (
+            &plan.agent.reference.identity.name,
+            &plan.harness.reference.identity.name,
+        );
+        let session_dir = &self.paths.session_dir;
+        let cwd = plan.workspace.cwd.display();
+        if self.args.full {
+            data = json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot});
         }
+        Ok(Out::Text(
+            format!(
+                "Started {agent_name} ({harness_name}) on {id} in terminal {terminal}\n  cwd {cwd}"
+            ),
+            data,
+        ))
     }
-    secrets.retain(|value| !value.is_empty());
-    secrets.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
-    for secret in secrets {
-        let encoded = serde_json::to_string(secret).expect("string serialization");
-        diagnostics = diagnostics.replace(&encoded[1..encoded.len() - 1], "[redacted]");
-    }
-    let mut diagnostics: Value = serde_json::from_str(&diagnostics)?;
-    diagnostics["run_id"] = json!(run.id);
-    store.write(&actor, false, |c| {
-        c.event(Some(id), "set", json!({"launch_delivery": diagnostics}))?;
-        Ok(())
-    })?;
-    identity["terminal"] = json!(terminal);
-    identity["launcher"] = json!(launcher.name);
-    let delivery = if !plan.execution.send_briefing {
-        "harness_invocation"
-    } else if sent {
-        "launcher_delivered"
-    } else {
-        "not_delivered"
-    };
-    let mut data = receipt(&plan, &identity, "started", delivery);
-    data["briefing_sent"] = json!(sent);
-    data["placement"] = json!(placement);
-    data["warnings"] = diagnostics["warnings"].clone();
-    data["diagnostics"] = json!({"command": format!("trk log {id} --json")});
-    if browser.is_some() {
-        return Ok(Out::Data(data));
-    }
-    if args.full {
-        data = json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot});
-    }
-    Ok(Out::Text(
-        format!(
-            "Started {agent_name} ({harness_name}) on {id} in terminal {terminal}\n  cwd {cwd}"
-        ),
-        data,
-    ))
 }

@@ -77,12 +77,12 @@ fn present(path: &Path) -> Result<bool> {
 }
 
 fn sync_parent(path: &Path) -> Result<()> {
-    File::open(path.parent().unwrap())?.sync_all()?;
+    File::open(super::parent(path)?)?.sync_all()?;
     Ok(())
 }
 
 pub(super) fn atomic(path: &Path, value: &impl Serialize) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    let mut file = tempfile::NamedTempFile::new_in(super::parent(path)?)?;
     serde_json::to_writer_pretty(&mut file, value)?;
     file.flush()?;
     file.as_file().sync_all()?;
@@ -92,7 +92,7 @@ pub(super) fn atomic(path: &Path, value: &impl Serialize) -> Result<()> {
 
 fn publish(from: &Path, path: &Path, expected: &str) -> Result<()> {
     // Never rename across volumes. The review keeps the verified candidate.
-    let mut local = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    let mut local = tempfile::NamedTempFile::new_in(super::parent(path)?)?;
     io::copy(&mut File::open(from)?, &mut local)?;
     local.as_file().sync_all()?;
     if archive::hash(local.path())? != expected {
@@ -153,12 +153,12 @@ impl Journal {
         atomic(&plan.dir.join("journal.json"), self)
     }
 
-    fn sibling(&self, path: &Path, kind: &str) -> PathBuf {
-        path.with_file_name(format!(
+    fn sibling(&self, path: &Path, kind: &str) -> Result<PathBuf> {
+        Ok(path.with_file_name(format!(
             ".{}-{kind}-{}",
-            path.file_name().unwrap().to_string_lossy(),
+            super::file_name(path)?.to_string_lossy(),
             &self.plan[7..31]
-        ))
+        )))
     }
 
     fn add(
@@ -171,7 +171,7 @@ impl Journal {
         if !meta.is_file()
             || meta.nlink() != 1
             || path.canonicalize()? != path
-            || present(&self.sibling(&path, "before"))?
+            || present(&self.sibling(&path, "before")?)?
         {
             return Err(invalid(format!(
                 "unsafe or already retired path: {}",
@@ -191,8 +191,8 @@ impl Journal {
         Ok(())
     }
 
-    fn database(&mut self, db: PathBuf, capture: &super::Capture) -> Result<()> {
-        self.add(db.clone(), None, capture)?;
+    fn database(&mut self, db: &Path, capture: &super::Capture) -> Result<()> {
+        self.add(db.to_owned(), None, capture)?;
         for name in COMPANIONS {
             let path = db.with_file_name(name);
             if present(&path)? {
@@ -208,7 +208,7 @@ impl Journal {
             if identity(path)? != original.identity {
                 return Err(invalid("input replaced during activation"));
             }
-            move_local(path, &self.sibling(path, "before"))?;
+            move_local(path, &self.sibling(path, "before")?)?;
             if let Some((name, hash)) = &original.conversion {
                 publish(&plan.build().join(name), path, hash)?;
             }
@@ -218,7 +218,7 @@ impl Journal {
 
     fn check_originals(&self) -> Result<()> {
         for original in &self.originals {
-            let saved = self.sibling(&original.path, "before");
+            let saved = self.sibling(&original.path, "before")?;
             let path = if present(&saved)? {
                 &saved
             } else {
@@ -240,7 +240,7 @@ impl Journal {
     fn restore(&self) -> Result<()> {
         for original in self.originals.iter().rev() {
             let path = &original.path;
-            let saved = self.sibling(path, "before");
+            let saved = self.sibling(path, "before")?;
             if !present(&saved)? {
                 if identity(path)? != original.identity {
                     return Err(invalid(format!(
@@ -269,7 +269,7 @@ impl Journal {
                         path.display()
                     )));
                 }
-                move_local(path, &self.sibling(path, "after"))?;
+                move_local(path, &self.sibling(path, "after")?)?;
             }
             move_local(&saved, path)?;
         }
@@ -315,7 +315,7 @@ pub(super) fn completed(plan: &Plan) -> Result<bool> {
         None,
         show_snapshot::copy,
     )?;
-    for source in plan.sources() {
+    for source in plan.sources()? {
         let token = source["token"]
             .as_str()
             .ok_or_else(|| invalid("missing source token"))?;
@@ -341,15 +341,16 @@ pub(super) fn activate(plan: &Plan, verified: &Value, capture: &super::Capture) 
         plan: plan.id.clone(),
         phase: Phase::Prepared,
         originals: Vec::new(),
-        fingerprint: verified["fingerprint"].as_str().unwrap().into(),
+        fingerprint: super::text(verified, "fingerprint")?.to_owned(),
         activated: None,
         frozen: None,
     };
     let hashes = &verified["build"]["sha256"];
-    for source in plan.sources() {
-        let db = PathBuf::from(source["database"].as_str().unwrap());
-        journal.database(db.clone(), capture)?;
-        let config = format!("{}.toml", source["token"].as_str().unwrap());
+    let candidate_hash = super::text(hashes, "candidate.sqlite")?;
+    for source in plan.sources()? {
+        let db = Path::new(super::text(source, "database")?);
+        journal.database(db, capture)?;
+        let config = format!("{}.toml", super::text(source, "token")?);
         if let Some(expected) = hashes[&config].as_str() {
             journal.add(
                 db.with_file_name("config.toml"),
@@ -359,15 +360,11 @@ pub(super) fn activate(plan: &Plan, verified: &Value, capture: &super::Capture) 
         }
     }
     let db = plan.home.join(DB_NAME);
-    journal.database(db.clone(), capture)?;
+    journal.database(&db, capture)?;
     journal.save(plan)?;
     maintenance(plan)?;
     journal.retire(plan)?;
-    publish(
-        &plan.build().join("candidate.sqlite"),
-        &db,
-        hashes["candidate.sqlite"].as_str().unwrap(),
-    )?;
+    publish(&plan.build().join("candidate.sqlite"), &db, candidate_hash)?;
     journal.activated = Some(identity(&db)?);
     journal.phase = Phase::Active;
     finish(plan, &journal, "activated")
@@ -391,7 +388,7 @@ pub(super) fn recover(plan: &Plan, keep: bool) -> Result<Out> {
     if keep && journal.phase != Phase::Frozen {
         return Err(invalid("only a frozen post-write installation can be kept"));
     }
-    let published = present(&journal.sibling(&db, "before"))? && present(&db)?;
+    let published = present(&journal.sibling(&db, "before")?)? && present(&db)?;
     if matches!(journal.phase, Phase::Active | Phase::Frozen)
         && (!published || journal.activated.as_ref() != Some(&identity(&db)?))
     {
@@ -400,11 +397,11 @@ pub(super) fn recover(plan: &Plan, keep: bool) -> Result<Out> {
         ));
     }
     journal.check_originals()?;
-    let _locked;
+    let locked;
     if published {
-        _locked = show_snapshot::Exclusive::acquire(&db)?;
+        locked = show_snapshot::Exclusive::acquire(&db)?;
         let snapshot = import_snapshot::inspect(&db, false, &plan.dir, None, |from, to| {
-            _locked.copy_to(from, to)
+            locked.copy_to(from, to)
         })?;
         let inventory = trk_core::import_plan::Inventory::inspect(&snapshot.conn)?;
         if !snapshot.blockers.is_empty() || !inventory.blockers.is_empty() {
@@ -447,7 +444,7 @@ pub(super) fn recover(plan: &Plan, keep: bool) -> Result<Out> {
         // its companions can be mistaken for the old installation's WAL.
         for path in COMPANIONS.iter().map(|s| plan.home.join(s)).chain([db]) {
             if present(&path)? {
-                move_local(&path, &journal.sibling(&path, "after"))?;
+                move_local(&path, &journal.sibling(&path, "after")?)?;
             }
         }
     } else {
@@ -497,7 +494,7 @@ mod tests {
                 for name in [DB_NAME, "trk.db-shm", "trk.db-wal"] {
                     fs::write(path.join(name), format!("{}:{name}", path.display())).unwrap();
                 }
-                j.database(path.join(DB_NAME), &capture).unwrap();
+                j.database(&path.join(DB_NAME), &capture).unwrap();
                 if path == &project {
                     fs::write(&config, "old").unwrap();
                     j.add(
@@ -511,7 +508,11 @@ mod tests {
             j.save(&plan).unwrap();
             maintenance(&plan).unwrap();
             for original in j.originals.iter().take(stop) {
-                move_local(&original.path, &j.sibling(&original.path, "before")).unwrap();
+                move_local(
+                    &original.path,
+                    &j.sibling(&original.path, "before").unwrap(),
+                )
+                .unwrap();
                 if original.path == config {
                     fs::write(&config, "new").unwrap();
                 }

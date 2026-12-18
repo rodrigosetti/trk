@@ -6,7 +6,8 @@
   import { graphLink, type Direction } from './graph';
   import { changeFacet, facets, includesClosed, inScope, matches, replaceValues, selections, type Facet } from './filters';
   import Filters from './Filters.svelte';
-  import { groups, issueLink, repository, timestamp, type Navigation, type Receipt, type SessionAction, type SessionNotice, type Snapshot } from './model';
+  import Help from './Help.svelte';
+  import { groups, issueLink, repository, timestamp, type GraphIssue, type Navigation, type Receipt, type Row, type SessionAction, type SessionNotice, type Snapshot } from './model';
   import type { Action } from './operations';
   import Editor from './Editor.svelte';
   import Issue from './Issue.svelte';
@@ -16,6 +17,7 @@
   import DependencyGraph from './DependencyGraph.svelte';
   import Navigator, { type Command, type Mode } from './Navigator.svelte';
   import { readFilters, writeFilters, type SavedFilters } from './saved-filters';
+  import Meta from './Meta.svelte';
 
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
@@ -95,6 +97,7 @@
   });
   const visibleEpics = $derived(showArchived ? index?.epics : index?.epics.filter(epic => !epic.archived_at));
   const nodes = $derived(index ? new Map(index.issues.map(issue => [issue.id, issue])) : undefined);
+  const gatePhases = $derived(new Map(snapshot?.queue.scheduler.checks.map(check => [check.wait_id, check.phase])));
   const viewIds = $derived(viewSelection?.name === view ? viewSelection.ids : undefined);
   const viewSet = $derived(viewIds ? new Set(viewIds) : undefined);
   const folded = $derived(search || view || facets.some(([key]) => filters[key].length) ? filteredFolds : boardFolds);
@@ -458,7 +461,7 @@
   async function focusMentions() {
     mode = undefined;
     await tick();
-    document.getElementById('mentions')?.focus();
+    (document.getElementById('mentions') ?? document.getElementById('issue-title') ?? document.getElementById('back'))?.focus();
   }
 
   function openGraph() {
@@ -476,7 +479,7 @@
     if (notifyOn) {
       notifications.disable();
       notifyOn = false;
-      notifyMessage = 'Desktop notifications off.';
+      notifyMessage = '';
       return;
     }
     const session = token;
@@ -620,13 +623,15 @@
     {/if}
     {#if tab === 'epics'}
       <div class="heading">
-        <h1>Epics</h1>
+        <div class="actions heading-label">
+          <h1>Epics</h1>
+          <Help label="About epic active counts" text="Active counts cover all repositories and independent work, excluding closed issues." />
+        </div>
         <div class="actions">
           <label class="show-archived"><input type="checkbox" bind:checked={showArchived} /> Show archived</label>
           {#if actor}<button onclick={() => start({ kind: 'create_epic' })}>New epic</button>{/if}
         </div>
       </div>
-      <p class="hint">Across all repositories and independent work. Active counts exclude closed issues.</p>
       {#if notice}<p role="status">{notice}</p>{/if}
       {#if navError}
         <p role="alert">{navError} <button class="inline" onclick={() => navRetry++}>Retry</button></p>
@@ -637,7 +642,7 @@
             {#each visibleEpics as epic (epic.name)}
               <li>
                 <div class="actions">
-                  <a href={epicLink(epic.name)} onclick={followEpic}>{epic.name}</a>
+                  <a href={epicLink(epic.name)} onclick={followEpic}><Meta kind="epic" value={epic.name} /></a>
                   {#if epic.archived_at}<span class="epic-archived">Archived</span>{/if}
                 </div>
                 <div class="epic-counts">{epic.issue_count} total · {activeByEpic.get(epic.name) ?? 0} active</div>
@@ -660,7 +665,7 @@
         <p role="status">Loading epics…</p>
       {/if}
     {:else if tab !== 'issues'}
-      <h1>{tab === 'queue' ? 'Queue' : 'Workers'}</h1>
+      {#if tab === 'workers'}<h1>Workers</h1>{/if}
       <div class="automation">
         {#if actor}
           <Automation {tab} {token} {actor} {snapshot} route={boardRoute} {expire} live={status === 'Live'} />
@@ -672,7 +677,8 @@
           {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
         {:else}
           {#each snapshot.workers as worker}
-            <p><b>{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots<br>{worker.next_action}</p>
+            <p><b class="machine">{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots
+              <Help label={`About ${worker.worker} slots`} text="Waiting sessions retain their slots." /><br>{worker.next_action}</p>
           {:else}<p>No workers configured.</p>{/each}
         {/if}
       </div>
@@ -710,63 +716,101 @@
         </nav>
         {#if actor}
           <div class="actions attention-settings">
-            <button class="inline" aria-pressed={notifyOn} disabled={notifyPending || status !== 'Live'} onclick={toggleNotifications}>Desktop notifications</button>
-            <small role="status">{notifyMessage || (notifyOn ? 'On for this tab' : 'Off · New attention items only')}</small>
+            <Help label="About desktop notifications" text="New attention items only.">
+              {#snippet children(description)}
+                <button class="inline" aria-pressed={notifyOn} aria-describedby={description} disabled={notifyPending || status !== 'Live'} onclick={toggleNotifications}>Desktop notifications</button>
+              {/snippet}
+            </Help>
+            <small role="status">
+              {notifyOn ? 'On for this tab' : 'Off for this tab'}
+              {#if notifyMessage}<span class="reason"> · {notifyMessage}</span>{/if}
+            </small>
           </div>
         {/if}
         {#if view}
           <div class="actions active-view">
-            <b>@{view}</b><button class="inline" onclick={() => setFilter('view', '')}>Clear saved view</button>
+            <b class="machine">@{view}</b><button class="inline" aria-label="Clear saved view" onclick={() => setFilter('view', '')}>Clear</button>
             {#if viewError}<span role="alert">{viewError}</span><button class="inline" onclick={() => navRetry++}>Retry</button>
             {:else if !viewIds}<span role="status">Reading saved view…</span>{/if}
           </div>
         {/if}
         {#if epicMembers}
           <div class="epic-progress">
-            <div class="actions"><b>{filters.epic.length > 1 ? `${filters.epic.length} selections` : epicSummary?.name ?? 'No epic'}</b><span>{epicDone} of {epicMembers.length} done</span>
+            <div class="actions">
+              {#if filters.epic.length > 1}<b>{filters.epic.length} selections</b>
+              {:else if epicSummary}<Meta kind="epic" value={epicSummary.name} />
+              {:else}<b>No epic</b>{/if}
+              <span>{epicDone} of {epicMembers.length} done</span>
               {#if epicAbandoned}<span>· {epicAbandoned} abandoned</span>{/if}
               {#if epicSummary?.archived_at}<span>· Archived</span>{/if}
+              <Help label="About epic progress" text={`${filters.repo.length ? 'In this repository scope' : 'Across all repositories and independent work'} · independent of other filters.`} />
             </div>
             <progress aria-label="Completion" value={epicDone} max={epicMembers.length || 1}></progress>
-            <div class="hint">{filters.repo.length ? 'In this repository scope' : 'Across all repositories'} · independent of other filters</div>
           </div>
         {/if}
         {#if needsIndex && navError && !mode && !graph}<p role="alert">{navError} <button class="inline" onclick={() => navRetry++}>Retry</button></p>{/if}
         {#if !rows.length && !closed.length && (!view || viewIds) && (!showClosed || history)}
           <p role="status">No matching issues.</p>
         {/if}
-        {#snippet disclosure(key: string, title: string, count: string)}
+        {#snippet disclosure(key: string, title: string, count: string, epic = false)}
           <button class="inline fold" aria-expanded={!folded.has(key)}
             onclick={() => folded.has(key) ? folded.delete(key) : folded.add(key)}>
-            {title} <span>{count}</span>
+            {#if epic}<Meta kind="epic" value={title} />{:else}{title}{/if} <span>{count}</span>
           </button>
+        {/snippet}
+        {#snippet issueRow(row: Row | GraphIssue, blocked = false)}
+          {@const active = 'session' in row ? row : undefined}
+          {@const repo = 'repository' in row ? row.repository : snapshot?.repositories.find(item => item.id === row.repository_id) ?? null}
+          {@const runId = actor ? active?.session?.run_id : undefined}
+          {@const phase = active?.waiting?.gate ? gatePhases.get(active.waiting.wait_id) ?? active.waiting.phase : undefined}
+          <div class="issue-entry">
+            <a class="row" href={issueLink(boardRoute, row.id, runId)} data-id={row.id} aria-current={selected === row.id ? 'page' : undefined}>
+              <div class="issue-heading">
+                <Meta kind="priority" value={row.priority} />
+                <Meta kind="id" value={row.id} />
+                <b class="issue-title">{row.title}</b>
+                <Meta kind="state" value={row.state} closeReason={row.close_reason} />
+              </div>
+              <div class="row-meta">
+                <div class="metadata">
+                  <Meta kind="type" value={row.type} />
+                  {#each row.tags as tag}<Meta kind="tag" value={tag} />{/each}
+                  {#if row.epic}<Meta kind="epic" value={row.epic} />{/if}
+                  <Meta kind="repo" value={repository(repo)} title={repo?.primary_root} />
+                </div>
+                {#if active?.attention.length}<div class="reason">{active.attention.join(' · ')}</div>{/if}
+                {#if active?.waiting}
+                  <div class="metadata">
+                    <Meta kind="gate" value={active.waiting.gate} />
+                    {#if phase}<span class="quiet">{phase}</span>{/if}
+                  </div>
+                  <div class="quiet">{active.waiting.pending_work}</div>
+                {:else if active?.session}
+                  <div class="quiet">{active.session.agent ?? active.session.actor}{active.session.alive === false ? ' · offline' : ''}</div>
+                {/if}
+                {#if runId}<div class="quiet">Session · <code>{runId.slice(0, 8)}</code> →</div>{/if}
+              </div>
+            </a>
+            {#if blocked && active}
+              <div class="metadata row-meta row-blockers">
+                <Meta kind="blocker" />
+                {#each active.blocked_by.filter(edge => edge.state !== 'closed' || edge.close_reason !== 'done') as edge (edge.id)}
+                  <a href={issueLink(boardRoute, edge.id)} aria-label={'#' + edge.id}><Meta kind="id" value={edge.id} /></a>
+                {/each}
+              </div>
+            {/if}
+          </div>
         {/snippet}
         {#each sections as { group, label, items, buckets } (group)}
           {#snippet issueRows(list: typeof items)}
-            {#each list as row (row.id)}
-              {@const runId = actor ? row.session?.run_id : undefined}
-              <a class="row" href={issueLink(boardRoute, row.id, runId)} data-id={row.id} aria-current={selected === row.id ? 'page' : undefined}>
-                <code>#{row.id}</code>
-                <div>
-                  <b>{row.title}</b>
-                  <div class="hint" title={row.repository?.primary_root}>{repository(row.repository)}{row.epic ? ' / ' + row.epic : ''} · {row.type}</div>
-                  {#if row.tags.length}<div class="hint">{row.tags.join(' · ')}</div>{/if}
-                  {#if row.attention.length}<div class="reason">{row.attention.join(' · ')}</div>{/if}
-                  {#if row.waiting}<div>{row.waiting.pending_work}</div>
-                  {:else if row.session}<div>{row.session.agent ?? row.session.actor}{row.session.alive === false ? ' · offline' : ''}</div>
-                  {:else if group === 'blocked'}<div>Blocked by {row.blocked_by.filter(edge => edge.state !== 'closed' || edge.close_reason !== 'done').map(edge => '#' + edge.id).join(', ')}</div>{/if}
-                  {#if runId}<small>Session · {runId.slice(0, 8)} →</small>{/if}
-                </div>
-                <small>{row.priority}</small>
-              </a>
-            {/each}
+            {#each list as row (row.id)}{@render issueRow(row, group === 'blocked')}{/each}
           {/snippet}
           <section class={group}>
             <h2>{@render disclosure(group, label, String(items.length))}</h2>
             {#if !folded.has(group)}
               {#each buckets as [name, bucket] (name)}
                 {@const key = group + ':' + (name ?? '')}
-                <h3>{@render disclosure(key, name ?? 'No epic', name ? `${bucket.length}/${snapshot.epic_totals[name]}` : String(bucket.length))}</h3>
+                <h3>{@render disclosure(key, name ?? 'No epic', name ? `${bucket.length}/${snapshot.epic_totals[name]}` : String(bucket.length), !!name)}</h3>
                 {#if !folded.has(key)}{@render issueRows(bucket)}{/if}
               {:else}
                 {@render issueRows(items)}
@@ -777,17 +821,9 @@
         {#if closed.length}
           <section class="closed">
             <h2>Closed <span>{closed.length}</span></h2>
-            {#each closed as row (row.id)}
-              <a class="row" data-id={row.id} aria-current={selected === row.id ? 'page' : undefined} href={issueLink(boardRoute, row.id)}>
-                <code>#{row.id}</code><div><b>{row.title}</b>
-                  <div class="hint">{repository(snapshot.repositories.find(item => item.id === row.repository_id) ?? null)}{row.epic ? ' / ' + row.epic : ''} · {row.type} · {row.close_reason}</div>
-                  {#if row.tags.length}<div class="hint">{row.tags.join(' · ')}</div>{/if}
-                </div><small>{row.priority}</small>
-              </a>
-            {/each}
+            {#each closed as row (row.id)}{@render issueRow(row)}{/each}
           </section>
         {/if}
-        <footer>↑ ↓ or J K to move · Enter to inspect · Esc to return</footer>
       </div>
       <aside>
         {#if selected}
@@ -811,8 +847,8 @@
           <h2>Recent activity</h2>
           {#each snapshot.activity as event (event.seq)}
             <div class="activity">
-              {#if event.issue_id}<a href={issueLink(route, event.issue_id)}>#{event.issue_id}</a>{/if}
-              <b>{event.op}</b> · {timestamp(event.at)}
+              {#if event.issue_id}<a href={issueLink(route, event.issue_id)} aria-label={'#' + event.issue_id}><Meta kind="id" value={event.issue_id} /></a>{/if}
+              <b>{event.op}</b> · <time class="quiet" datetime={event.at}>{timestamp(event.at)}</time>
               <div class="hint">{event.actor}</div>
             </div>
           {:else}<p>No activity yet.</p>{/each}
@@ -830,7 +866,7 @@
   {/if}
   {#if mode && snapshot && !editing}
     {#key mode}
-      <Navigator {mode} {commands} {index} error={navError} retry={() => navRetry++} close={() => mode = undefined}
+      <Navigator {mode} {commands} {index} repositories={snapshot.repositories} error={navError} retry={() => navRetry++} close={() => mode = undefined}
         {pickIssue} pickEpic={name => pickFilter('epic', ':' + name)} pickView={name => pickFilter('view', name)}
         browserViews={browserFilters} save={actor ? saveFilters : undefined} use={useFilters}
         remove={name => preserveFilters(browserFilters.filter(item => item.name !== name))} />

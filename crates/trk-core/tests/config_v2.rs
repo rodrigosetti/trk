@@ -13,6 +13,10 @@ const STANDARD_CONTRACTS: &str = include_str!("../../../bundles/standard/contrac
 const STANDARD_ROLES: &str = include_str!("../../../bundles/standard/roles.toml");
 const STANDARD_CUSTOM: &str = include_str!("../../../examples/config-v2/standard-custom.toml");
 
+#[allow(
+    clippy::unwrap_used,
+    reason = "Fixture setup failures must fail the test"
+)]
 fn manifest(text: &str) -> Manifest {
     Manifest::parse(Path::new(ORIGIN), text).unwrap()
 }
@@ -101,7 +105,7 @@ workspace = "tracker_configuration""#,
     assert_eq!(
         fields
             .iter()
-            .map(|field| field.as_str())
+            .map(trk_core::config_v2::Name::as_str)
             .collect::<Vec<_>>(),
         ["question", "scope"]
     );
@@ -146,7 +150,10 @@ fn mode_detection_does_not_resolve_imports_or_modify_legacy_configuration() {
     let text = "schema = 2\n[imports]\nmissing = '../missing folder/bundle.toml'\nabsolute = '/missing/bundle.toml'\n";
     let doc = manifest(text);
     assert_eq!(
-        doc.imports.values().map(|s| s.as_str()).collect::<Vec<_>>(),
+        doc.imports
+            .values()
+            .map(trk_core::config_v2::ImportSource::as_str)
+            .collect::<Vec<_>>(),
         ["/missing/bundle.toml", "../missing folder/bundle.toml"]
     );
     assert!(doc.use_composition.is_none());
@@ -302,7 +309,7 @@ fn imports_forbid_fetching_expansion_globs_and_directory_discovery() {
 #[test]
 fn extension_fields_preserve_omission_empty_replacements_and_order() {
     let doc = manifest(
-        r#"schema = 2
+        r"schema = 2
 [types.child]
 extends = 'std.types.bug'
 guidance = []
@@ -326,7 +333,7 @@ extends = 'std.compute.normal'
 [exports.types]
 child = 'types.child'
 upstream = 'std.types.bug'
-"#,
+",
     );
     let child = doc.types.values().next().unwrap();
     assert_eq!(child.extends.as_ref().unwrap().alias(), Some("std"));
@@ -337,14 +344,14 @@ upstream = 'std.types.bug'
         child
             .append_guidance
             .iter()
-            .map(|r| r.as_str())
+            .map(trk_core::config_v2::PromptRef::as_str)
             .collect::<Vec<_>>(),
         ["prompts.second", "prompts.first", "prompts.second"]
     );
     assert!(matches!(doc.prompts.values().next().unwrap(),
         Prompt::Inline { text, extends: Some(parent), append_guidance }
         if text == "Replacement" && parent.as_str() == "std.prompts.evidence"
-            && append_guidance.iter().map(|r| r.as_str()).eq(["prompts.second"])));
+            && append_guidance.iter().map(trk_core::config_v2::PromptRef::as_str).eq(["prompts.second"])));
     let agent = doc.agents.values().next().unwrap();
     assert!(matches!(&agent.tools, Some(ToolPolicy::Allow { tools }) if tools == &["Bash"]));
     assert!(agent.integrations.as_ref().unwrap().is_empty());
@@ -391,7 +398,10 @@ fn model_capabilities_preserve_exact_ids_empty_lists_and_reject_invalid_levels()
             trk_core::config_v2::Reasoning::High,
         ]
     );
-    assert!(models["model_only"].is_empty());
+    assert_eq!(
+        models["model_only"],
+        [] as [trk_core::config_v2::Reasoning; 0]
+    );
     let schema: serde_json::Value = serde_json::from_str(PUBLISHED_SCHEMA).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
     for value in ["['automatic']", "'high'", "[3]", "{high = []}"] {

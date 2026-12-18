@@ -125,7 +125,7 @@ fn two_watchers_coexist_and_releasing_one_preserves_the_other() {
     assert_eq!(rows(&e).len(), 1);
     second.signal("-TERM");
     assert!(!second.wait().success());
-    assert!(rows(&e).is_empty());
+    assert_eq!(rows(&e).len(), 0);
 }
 
 #[test]
@@ -154,7 +154,7 @@ fn one_shot_lock_holder_publishes_current_check_without_registering_a_watcher() 
         shown["waiting"]["started_at"],
         current["running"][0]["started_at"]
     );
-    assert!(rows(&e).is_empty());
+    assert_eq!(rows(&e).len(), 0);
     std::fs::write(e.repo().join("release"), "").unwrap();
     assert!(runner.wait().success());
     assert!(e.ok(&["dashboard"])["queue_runner"].is_null());

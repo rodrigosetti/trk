@@ -86,6 +86,10 @@ pub enum Change {
 }
 
 impl Change {
+    /// # Errors
+    /// Returns an error for invalid lease durations, denied gates, or
+    /// transitions that violate issue state or claim authority. Propagates
+    /// store errors while applying and displaying the transition.
     pub fn apply(
         self,
         c: &Ctx<'_>,

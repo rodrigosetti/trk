@@ -173,7 +173,7 @@ fn recovery(error: trk_core::Error) -> trk_core::Error {
     }
 }
 
-pub(super) fn command(env: Env, renderer: &Renderer, cmd: ServerCmd) -> Result<Out> {
+pub(super) fn command(env: Env, renderer: &Renderer, cmd: &ServerCmd) -> Result<Out> {
     let home = &env.loc.home;
     let client = match cmd {
         ServerCmd::Run => {
@@ -198,7 +198,9 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: ServerCmd) -> Result<O
     let mut text = format!(
         "Server: {}\nQueue: {} ({})\nWorkers enabled: {enabled}",
         origin.unwrap_or("stopped"),
-        queue["status"].as_str().unwrap(),
+        queue["status"]
+            .as_str()
+            .ok_or_else(|| client::incompatible("queue status is missing"))?,
         if queue["enabled"] == true {
             "enabled"
         } else {
@@ -238,15 +240,25 @@ fn serve(
     let paired = Principal::paired(env.user.user.email.as_deref());
     // A browser has neither an invoking pane nor the server starter's
     // authority. Clear these once, including for configured launcher children.
-    // SAFETY: both foreground entry points are single-threaded until scope.spawn
-    // below. This process serves until exit; it never returns to CLI dispatch.
     env.actor = None;
     for key in CALLER_VARS {
-        unsafe { std::env::remove_var(key) };
+        #[allow(
+            unsafe_code,
+            reason = "strip CLI authority before creating server threads"
+        )]
+        // SAFETY: both foreground entry points remain single-threaded until
+        // the scope below. No concurrent environment readers exist here.
+        unsafe {
+            std::env::remove_var(key);
+        };
     }
     let mut hello = Hello::new(&env, mode)?;
     let log = if mode == Mode::Local {
-        let log = Log::open(socket.path.parent().unwrap())?;
+        let dir = socket
+            .path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("server socket has no parent"))?;
+        let log = Log::open(dir)?;
         log.record(Event::Starting)?;
         Some(log)
     } else {
@@ -274,7 +286,8 @@ fn serve(
         // A gate can take minutes. Never run it on the HTTP runtime or the
         // store/worker dispatch loop. Retain the listener lock through cleanup.
         if let Some((loc, database, started, shutdown)) = queue {
-            scope.spawn(move || crate::check::scheduler::serve(loc, database, started, shutdown));
+            scope
+                .spawn(move || crate::check::scheduler::serve(&loc, database, &started, &shutdown));
         }
         let network = scope.spawn(move || {
             tokio::runtime::Builder::new_current_thread()
@@ -292,7 +305,7 @@ fn serve(
                             _ = terminate.recv() => (),
                             _ = interrupt.recv() => (),
                             _ = hangup.recv() => (),
-                            _ = stop.notified() => (),
+                            () = stop.notified() => (),
                         }
                     };
                     tokio::pin!(shutdown);
@@ -301,7 +314,7 @@ fn serve(
                         Mode::Local => None,
                         Mode::Tailscale => tokio::select! {
                             serve = tailscale::Serve::start(addr) => Some(serve?),
-                            _ = &mut shutdown => return Ok(Out::Silent(Value::Null)),
+                            () = &mut shutdown => return Ok(Out::Silent(Value::Null)),
                         },
                     };
                     let host = match &exposure {
@@ -309,7 +322,7 @@ fn serve(
                         None => addr.to_string(),
                     };
                     let auth = Auth::new(host, mode, paired, service, hello.instance.clone());
-                    hello.origin = auth.origin.clone();
+                    hello.origin.clone_from(&auth.origin);
                     let (private, api) = routes(&auth, reads, hello, stop.clone());
                     let browser = assets().merge(api).merge(reads::terminal::router(auth.clone()));
                     if let Some(console) = console {
@@ -340,7 +353,7 @@ fn serve(
                                 None => std::future::pending().await,
                             }
                         } => return Err(e),
-                        _ = shutdown => {
+                        () = shutdown => {
                             drain.send_replace(true);
                             // End streams immediately; don't let incomplete requests
                             // or a client that stopped reading pin the service forever.
@@ -353,7 +366,9 @@ fn serve(
                 })
         });
         serve_requests();
-        network.join().expect("HTTP thread panicked")
+        network
+            .join()
+            .map_err(|_| trk_core::Error::new(trk_core::Code::Internal, "HTTP thread panicked"))?
     });
     if let Some(log) = log {
         log.record(if result.is_ok() {

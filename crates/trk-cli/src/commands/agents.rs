@@ -20,14 +20,16 @@ fn schema2_plan(
 ) -> Result<Value> {
     use trk_agent::plan::{CompileInput, SessionContext};
 
-    let id = issue["id"].as_str().expect("issue or diagnostic sample ID");
+    let id = issue["id"]
+        .as_str()
+        .ok_or_else(|| Error::new(Code::InvalidState, "agent preview requires an issue ID"))?;
     // Prospective paths and identities only: diagnostics never prepare a session.
     let paths = env.loc.run_paths(
         &env.schema2,
         id,
         issue["repository"]["id"].as_str(),
         "preview",
-    );
+    )?;
     let worktree = paths
         .repository
         .as_ref()
@@ -72,7 +74,7 @@ fn schema2_sample(env: &Env, issue_type: &str) -> Value {
         .fields
         .as_ref()
         .into_iter()
-        .flat_map(|field| field.value.iter().map(|name| name.as_str()))
+        .flat_map(|field| field.value.iter().map(trk_core::config_v2::Name::as_str))
         .collect();
     let answers: BTreeMap<_, _> = fields.iter().map(|name| (*name, "Sample answer")).collect();
     json!({
@@ -141,8 +143,8 @@ pub(super) fn inspect(env: &Env, store: &Store, cmd: Catalog) -> Result<Value> {
     };
     let data = match cmd {
         Catalog::Preview { agent, issue } => {
-            let (issue, epics) = match issue {
-                Some(id) => store.read(env.actor.as_deref(), |c| {
+            let (issue, epics) = if let Some(id) = issue {
+                store.read(env.actor.as_deref(), |c| {
                     Ok((
                         c.show(
                             &id,
@@ -154,20 +156,19 @@ pub(super) fn inspect(env: &Env, store: &Store, cmd: Catalog) -> Result<Value> {
                         )?,
                         c.epics(false)?,
                     ))
-                })?,
-                None => {
-                    let name = &schema2
-                        .catalog
-                        .default_for(has_repository)
-                        .ok_or_else(|| {
-                            Error::new(
-                                Code::ConfigInvalid,
-                                "no default type for this context; preview an explicit issue",
-                            )
-                        })?
-                        .value;
-                    (schema2_sample(env, name), vec![])
-                }
+                })?
+            } else {
+                let name = &schema2
+                    .catalog
+                    .default_for(has_repository)
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::ConfigInvalid,
+                            "no default type for this context; preview an explicit issue",
+                        )
+                    })?
+                    .value;
+                (schema2_sample(env, name), vec![])
             };
             let selected = env.for_issue(&issue)?;
             schema2_plan(

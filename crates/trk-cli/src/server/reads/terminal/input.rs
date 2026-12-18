@@ -6,7 +6,7 @@ use super::{End, Result};
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Input {
-    Key(Key),
+    Key(KeyEvent),
     Paste(String),
     Resize { cols: u16, rows: u16 },
     Release,
@@ -24,7 +24,7 @@ enum Action {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Key {
+pub(super) struct KeyEvent {
     key: String,
     text: String,
     unshifted_codepoint: u32,
@@ -38,7 +38,7 @@ pub(super) struct Key {
     alt: bool,
 }
 
-impl Key {
+impl KeyEvent {
     fn valid(&self) -> bool {
         let name = self.key.as_str();
         let printable = matches!(name.as_bytes(), [b'k', b'e', b'y', b'_', b'a'..=b'z'])
@@ -114,7 +114,7 @@ impl Key {
 }
 
 impl Input {
-    pub fn parse(text: &str) -> Result<Self> {
+    pub(super) fn parse(text: &str) -> Result<Self> {
         let input = serde_json::from_str(text).map_err(|_| End::Input)?;
         let valid = match &input {
             Self::Key(key) => key.valid(),
@@ -125,7 +125,7 @@ impl Input {
         valid.then_some(input).ok_or(End::Input)
     }
 
-    pub fn is_activity(&self) -> bool {
+    pub(super) fn is_activity(&self) -> bool {
         match self {
             Self::Key(key) => !matches!(key.action, Action::Release),
             Self::Paste(_) => true,
@@ -133,7 +133,7 @@ impl Input {
         }
     }
 
-    pub fn event(self) -> Value {
+    pub(super) fn event(self) -> Value {
         match self {
             Self::Key(key) => json!({"type":"key","payload":key.payload()}),
             Self::Paste(text) => json!({"type":"paste","payload":{"text":text}}),

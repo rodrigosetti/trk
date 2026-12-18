@@ -1,4 +1,4 @@
-//! Offline import over admitted, private SQLite snapshots. A key is never
+//! Offline import over admitted, private `SQLite` snapshots. A key is never
 //! looked up outside its source namespace, including when there is only one hit.
 mod archive;
 mod candidate;
@@ -30,7 +30,7 @@ pub struct Source<'a> {
     pub checkout: Option<&'a Checkout>,
 }
 
-/// token -> entity_kind -> exact old_key -> destination_key. Keep numeric
+/// token -> `entity_kind` -> exact `old_key` -> `destination_key`. Keep numeric
 /// identifiers as strings too, including in the machine-readable export.
 type Keys = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -52,8 +52,8 @@ fn strings(db: &Connection, sql: &str) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn reserve(used: &mut BTreeSet<String>, token: &str, kind: &str, key: &str) -> String {
-    for attempt in 0u64.. {
+fn reserve(used: &mut BTreeSet<String>, token: &str, kind: &str, key: &str) -> Result<String> {
+    for attempt in 0..=u64::MAX {
         let hash = Sha256::digest(format!("{token}\0{kind}\0{key}\0{attempt}"));
         let id = if kind == "issue" {
             hash.iter()
@@ -68,10 +68,13 @@ fn reserve(used: &mut BTreeSet<String>, token: &str, kind: &str, key: &str) -> S
                 .to_string()
         };
         if id != key && used.insert(id.clone()) {
-            return id;
+            return Ok(id);
         }
     }
-    unreachable!()
+    Err(Error::new(
+        Code::InvalidState,
+        format!("no remaining {kind} keys"),
+    ))
 }
 
 const TEXT_KEYS: &[(&str, &str)] = &[
@@ -114,6 +117,15 @@ struct Allocator {
 }
 
 impl Allocator {
+    fn used_keys(&mut self, kind: &str) -> Result<&mut BTreeSet<String>> {
+        self.used.get_mut(kind).ok_or_else(|| {
+            Error::new(
+                Code::InvalidState,
+                format!("uninitialized import key space: {kind}"),
+            )
+        })
+    }
+
     fn new(db: &Connection) -> Result<Self> {
         let mut a = Self::default();
         for &(kind, sql) in TEXT_KEYS.iter().chain(&[
@@ -129,8 +141,9 @@ impl Allocator {
         ] {
             let mut prior =
                 db.prepare("SELECT destination_key FROM import_mapping WHERE entity_kind=?1")?;
+            let used = a.used_keys(kind)?;
             for key in prior.query_map([archive], |r| r.get(0))? {
-                a.used.get_mut(kind).unwrap().insert(key?);
+                used.insert(key?);
             }
         }
         for &(kind, col) in INTEGER_KEYS {
@@ -176,13 +189,13 @@ impl Allocator {
         } = *source;
         let mut keys = Keys::new();
         for &(kind, sql) in TEXT_KEYS {
-            let used = self.used.get_mut(kind).unwrap();
+            let used = self.used_keys(kind)?;
             let mut map = BTreeMap::new();
             for old in strings(db, sql)? {
                 let new = if kind != "issue" && used.insert(old.clone()) {
                     old.clone()
                 } else {
-                    reserve(used, token, kind, &old)
+                    reserve(used, token, kind, &old)?
                 };
                 map.insert(old, new);
             }
@@ -190,7 +203,12 @@ impl Allocator {
         }
         self.archive(source, &mut keys)?;
         for &(kind, col) in INTEGER_KEYS {
-            let high = self.high.get_mut(kind).unwrap();
+            let high = self.high.get_mut(kind).ok_or_else(|| {
+                Error::new(
+                    Code::InvalidState,
+                    format!("missing high-water mark for {kind}"),
+                )
+            })?;
             let mut map = BTreeMap::new();
             for old in strings(
                 db,
@@ -212,12 +230,13 @@ impl Allocator {
             "SELECT CAST(revision AS TEXT) FROM accepted_wait GROUP BY revision ORDER BY revision",
         )?;
         let linked = revisions.iter().all(|key| keys["event"].contains_key(key));
-        let count = revisions.len() as i64;
-        for (index, old) in revisions.into_iter().enumerate() {
+        let count = i64::try_from(revisions.len())
+            .map_err(|_| Error::new(Code::InvalidState, "too many wait revisions"))?;
+        for (revision, old) in (-count..0).zip(revisions) {
             let new = if linked {
                 keys["event"][&old].clone()
             } else {
-                (index as i64 - count).to_string()
+                revision.to_string()
             };
             keys.entry("wait_revision".into())
                 .or_default()
@@ -225,7 +244,7 @@ impl Allocator {
         }
         // Historical rename endpoints are still referenced in append-only
         // events, even if no current epic has the old name.
-        let epics = self.used.get_mut("epic").unwrap();
+        let epics = self.used_keys("epic")?;
         for old in strings(
             db,
             "SELECT name FROM epic UNION SELECT json_extract(payload,'$.from') FROM event WHERE op='epic_rename' AND json_type(payload,'$.from')='text' ORDER BY name",
@@ -291,14 +310,15 @@ impl Allocator {
                     ));
                 }
             }
-            let id = existing.unwrap_or_else(|| {
-                reserve(
-                    self.used.get_mut("repository").unwrap(),
+            let id = match existing {
+                Some(id) => id,
+                None => reserve(
+                    self.used_keys("repository")?,
                     token,
                     "repository",
                     &repo.git_identity,
-                )
-            });
+                )?,
+            };
             self.repositories.insert(id.clone(), repo.clone());
             keys.entry("repository".into())
                 .or_default()
@@ -364,6 +384,9 @@ fn history_anchor(db: &Connection) -> Result<Option<String>> {
     Ok(event.map(|text| data_encoding::HEXLOWER.encode(&Sha256::digest(text))))
 }
 
+///
+/// # Errors
+/// Reports unreadable snapshots, invalid history and exhausted destination keys.
 pub fn translate(destination: &Connection, sources: &[Source<'_>]) -> Result<Translation> {
     let mut plan = Translation::default();
     let mut allocator = Allocator::new(destination)?;

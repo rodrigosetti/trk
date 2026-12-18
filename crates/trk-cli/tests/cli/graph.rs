@@ -194,7 +194,7 @@ fn graph_raw_svg_atomic_file_and_hostile_issue_text() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     assert_eq!(std::fs::read(&path).unwrap(), output.stdout);
     let failed = e
         .cmd()
@@ -206,6 +206,7 @@ fn graph_raw_svg_atomic_file_and_hostile_issue_text() {
 
 #[test]
 fn graph_selection_errors_and_dot_failures_never_emit_or_clobber_images() {
+    use std::os::unix::fs::PermissionsExt;
     let e = Env::new();
     let id = e.create(&["Seed"]);
     for args in [
@@ -219,7 +220,7 @@ fn graph_selection_errors_and_dot_failures_never_emit_or_clobber_images() {
         let out = e.cmd().args(&args).output().unwrap();
         assert!(!out.status.success(), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}: {:?}", out.stdout);
-        assert!(!out.stderr.is_empty());
+        assert_ne!(out.stderr, [] as [u8; 0]);
     }
     let bin = e.repo().join("empty-path");
     std::fs::create_dir(&bin).unwrap();
@@ -246,7 +247,6 @@ fn graph_selection_errors_and_dot_failures_never_emit_or_clobber_images() {
         "#!/bin/sh\nprintf 'partial SVG'\necho renderer-failed >&2\nexit 1\n",
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(0o755)).unwrap();
     for target in [path.clone(), e.repo().join("new.svg")] {
         let out = e

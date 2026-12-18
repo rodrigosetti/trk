@@ -1,5 +1,10 @@
 //! Count actual FTS document writes, not just successful search queries.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
 use rusqlite::Connection;
 use trk_core::ops::{ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::{State, Store, StoreOpts};

@@ -3,6 +3,7 @@
 
 use crate::error::{Result, bad_args};
 
+#[must_use]
 pub fn key(repository: Option<&str>, name: &str) -> String {
     match repository {
         Some(id) => format!("repo:{id}:{name}"),
@@ -11,6 +12,9 @@ pub fn key(repository: Option<&str>, name: &str) -> String {
 }
 
 /// Never interpret a damaged scoped identity as an installation worker.
+///
+/// # Errors
+/// Rejects missing or invalid repository UUIDs and blank or colon-containing worker names.
 pub fn split(key: &str) -> Result<(Option<&str>, &str)> {
     let invalid = || bad_args(format!("invalid worker identity '{key}'"));
     let (repository, name) = match key.strip_prefix("repo:") {

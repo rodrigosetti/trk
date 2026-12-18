@@ -1,6 +1,11 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test helpers require successful fixture setup and inspection"
+)]
+
 use serde_json::json;
 use trk_core::queue::QueueSetting;
-use trk_core::{Code, Error, Store, StoreOpts};
+use trk_core::{Code, Ctx, Error, Store, StoreOpts};
 
 const HUMAN: &str = "human:alice@example.com";
 const OTHER_HUMAN: &str = "human:bob@example.com";
@@ -18,8 +23,12 @@ fn setup() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
+fn all_events(store: &Store) -> Vec<trk_core::model::Event> {
+    store.read(None, |ctx: &Ctx<'_>| ctx.all_events()).unwrap()
+}
+
 fn setting(store: &Store) -> QueueSetting {
-    store.read(None, |c| c.queue_setting()).unwrap()
+    store.read(None, |c: &Ctx<'_>| c.queue_setting()).unwrap()
 }
 
 fn disabled_default() -> QueueSetting {
@@ -38,7 +47,7 @@ fn queue_defaults_disabled_and_changes_survive_reopen() {
         .write(HUMAN, false, |c| c.set_queue_enabled(false))
         .unwrap();
     assert_eq!(unchanged, disabled_default());
-    assert!(store.read(None, |c| c.all_events()).unwrap().is_empty());
+    assert_eq!(all_events(&store), [] as [trk_core::model::Event; 0]);
     let opts = store.opts.clone();
     drop(store);
     let mut store = Store::open(&dir.path().join("trk.db"), opts.clone()).unwrap();
@@ -99,7 +108,7 @@ fn changes_are_attributed_and_audited_but_same_value_sets_are_not() {
             .unwrap(),
         disabled
     );
-    let events = store.read(None, |c| c.all_events()).unwrap();
+    let events = all_events(&store);
     assert_eq!(events.len(), 2);
     for (event, actor, at, from, to) in [
         (&events[0], HUMAN, INITIAL_TIME, false, true),
@@ -124,7 +133,7 @@ fn agents_and_missing_actors_cannot_change_or_reaffirm_enablement() {
             .write(HUMAN, false, |c| c.set_queue_enabled(enabled))
             .unwrap();
         let before = setting(&store);
-        let events = store.read(None, |c| c.all_events()).unwrap();
+        let events = all_events(&store);
         for requested in [false, true] {
             for actor in [AGENT, "agent:omp:without-human"] {
                 let error = store
@@ -137,7 +146,7 @@ fn agents_and_missing_actors_cannot_change_or_reaffirm_enablement() {
                 .unwrap_err();
             assert_eq!(error.code(), Code::NotPermitted);
             assert_eq!(setting(&store), before);
-            assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
+            assert_eq!(all_events(&store), events);
         }
     }
 }
@@ -150,7 +159,7 @@ fn transaction_failure_and_dry_run_roll_back_setting_metadata_and_audit() {
             .write(HUMAN, false, |c| c.set_queue_enabled(enabled))
             .unwrap();
         let before = setting(&store);
-        let events = store.read(None, |c| c.all_events()).unwrap();
+        let events = all_events(&store);
         store.opts.now = Some(LATER_TIME.parse().unwrap());
         let proposed = store
             .write(OTHER_HUMAN, true, |c| c.set_queue_enabled(!enabled))
@@ -159,7 +168,7 @@ fn transaction_failure_and_dry_run_roll_back_setting_metadata_and_audit() {
         assert_eq!(proposed.set_by.as_deref(), Some(OTHER_HUMAN));
         assert_eq!(proposed.set_at.as_deref(), Some(LATER_TIME));
         assert_eq!(setting(&store), before);
-        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
+        assert_eq!(all_events(&store), events);
 
         let error = store
             .write(OTHER_HUMAN, false, |c| {
@@ -169,7 +178,7 @@ fn transaction_failure_and_dry_run_roll_back_setting_metadata_and_audit() {
             .unwrap_err();
         assert_eq!(error.code(), Code::BadArgs);
         assert_eq!(setting(&store), before);
-        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
+        assert_eq!(all_events(&store), events);
     }
 }
 
@@ -228,7 +237,9 @@ fn supervisor_filters_dead_reused_and_expired_identities_without_deleting_them()
             .write(HUMAN, false, |c| c.set_queue_supervisor(Some(&supervisor)))
             .unwrap();
         assert_eq!(
-            store.read(None, |c| c.queue_supervisor()).unwrap(),
+            store
+                .read(None, |c: &Ctx<'_>| c.queue_supervisor())
+                .unwrap(),
             live.then_some(supervisor),
         );
         let persisted: Option<String> = store
@@ -284,12 +295,12 @@ fn queue_failure_survives_stop_disable_and_reopen_while_retry_can_be_cleared() {
     drop(store);
     let store = Store::open(&dir.path().join("trk.db"), opts).unwrap();
     assert_eq!(
-        store.read(None, |c| c.queue_failure()).unwrap(),
+        store.read(None, |c: &Ctx<'_>| c.queue_failure()).unwrap(),
         Some(failure)
     );
     assert!(
         store
-            .read(None, |c| c.queue_supervisor())
+            .read(None, |c: &Ctx<'_>| c.queue_supervisor())
             .unwrap()
             .is_none()
     );

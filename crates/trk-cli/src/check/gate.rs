@@ -1,5 +1,8 @@
 //! All named handlers use this protocol, independent of their name or provider.
-use super::*;
+use super::{
+    CheckRun, Command, CommandExt, Duration, Env, Instant, Interrupt, Issue, Lock, OwnedFd, Read,
+    Result, Stdio, UnixStream, Value, Write, json,
+};
 use trk_core::gate::{
     GateObservation, GateOutcome, MAX_STDERR_BYTES, MAX_STDOUT_BYTES, RunnerError, RunnerErrorKind,
 };
@@ -48,7 +51,7 @@ fn script_result(context: &Attempt<'_>, bytes: &[u8]) -> std::result::Result<Val
     if result.protocol != "script-executor-v1"
         || result.wait_id != context.accepted.wait_id
         || result.revision != context.accepted.revision
-        || result.attempt_id != context.attempt
+        || result.attempt_id != context.id
         || Some(result.script_sha256.as_str()) != gate.inputs[parameter]["sha256"].as_str()
         || Some(result.policy_id.as_str()) != profile["policy_id"].as_str()
         || Some(result.target.as_str()) != profile["target"].as_str()
@@ -130,7 +133,7 @@ impl Capture {
                     self.bytes.extend_from_slice(&buffer[..keep]);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),
                 Err(e) => return Err(e),
             }
         }
@@ -148,7 +151,7 @@ struct Attempt<'a> {
     issue: &'a Issue,
     accepted: &'a AcceptedWait,
     gate: &'a GatedWait,
-    attempt: &'a str,
+    id: &'a str,
     started_at: &'a str,
     recovery: bool,
 }
@@ -208,7 +211,7 @@ fn invoke(
         env,
         accepted,
         gate,
-        attempt,
+        id: attempt,
         started_at,
         recovery,
         ..
@@ -342,7 +345,11 @@ fn invoke(
             timed_out = true;
             break None;
         }
-        if let Some(status) = lock.child.as_mut().unwrap().try_wait()? {
+        let child = lock
+            .child
+            .as_mut()
+            .ok_or_else(|| invalid("authorized gate child missing"))?;
+        if let Some(status) = child.try_wait()? {
             break Some(status);
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -364,7 +371,10 @@ fn invoke(
             "named gate handler exceeded the gate-v1 output bounds",
         )));
     }
-    if !status.as_ref().is_some_and(|status| status.success()) {
+    if !status
+        .as_ref()
+        .is_some_and(std::process::ExitStatus::success)
+    {
         let secrets = residual_secrets();
         let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
         let mut error = RunnerError::new(RunnerErrorKind::Execution, "nonzero_exit", "");
@@ -393,7 +403,7 @@ fn execute_inner(
         issue,
         accepted,
         gate,
-        attempt,
+        id: attempt,
         ..
     } = *context;
     // Admission already capped the gate timeout against installation policy.
@@ -545,6 +555,7 @@ pub(super) fn telemetry(evidence: &GateEvidence) -> CheckRun {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Observation<'a> {
     pub env: &'a Env,
     pub issue: &'a Issue,
@@ -572,17 +583,17 @@ pub(super) fn observe(
     {
         if crate::gates::revalidate(env, issue, accepted, pinned).is_ok() {
             return store.write(actor, false, |c| {
-                if !lock.execution().current(c)? {
+                if !lock.execution.current(c)? {
                     return Ok(None);
                 }
-                lock.execution().phase(c, "observed", None)?;
+                lock.execution.phase(c, "observed", None)?;
                 Ok(Some(record))
             });
         }
         let attempt = format!("attempt-{}", uuid::Uuid::new_v4());
         return store.write(actor, false, |c| {
-            lock.execution().require_current(c)?;
-            lock.execution().phase(c, "observed", None)?;
+            lock.execution.require_current(c)?;
+            lock.execution.phase(c, "observed", None)?;
             c.record_gate_result(
                 &issue.id,
                 &accepted.wait_id,
@@ -597,7 +608,7 @@ pub(super) fn observe(
         });
     }
     let reservation = store.write(actor, false, |c| {
-        if !lock.execution().current(c)? {
+        if !lock.execution.current(c)? {
             return Ok(None);
         }
         c.begin_gate_attempt(&issue.id, &accepted.wait_id)
@@ -620,7 +631,7 @@ pub(super) fn observe(
                 issue,
                 accepted,
                 gate: pinned,
-                attempt: &attempt,
+                id: &attempt,
                 started_at: &started,
                 recovery: !fresh,
             },
@@ -636,10 +647,10 @@ pub(super) fn observe(
         )
     };
     store.write(actor, false, |c| {
-        if !lock.execution().current(c)? {
+        if !lock.execution.current(c)? {
             return Ok(None);
         }
-        lock.execution().phase(c, "observed", None)?;
+        lock.execution.phase(c, "observed", None)?;
         c.record_attested_gate_result(
             &issue.id,
             &accepted.wait_id,

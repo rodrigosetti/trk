@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use trk_app::tracking::queries::Read;
@@ -33,11 +35,16 @@ pub(super) fn discover(env: &Env, issue_type: Option<&str>, verbose: bool) -> Re
     let fields = &definition
         .fields
         .as_ref()
-        .expect("resolved active types declare or inherit fields")
+        .ok_or_else(|| {
+            Error::new(
+                Code::ConfigInvalid,
+                format!("missing fields for type '{issue_type}'"),
+            )
+        })?
         .value;
     let mut data = json!({"type": issue_type, "repository": policy, "fields": fields});
     if verbose {
-        let detail = schema.type_field(issue_type).expect("active type");
+        let detail = schema.type_field(issue_type)?;
         data["origin"] = detail.origin;
         data["context"] = env.catalog_context(issue_type);
     }
@@ -51,7 +58,7 @@ pub(super) fn run(
     verbose: bool,
 ) -> Result<Out> {
     #[derive(Deserialize)]
-    struct Fields<'a> {
+    struct Discovery<'a> {
         #[serde(rename = "type")]
         issue_type: &'a str,
         repository: RepositoryPolicy,
@@ -65,11 +72,11 @@ pub(super) fn run(
             verbose,
         },
     )?;
-    let Fields {
+    let Discovery {
         issue_type,
         repository: policy,
         fields,
-    } = Fields::deserialize(&data)?;
+    } = Discovery::deserialize(&data)?;
     let mut text = format!(
         "Repository: {}\nRequired fields for {issue_type}:\n",
         policy.as_str()
@@ -78,12 +85,12 @@ pub(super) fn run(
         text.push_str("  (no required fields)\n");
     } else {
         for name in fields {
-            text.push_str(&format!("  --field {name}=TEXT\n"));
+            let _ = writeln!(text, "  --field {name}=TEXT");
         }
     }
     if verbose {
         text.push_str("Origin:\n");
-        text.push_str(&serde_json::to_string_pretty(&data["origin"]).expect("serializable origin"));
+        text.push_str(&serde_json::to_string_pretty(&data["origin"])?);
         text.push('\n');
         text.push_str("Context:\n");
         text.push_str(&serde_json::to_string_pretty(&data["context"])?);

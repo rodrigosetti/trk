@@ -12,6 +12,9 @@ impl Checkout {
     /// Resolve a path from the caller's current directory without writing Git
     /// metadata or registering a repository. Git, not the parent directory or
     /// remote, determines which worktree and common directory own the path.
+    ///
+    /// # Errors
+    /// Reports inaccessible paths, non-worktrees and unverified Git identities.
     pub fn discover(path: &Path) -> Result<Self> {
         let selected = canonical(path)?;
         if !selected.is_dir() {
@@ -61,7 +64,7 @@ impl Checkout {
                 Ok(primary) if is_primary(&primary, &common) => primary,
                 _ => {
                     let output = git(&common, &["--git-dir=.", "rev-parse", "--show-toplevel"]);
-                    match output.and_then(output_path) {
+                    match output.and_then(|output| output_path(&output.stdout)) {
                         Ok(primary) if is_primary(&primary, &common) => primary,
                         _ => {
                             return Err(bad_args(format!(
@@ -82,6 +85,9 @@ impl Checkout {
     }
 
     /// A stored association must still identify this exact primary checkout.
+    ///
+    /// # Errors
+    /// Reports a missing checkout or a change to its paths or physical identity.
     pub fn require_available(&self) -> Result<()> {
         if Self::discover(Path::new(&self.primary_root)).is_ok_and(|found| found == *self) {
             return Ok(());
@@ -92,6 +98,9 @@ impl Checkout {
     /// Configuration discovery must not start Git or run probes. Check the
     /// primary's directory (or submodule gitfile) against the saved identity.
     /// Actual launch still requires full Git discovery.
+    ///
+    /// # Errors
+    /// Reports unreadable, malformed or changed checkout metadata.
     pub fn check_metadata(&self) -> Result<()> {
         let primary = Path::new(&self.primary_root);
         let marker = primary.join(".git");
@@ -138,13 +147,12 @@ pub(super) fn identity(common: &Path) -> std::io::Result<String> {
             Ok(elapsed) => ("", elapsed),
             Err(error) => ("-", error.duration()),
         };
-        write!(
+        let _ = write!(
             git_identity,
             ":{sign}{}.{:09}",
             elapsed.as_secs(),
             elapsed.subsec_nanos()
-        )
-        .expect("write to String");
+        );
     }
     Ok(git_identity)
 }
@@ -177,11 +185,11 @@ fn is_primary(root: &Path, common: &Path) -> bool {
 }
 
 fn git_path(dir: &Path, arg: &str) -> Result<PathBuf> {
-    output_path(git(dir, &["rev-parse", "--path-format=absolute", arg])?)
+    output_path(&git(dir, &["rev-parse", "--path-format=absolute", arg])?.stdout)
 }
 
-fn output_path(output: Output) -> Result<PathBuf> {
-    let path = utf8(output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout))?;
+fn output_path(stdout: &[u8]) -> Result<PathBuf> {
+    let path = utf8(stdout.strip_suffix(b"\n").unwrap_or(stdout))?;
     if !Path::new(path).is_absolute() {
         return Err(bad_args("Git did not report an absolute checkout path"));
     }

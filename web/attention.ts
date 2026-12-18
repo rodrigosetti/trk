@@ -23,7 +23,7 @@ export function attentionNotifications() {
       if (await Notification.requestPermission() !== 'granted') return 'Browser notification permission was not granted.';
       if (!stillAuthorized()) return '';
       sessionStorage.setItem(preference, actor);
-      return 'Desktop notifications enabled for this tab.';
+      return '';
     } catch {
       return 'Desktop notifications are unavailable in this browser or tab.';
     }
@@ -55,7 +55,7 @@ export function attentionNotifications() {
         };
       } catch {
         disable();
-        failure = 'This browser could not show desktop notifications. Notifications are off.';
+        failure = 'This browser could not show desktop notifications.';
       }
     }
     seen = next;
