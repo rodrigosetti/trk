@@ -1,46 +1,69 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
+  import type { Attachment } from 'svelte/attachments';
 
-  let { text, label, children }: {
-    text: string; label: string; children?: Snippet<[string]>;
-  } = $props();
+  let { text, children }: { text: string; children: Snippet<[string, Attachment<HTMLElement>]> } = $props();
   const id = $props.id();
-  let anchor: HTMLSpanElement;
+  let anchor = $state<HTMLElement>();
   let tooltip: HTMLSpanElement;
   let hovered = $state(false);
   let focused = $state(false);
-  let pinned = $state(false);
   let dismissed = $state(false);
-  const open = $derived(!dismissed && (hovered || focused || pinned));
+  const open = $derived(!dismissed && (hovered || focused));
 
-  function place() {
+  function place(anchor: HTMLElement) {
     const { left, top, bottom, width } = anchor.getBoundingClientRect();
     const { offsetWidth, offsetHeight } = tooltip;
     tooltip.style.left = `${Math.max(8, Math.min(left + (width - offsetWidth) / 2, window.innerWidth - offsetWidth - 8))}px`;
     tooltip.style.top = `${Math.max(8, bottom + offsetHeight + 8 <= window.innerHeight ? bottom : top - offsetHeight)}px`;
   }
 
-  function dismiss() {
-    pinned = false;
-    dismissed = true;
+  function enter(event: PointerEvent) {
+    if (event.pointerType === 'touch') return;
+    hovered = true;
+    if (event.relatedTarget !== tooltip) dismissed = false;
   }
 
+  function leave(event: PointerEvent) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && (anchor?.contains(next) || tooltip.contains(next))) return;
+    hovered = false;
+  }
+
+  const trigger: Attachment<HTMLElement> = node => {
+    anchor = node;
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    node.addEventListener('pointerenter', enter, options);
+    node.addEventListener('pointerleave', leave, options);
+    // Removing a focused control can dispatch focusout synchronously during rendering.
+    node.addEventListener('focusin', event => untrack(() => {
+      focused = event.target instanceof HTMLElement && event.target.matches(':focus-visible');
+      if (focused) dismissed = false;
+    }), options);
+    node.addEventListener('focusout', () => untrack(() => focused = false), options);
+    return () => events.abort();
+  };
+
   $effect(() => {
-    if (!open) return;
+    const node = anchor;
+    if (!open || !node) return;
+    const reposition = () => place(node);
     tooltip.showPopover();
-    place();
+    reposition();
     const events = new AbortController();
     const options = { capture: true, signal: events.signal };
-    window.addEventListener('resize', place, options);
-    window.addEventListener('scroll', place, options);
+    window.addEventListener('resize', reposition, options);
+    window.addEventListener('scroll', reposition, options);
     window.addEventListener('pointerdown', event => {
-      if (!event.composedPath().includes(anchor)) dismiss();
+      const path = event.composedPath();
+      if (!path.includes(node) && !path.includes(tooltip)) dismissed = true;
     }, options);
     window.addEventListener('keydown', event => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      dismiss();
+      dismissed = true;
     }, options);
     return () => {
       events.abort();
@@ -49,25 +72,7 @@
   });
 </script>
 
-<span class="help" role="presentation" bind:this={anchor}
-  onpointerenter={event => {
-    if (event.pointerType === 'touch') return;
-    hovered = true;
-    dismissed = false;
-  }}
-  onpointerleave={() => hovered = false}
-  onfocusin={event => {
-    focused = event.target instanceof HTMLElement && event.target.matches(':focus-visible');
-    if (focused) dismissed = false;
-  }}
-  onfocusout={event => {
-    if (event.relatedTarget instanceof Node && anchor.contains(event.relatedTarget)) return;
-    focused = pinned = false;
-  }}>
-  {@render children?.(id)}
-  <button class="secondary help-trigger" type="button" aria-label={label} aria-describedby={id} onclick={() => {
-    if (pinned) dismiss();
-    else { pinned = true; dismissed = false; }
-  }}>?</button>
-  <span class="help-tooltip" role="tooltip" {id} popover="manual" bind:this={tooltip}>{text}</span>
-</span>
+{@render children(id, trigger)}
+<span class="help-tooltip" role="tooltip" {id} popover="manual" bind:this={tooltip}
+  onpointerenter={event => { if (event.pointerType !== 'touch') hovered = true; }}
+  onpointerleave={leave}>{text}</span>

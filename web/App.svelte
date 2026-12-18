@@ -623,10 +623,12 @@
     {/if}
     {#if tab === 'epics'}
       <div class="heading">
-        <div class="actions heading-label">
-          <h1>Epics</h1>
-          <Help label="About epic active counts" text="Active counts cover all repositories and independent work, excluding closed issues." />
-        </div>
+        <Help text="Active counts cover all repositories and independent work, excluding closed issues.">
+          {#snippet children(description, trigger)}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (The heading is the keyboard trigger for active-count help.) -->
+            <h1 {@attach trigger} tabindex="0" aria-describedby={description}>Epics</h1>
+          {/snippet}
+        </Help>
         <div class="actions">
           <label class="show-archived"><input type="checkbox" bind:checked={showArchived} /> Show archived</label>
           {#if actor}<button onclick={() => start({ kind: 'create_epic' })}>New epic</button>{/if}
@@ -677,8 +679,13 @@
           {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
         {:else}
           {#each snapshot.workers as worker}
-            <p><b class="machine">{worker.worker}</b> · {worker.intent} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'} slots
-              <Help label={`About ${worker.worker} slots`} text="Waiting sessions retain their slots." /><br>{worker.next_action}</p>
+            <p><b class="machine">{worker.worker}</b> · {worker.intent} · {worker.status} ·
+              <Help text="Waiting sessions retain their slots.">
+                {#snippet children(description, trigger)}
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can read the slot help on the label.) -->
+                  <span {@attach trigger} tabindex="0" aria-describedby={description}>{worker.occupied}/{worker.slots ?? '–'} slots</span>
+                {/snippet}
+              </Help><br>{worker.next_action}</p>
           {:else}<p>No workers configured.</p>{/each}
         {/if}
       </div>
@@ -716,9 +723,9 @@
         </nav>
         {#if actor}
           <div class="actions attention-settings">
-            <Help label="About desktop notifications" text="New attention items only.">
-              {#snippet children(description)}
-                <button class="inline" aria-pressed={notifyOn} aria-describedby={description} disabled={notifyPending || status !== 'Live'} onclick={toggleNotifications}>Desktop notifications</button>
+            <Help text="New attention items only.">
+              {#snippet children(description, trigger)}
+                <button {@attach trigger} class="inline" aria-pressed={notifyOn} aria-describedby={description} disabled={notifyPending || status !== 'Live'} onclick={toggleNotifications}>Desktop notifications</button>
               {/snippet}
             </Help>
             <small role="status">
@@ -740,10 +747,14 @@
               {#if filters.epic.length > 1}<b>{filters.epic.length} selections</b>
               {:else if epicSummary}<Meta kind="epic" value={epicSummary.name} />
               {:else}<b>No epic</b>{/if}
-              <span>{epicDone} of {epicMembers.length} done</span>
+              <Help text={`${filters.repo.length ? 'In this repository scope' : 'Across all repositories and independent work'} · independent of other filters.`}>
+                {#snippet children(description, trigger)}
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can read the scope help on the label.) -->
+                  <span {@attach trigger} tabindex="0" aria-describedby={description}>{epicDone} of {epicMembers.length} done</span>
+                {/snippet}
+              </Help>
               {#if epicAbandoned}<span>· {epicAbandoned} abandoned</span>{/if}
               {#if epicSummary?.archived_at}<span>· Archived</span>{/if}
-              <Help label="About epic progress" text={`${filters.repo.length ? 'In this repository scope' : 'Across all repositories and independent work'} · independent of other filters.`} />
             </div>
             <progress aria-label="Completion" value={epicDone} max={epicMembers.length || 1}></progress>
           </div>

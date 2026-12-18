@@ -101,14 +101,14 @@
     {/if}
   </div>
   <div class="blocker-mode">
-    <div class="actions">
-      <label for={blockerModeId}>Blocker mode</label>
-      <Help label="About blocker mode"
-        text={`${draft.blocker_mode === 'all' ? 'Every blocker must finish as done.' : 'One blocker finishing as done is enough.'} Abandoned blockers never count. No blockers satisfies either mode.`} />
-    </div>
-    <select id={blockerModeId} bind:value={draft.blocker_mode}>
-      <option value="all">all</option><option value="any">any</option>
-    </select>
+    <label for={blockerModeId}>Blocker mode</label>
+    <Help text={`${draft.blocker_mode === 'all' ? 'Every blocker must finish as done.' : 'One blocker finishing as done is enough.'} Abandoned blockers never count. No blockers satisfies either mode.`}>
+      {#snippet children(description, trigger)}
+        <select {@attach trigger} id={blockerModeId} aria-describedby={description} bind:value={draft.blocker_mode}>
+          <option value="all">all</option><option value="any">any</option>
+        </select>
+      {/snippet}
+    </Help>
   </div>
   {#if !issue}
     <div class="form-grid">

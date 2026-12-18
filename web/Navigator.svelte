@@ -71,12 +71,16 @@
 
 <dialog class="navigator" bind:this={dialog} oncancel={event => { event.preventDefault(); close(); }} onkeydown={move} aria-labelledby="navigator-title">
   <div class="editor-title heading">
-    <div class="actions heading-label">
+    {#if mode === 'views'}
+      <Help text="Configured trk queries. Issue filters and search narrow their results.">
+        {#snippet children(description, trigger)}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (The heading is the keyboard trigger for saved view help.) -->
+          <h1 id="navigator-title" {@attach trigger} tabindex="0" aria-describedby={description}>{title}</h1>
+        {/snippet}
+      </Help>
+    {:else}
       <h1 id="navigator-title">{title}</h1>
-      {#if mode === 'views'}
-        <Help label="About saved views" text="Configured trk queries. Issue filters and search narrow their results." />
-      {/if}
-    </div>
+    {/if}
     <button class="secondary" onclick={close}>Close</button>
   </div>
   {#if mode !== 'shortcuts'}

@@ -113,12 +113,14 @@ trial: try {
     assert.equal(await workers.getByRole('button', { name: 'Pause worker' }).first().innerText(), 'Pause');
     const worker = workers.locator('.module').filter({ has: page.getByText('1/1 slots', { exact: true }) });
     for (const [label, text] of [
-      ['About worker slots', 'Waiting sessions retain their slots.'],
-      ['About selection preview', 'Selection previews do not reserve work.'],
+      ['1/1 slots', 'Waiting sessions retain their slots.'],
+      [/^Selection preview:/, 'Selection previews do not reserve work.'],
     ]) {
       const help = worker.getByText(text, { exact: true });
       assert(!await help.isVisible(), 'worker help should not appear inline');
-      await worker.getByRole('button', { name: label }).focus();
+      await worker.getByText(label, { exact: true }).focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Shift+Tab');
       await help.waitFor();
       await page.keyboard.press('Escape');
       await help.waitFor({ state: 'hidden' });

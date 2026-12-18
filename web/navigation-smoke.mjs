@@ -207,9 +207,9 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await key('g');
   await heading('29 reachable prerequisites').waitFor();
   const graph = aside.locator('.graph');
-  const aboutResults = graph.getByRole('button', { name: 'About graph results' });
+  const results = graph.getByRole('heading', { name: '29 reachable prerequisites' });
   const resultsHelp = graph.getByRole('tooltip').filter({ hasText: 'Grouped by shortest distance' });
-  await aboutResults.hover();
+  await results.hover();
   await resultsHelp.waitFor();
   await resultsHelp.hover();
   assert(await resultsHelp.isVisible(), 'hover can move onto the tooltip');
@@ -249,6 +249,10 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await heading('2 reachable prerequisites').waitFor();
   await pressControl(graph.getByRole('checkbox'), 'Space');
   await graph.getByText('No unresolved blocker paths.').waitFor();
+  const blockerHelp = graph.getByRole('tooltip').filter({ hasText: 'Any one prerequisite must finish as done.' });
+  await blockerHelp.waitFor();
+  await key('Escape');
+  await blockerHelp.waitFor({ state: 'hidden' });
   await key('Escape');
   await aside.getByRole('link', { name: /Back to work/ }).waitFor();
   await key('Escape');
@@ -278,7 +282,7 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await type('Harbor session');
   await key('Enter');
   await page.getByText('0 of 2 done').waitFor();
-  const progressHelp = page.getByRole('button', { name: 'About epic progress' });
+  const progressHelp = page.getByText('0 of 2 done', { exact: true });
   await progressHelp.hover();
   await page.getByRole('tooltip').filter({ hasText: 'In this repository scope' }).waitFor();
   await page.mouse.move(0, 0);

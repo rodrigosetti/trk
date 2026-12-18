@@ -29,9 +29,7 @@ button.inline { color: var(--teal); background: none; padding: .35em; font-size:
 button:is(.secondary, .inline, [aria-pressed=false]):hover:not(:disabled) { background: #edf6f3; }
 button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 3px solid #1685c9; outline-offset: 2px; }
-.help { display: inline-flex; align-items: center; gap: .25rem; vertical-align: middle; }
-.help > .help-trigger { min-width: 36px; min-height: 36px; padding: 0; border-radius: 50%; font: inherit; font-weight: 600; }
-.help > .help-tooltip {
+.help-tooltip {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -45,9 +43,6 @@ button:disabled { opacity: .55; cursor: default; }
   text-align: start;
   text-transform: none;
   letter-spacing: normal;
-}
-@media (pointer: coarse) {
-  .help > .help-trigger { min-width: 44px; min-height: 44px; }
 }
 header { background: #123b37; color: #fff; position: sticky; top: 0; z-index: 2; }
 .bar, main { width: min(1260px, 94%); margin: auto; }
@@ -167,7 +162,6 @@ dt { margin: .5em 0 0; color: var(--muted); }
 .heading { gap: .5rem 1rem; }
 .heading h1 { margin: 0; }
 .heading .actions { margin-left: auto; }
-.heading .heading-label { margin-left: 0; }
 .identity { font-size: .85rem; color: var(--muted); margin: .4rem 0 .85rem; }
 .issue-actions { margin: 1rem 0; font-size: .9rem; }
 .issue-actions button, .issue-actions a, .heading button { padding: .45em .75em; }
@@ -228,9 +222,7 @@ aside { position: sticky; top: 72px; max-height: calc(100dvh - 90px); overflow: 
 .activity .hint { font-size: .82rem; }
 .sessions { margin: 1rem 0; padding: .85rem; border: 1px solid #c8ddd6; background: #f4faf7; border-radius: 9px; font-size: .93rem; }
 .sessions h2, .attempt strong { color: var(--teal); }
-.sessions h3 { margin-top: 1rem; }
-.delivery-heading { margin-top: 1rem; }
-.delivery-heading h3 { margin: 0; }
+.sessions h3 { margin-top: 1rem; width: fit-content; }
 .sessions details { margin-top: .6rem; }
 .sessions .issue-actions { margin: .75rem 0; }
 .sessions .outcome { margin-top: .6rem; border-top: 1px solid var(--line); }

@@ -90,13 +90,14 @@
       <a aria-current={direction === 'outgoing' ? 'page' : undefined} href={graphLink(route, id, 'outgoing')}>Dependents →</a>
     </nav>
     {#if direction === 'incoming'}
-      <div class="actions graph-mode">
-        <label class="actions">
-          <input type="checkbox" bind:checked={onlyBlockers} onchange={() => { page = 0; target = ''; }} />
-          Only unresolved blockers
-        </label>
-        <Help label="About blocker mode" text={root.blocker_mode === 'all' ? 'All prerequisites must finish as done.' : 'Any one prerequisite must finish as done.'} />
-      </div>
+      <Help text={root.blocker_mode === 'all' ? 'All prerequisites must finish as done.' : 'Any one prerequisite must finish as done.'}>
+        {#snippet children(description, trigger)}
+          <label class="actions graph-mode" {@attach trigger}>
+            <input type="checkbox" aria-describedby={description} bind:checked={onlyBlockers} onchange={() => { page = 0; target = ''; }} />
+            Only unresolved blockers
+          </label>
+        {/snippet}
+      </Help>
     {/if}
     {#if path.length}
       <h3 bind:this={pathHeading} tabindex="-1">{blockers ? 'Blocker' : 'Dependency'} path · {path.length - 1} hops</h3>
@@ -111,8 +112,12 @@
       <button class="inline" onclick={async () => { target = ''; await tick(); resultsHeading?.focus(); }}>Hide path</button>
     {/if}
     <div class="actions">
-      <h3 bind:this={resultsHeading} tabindex="-1">{walk.visits.length - 1} reachable {direction === 'incoming' ? blockers ? 'blockers' : 'prerequisites' : 'dependents'}</h3>
-      <Help label="About graph results" text="Grouped by shortest distance. Shared issues appear once; “Via” shows every connecting branch." />
+      <Help text="Grouped by shortest distance. Shared issues appear once; “Via” shows every connecting branch.">
+        {#snippet children(description, trigger)}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (The heading is the keyboard trigger for graph results help.) -->
+          <h3 {@attach trigger} bind:this={resultsHeading} tabindex="0" aria-describedby={description}>{walk.visits.length - 1} reachable {direction === 'incoming' ? blockers ? 'blockers' : 'prerequisites' : 'dependents'}</h3>
+        {/snippet}
+      </Help>
     </div>
     {#if visible.length}
       <ol class="graph-nodes" start={current * pageSize + 1}>

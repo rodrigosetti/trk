@@ -168,9 +168,9 @@
       {#if (active && checked?.available) || canMessage || canWait}
         <div class="actions issue-actions">
           {#if active && checked?.available}
-            <Help label="About terminal access" text="Shell access. Typing does not restore authority.">
-              {#snippet children(description)}
-                <button bind:this={opener} aria-describedby={description} disabled={!!terminal} onclick={() => {
+            <Help text="Shell access. Typing does not restore authority.">
+              {#snippet children(description, trigger)}
+                <button {@attach trigger} bind:this={opener} aria-describedby={description} disabled={!!terminal} onclick={() => {
                   stale = false;
                   terminal = { issue: issue.id, run_id: run.id, generation: run.authority_generation };
                 }}>Terminal</button>
@@ -232,10 +232,12 @@
       {#if run.result && run.result.result_id !== wait?.result?.result_id}
         {@render gateEvidence(run.result)}
       {/if}
-      <div class="actions delivery-heading">
-        <h3>Delivery</h3>
-        <Help label="About delivery" text="Launcher delivery is not harness acknowledgement or completion. Sending a message does not restore authority." />
-      </div>
+      <Help text="Launcher delivery is not harness acknowledgement or completion. Sending a message does not restore authority.">
+        {#snippet children(description, trigger)}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (The heading is the keyboard trigger for delivery help.) -->
+          <h3 {@attach trigger} tabindex="0" aria-describedby={description}>Delivery</h3>
+        {/snippet}
+      </Help>
       {#if launchDelivery}{@render record('Launch delivery', launchDelivery)}{/if}
       {#if run.delivery.wake}{@render record('Wake delivery', run.delivery.wake)}{/if}
       {#each run.delivery.inbox as entry (entry.message_id)}

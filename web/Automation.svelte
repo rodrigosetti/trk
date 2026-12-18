@@ -158,16 +158,23 @@
             {#if worker.set_at}<small class="quiet">{worker.set_by} · <time datetime={worker.set_at}>{timestamp(worker.set_at)}</time></small>{/if}
           </div>
           {#if worker.query}<p><code>{worker.query}</code></p>{/if}
-          <p><b>{worker.owners.length}/{worker.slots ?? '–'} slots</b> · {worker.available} available
-            <Help label="About worker slots" text="Waiting sessions retain their slots." />
-          </p>
+          <p><Help text="Waiting sessions retain their slots.">
+            {#snippet children(description, trigger)}
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can read the slot help on the label.) -->
+              <b {@attach trigger} tabindex="0" aria-describedby={description}>{worker.owners.length}/{worker.slots ?? '–'} slots</b>
+            {/snippet}
+          </Help> · {worker.available} available</p>
           {#each worker.owners as owner}
             <div><a href={issueLink(route, owner.issue, owner.run_id)}><Meta kind="id" value={owner.issue} /> · <Meta kind="state" value={owner.state} /></a> · {owner.phase}<small class="quiet">{owner.actor}</small></div>
             {#if owner.phase === 'reserved'}<p class="warning">Preparing launch. The slot is retained until the local owner is confirmed gone.</p>
             {:else if owner.phase === 'launching'}<p class="warning">Launch unconfirmed. Inspect the launcher and session before releasing the slot. Do not retry blindly.</p>{/if}
           {/each}
-          <p>Selection preview: <b>{worker.selection.decision}</b>
-            <Help label="About selection preview" text="Selection previews do not reserve work." />
+          <p><Help text="Selection previews do not reserve work.">
+            {#snippet children(description, trigger)}
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can read the preview help on the label.) -->
+              <span {@attach trigger} tabindex="0" aria-describedby={description}>Selection preview: <b>{worker.selection.decision}</b></span>
+            {/snippet}
+          </Help>
             {#each worker.selection.issues as issue} <a href={issueLink(route, issue)}><Meta kind="id" value={issue} /></a>{/each}
           </p>
           {#if worker.selection.error}<p class="warning">Fix the query or saved view: {worker.selection.error.message}</p>{/if}
