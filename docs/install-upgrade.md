@@ -371,7 +371,9 @@ Keep other clients out until finished. Do not use a direct `cargo install
    fresh `after.json` for the same home, existing data, unchanged configuration,
    current storage and preserved automation intent. For migrations it also
    compares the new automatic snapshot in `backups/` and migrated rows with
-   the manual database backup. Keep both. It preserves custom skills and links;
+   the manual database backup. SQLite reads committed WAL pages on a private
+   copy, without checkpointing the original or changing its sidecars. Keep
+   both backups. It preserves custom skills and links;
    inspect warnings and [refresh stale guidance](#refreshing-stale-generated-guidance)
    separately. For a previously running server, type `restart` only when ready
    for enabled workers and gates (including merges) to run immediately. The
@@ -383,9 +385,9 @@ marker to force a retry. Check `intent.json` against `--version` and `server
 status` in the same home. Do not use ordinary reads until it is safe for
 automation to run.
 
-**Retrying the interrupted 30 → 31 source upgrade:** after the fix lands and
-the last session and landing have finished, exclude other installers, clients
-and new admissions. From the updated primary checkout in a human terminal:
+**Pre-replacement retry (including a refused 30 → 31 review):** after the
+last session and landing have finished, exclude other installers, clients and
+new admissions. From the updated primary checkout in a human terminal:
 
 ```sh
 export TRK_HOME="$HOME/.trk"  # use your original absolute path if different
@@ -407,6 +409,22 @@ An already stopped server stays stopped. Check `"$old" server status --json`
 at the same destination for storage 31 and original intent. If running,
 check `trk queue status --json` and `trk worker list --json`. No separate
 migration, queue enable or worker enable is needed.
+
+**Post-publication verification failure:** `publishing`, `install.json` or
+`after.json` means this is not a pre-replacement retry. If the new binary was
+published and `after.json` reports current storage, the main database header
+can still show the old schema: the committed migration may be in `trk.db-wal`.
+Keep the server stopped and preserve `trk.db` and its sidecars together, both
+database backups, the marker, the recovery directory and the matching binaries.
+Do not rerun the installer, delete sidecars or force a checkpoint to make the
+header look current. With clients and installers excluded, inspect a private
+copy of the database and WAL together using SQLite (not immutable mode on the
+main file alone). Verify the target schema, integrity and foreign keys, and
+compare the pre-existing tables and rows with **both** backups. Reconcile the
+saved review and automation intent with offline status from the matching new
+binary. Leave the server stopped if anything is inconsistent or unverified.
+Only restart a previously running server after verification and explicit
+operator consent; enabled work can run immediately.
 
 **If refused:** a missing `install.json` alone does not prove a safe retry.
 An active installer, incomplete or mismatched evidence, `publishing` or an

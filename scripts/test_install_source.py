@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 import install_source as installer
@@ -81,6 +82,12 @@ class SourceInstall(unittest.TestCase):
         self.tool(self.tools / 'cargo', '''
 [ "$1 $2 $3 $4 $5" = "install --locked --path crates/trk-cli --root" ]
 [ "$6" != "$CARGO_HOME" ]
+case ":$PATH:" in
+    *":$6/bin:"*) ;;
+    *) echo "warning: be sure to add $6/bin to your PATH" >&2 ;;
+esac
+echo "Installing trk" >&2
+echo "warning: unrelated Cargo warning" >&2
 mkdir -p "$6/bin"
 cp "$HOME/candidate" "$6/bin/trk"
 ''')
@@ -103,6 +110,10 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.diagnostics = []
         self.risks = []
         self.output = io.StringIO()
+        self.error_bytes = io.BytesIO()
+        self.errors = io.TextIOWrapper(self.error_bytes, encoding='utf-8', write_through=True)
+        self.addCleanup(self.errors.close)
+        self.cargo_output = self.root / 'cargo-output'
 
     def git(self, *args):
         subprocess.run(['git', '-C', self.repo, *args], check=True)
@@ -120,6 +131,9 @@ cp "$HOME/candidate" "$6/bin/trk"
     def run_command(self, argv, **kwargs):
         # Keep real file replacement, backup and version invocations;
         # model only the service protocol. Never issue a real lifecycle action.
+        if argv[0] == 'cargo':
+            with self.cargo_output.open('w') as output:
+                return RUN(argv, stderr=output, **kwargs)
         if Path(argv[0]).name != 'trk' or '--json' not in argv:
             return RUN(argv, **kwargs)
         self.assertEqual(os.environ['TRK_HOME'], str(self.tracker))
@@ -205,8 +219,7 @@ cp "$HOME/candidate" "$6/bin/trk"
                     backups = self.tracker / 'backups'
                     backups.mkdir(exist_ok=True)
                     shutil.copyfile(self.tracker / 'trk.db', backups / f'trk.db.migration-{1:020}-{2:016x}.db')
-                with closing(sqlite3.connect(self.tracker / 'trk.db')) as db:
-                    db.execute('PRAGMA user_version=31')
+                self.migrate(self.tracker / 'trk.db')
                 self.database = 'current'
                 self.storage = 31
             return dict(home=str(self.tracker), db=str(self.tracker / 'trk.db'), db_created=False,
@@ -217,11 +230,23 @@ cp "$HOME/candidate" "$6/bin/trk"
             self.fail(f'unexpected {args}')
         return {}
 
+    def migrate(self, path):
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('PRAGMA user_version=31')
+
     def install(self, *options, answers=('upgrade', 'restart')):
         with patch.object(installer, 'ROOT', self.repo), patch.object(sys, 'argv', ['install.sh', *options]), \
                 patch.object(sys.stdin, 'isatty', return_value=True), patch('builtins.input', side_effect=answers), \
-                patch.object(subprocess, 'run', self.run_command), redirect_stdout(self.output):
+                patch.object(subprocess, 'run', self.run_command), redirect_stdout(self.output), \
+                redirect_stderr(self.errors):
             installer.main()
+
+    def assert_cargo_path_advice_suppressed(self):
+        output = self.cargo_output.read_text()
+        self.assertNotIn('be sure to add', output)
+        self.assertIn('Installing trk', output)
+        self.assertIn('warning: unrelated Cargo warning', output)
+        self.assertEqual(os.environ['PATH'], self.env['PATH'])
 
     def test_new_binary_does_not_initialize_a_tracker(self):
         os.environ['CARGO_INSTALL_ROOT'] = str(self.root / 'bin root')
@@ -229,6 +254,17 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.assertTrue((self.root / 'bin root/bin/trk').is_file())
         self.assertFalse(self.tracker.exists())
         self.assertIn('trk install', self.output.getvalue())
+        self.assert_cargo_path_advice_suppressed()
+        self.assertIn(f'Warning: put {self.root / "bin root/bin"} first on PATH'.encode(),
+                      self.error_bytes.getvalue())
+
+    def test_cargo_failure_preserves_diagnostic_and_does_not_install(self):
+        self.tool(self.tools / 'cargo', 'echo "error: build failed" >&2; exit 42')
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.install()
+        self.assertEqual(failure.exception.returncode, 42)
+        self.assertIn('error: build failed', self.cargo_output.read_text())
+        self.assertFalse(self.binary.exists())
 
     def test_cutover_order_backup_and_exact_restoration(self):
         self.existing()
@@ -312,6 +348,8 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.existing()
         self.server = False
         self.install()
+        self.assert_cargo_path_advice_suppressed()
+        self.assertNotIn(b'first on PATH', self.error_bytes.getvalue())
         self.assertFalse(self.server)
         self.assertTrue(self.queue and self.workers[REPO])
         self.assertFalse(any(' start' in c or ' stop' in c for c in self.commands))
@@ -443,6 +481,171 @@ cp "$HOME/candidate" "$6/bin/trk"
             self.install()
         self.assertFalse(self.server)
         self.check_pending()
+
+    def wal_migration(self, divergent=False):
+        self.pending_storage()
+        source_files = {}
+
+        def migrate(path):
+            # Capture the stopped main/WAL pair without letting the final
+            # SQLite close checkpoint it. Keep the WAL index out of the pair.
+            staged = self.root / path.name
+            shutil.copyfile(path, staged)
+            with closing(sqlite3.connect(staged)) as db:
+                db.executescript("""
+                    PRAGMA journal_mode=WAL;
+                    PRAGMA wal_autocheckpoint=0;
+                    PRAGMA journal_size_limit=-1;
+                    UPDATE history SET title=hex(zeroblob(65536));
+                    UPDATE history SET title='keep';
+                """)
+                self.assertEqual(db.execute('PRAGMA wal_checkpoint(RESTART)').fetchone()[0], 0)
+                wal = staged.with_name(staged.name + '-wal')
+                size = wal.stat().st_size
+                db.executescript("""
+                    BEGIN;
+                    PRAGMA user_version=31;
+                    CREATE TABLE queue_execution(id);
+                    COMMIT;
+                """)
+                if divergent:
+                    db.executescript("UPDATE history SET title='WAL only';")
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (31,))
+                self.assertEqual(db.execute('SELECT title FROM history').fetchone(),
+                                 ('WAL only' if divergent else 'keep',))
+                self.assertEqual(wal.stat().st_size, size)  # A previous WAL cycle's stale tail remains.
+                for suffix in ('', '-wal'):
+                    copied = path.with_name(path.name + suffix)
+                    shutil.copyfile(staged.with_name(staged.name + suffix), copied)
+                with closing(sqlite3.connect(path.as_uri() + '?immutable=1', uri=True)) as main:
+                    self.assertEqual(main.execute('PRAGMA user_version').fetchone(), (30,))
+                    self.assertEqual(main.execute('SELECT title FROM history').fetchone(), ('keep',))
+                source_files.update(self.sqlite_files())
+
+        mock = patch.object(self, 'migrate', side_effect=migrate)
+        mock.start()
+        self.addCleanup(mock.stop)
+        return source_files
+
+    def sqlite_files(self):
+        return {p.name: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ctime_ns)
+                for p in self.tracker.glob('trk.db*')}
+
+    def test_committed_wal_with_stale_tail_verified_before_restart(self):
+        source_files = self.wal_migration()
+
+        def answer(prompt):
+            if prompt.startswith('Type upgrade'):
+                return 'upgrade'
+            self.assertIn('Verified automatic pre-migration backup', self.output.getvalue())
+            self.assertEqual(self.sqlite_files(), source_files)
+            self.assertFalse(self.server)
+            return 'restart'
+
+        self.install(answers=answer)
+        self.assertTrue(self.server)
+        self.assertIn('new server start', self.commands)
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.sqlite_files(), source_files)
+
+    def test_wal_only_row_mismatch_preserves_published_evidence(self):
+        source_files = self.wal_migration(divergent=True)
+        with self.assertRaisesRegex(RuntimeError, 'inconsistent automatic migration backup or data'):
+            self.install(answers=['upgrade'])
+        self.assertEqual(self.sqlite_files(), source_files)
+        self.assertFalse(self.server)
+        self.assertNotIn('new server start', self.commands)
+        archive = Path(self.pending.read_text())
+        self.assertIn('trk new', self.binary.read_text())
+        self.assertIn('trk old', (archive / 'trk').read_text())
+        self.assertTrue({'publishing', 'install.json', 'after.json', 'tracker.sqlite',
+                         'home.tar.gz', 'review.json', 'intent.json'} <= {p.name for p in archive.iterdir()})
+        self.assertEqual(len(installer.snapshots(self.tracker)), 1)
+        self.check_pending()
+
+    def test_wal_changed_while_waiting_for_restart_consent(self):
+        self.wal_migration()
+
+        def answer(prompt):
+            if prompt.startswith('Type upgrade'):
+                return 'upgrade'
+            with closing(sqlite3.connect(self.tracker / 'trk.db')) as db:
+                db.executescript("UPDATE history SET title='changed after verification';")
+            return 'restart'
+
+        with self.assertRaisesRegex(RuntimeError, 'SQLite files changed'):
+            self.install(answers=answer)
+        self.assertFalse(self.server)
+        self.assertNotIn('new server start', self.commands)
+        self.check_pending()
+
+    def migration_fixture(self):
+        self.pending_storage()
+        archive = self.root / 'recovery'
+        archive.mkdir()
+        self.server = False
+        self.response(['backup', str(archive / 'tracker.sqlite')], 'old')
+        self.response(['install'], 'new')
+        return archive
+
+    def test_migration_rejects_disagreeing_backup(self):
+        archive = self.migration_fixture()
+        automatic, = installer.snapshots(self.tracker)
+        with closing(sqlite3.connect(automatic)) as db:
+            db.executescript("UPDATE history SET title='different automatic backup';")
+        with self.assertRaisesRegex(RuntimeError, 'inconsistent automatic migration backup or data'):
+            installer.verify_migration(self.tracker, archive, set(), dict(current_version=30, target_version=31))
+
+    def test_migration_rejects_unsafe_sidecars_and_rollback_journal(self):
+        archive = self.migration_fixture()
+        path = self.tracker / 'trk.db'
+        plan = dict(current_version=30, target_version=31)
+        for suffix in ('-wal', '-shm', '-journal'):
+            sidecar = path.with_name(path.name + suffix)
+            with self.subTest(suffix=suffix):
+                sidecar.symlink_to(self.root / 'missing')
+                with self.assertRaisesRegex(RuntimeError, 'unsafe SQLite file'):
+                    installer.verify_migration(self.tracker, archive, set(), plan)
+                sidecar.unlink()
+        wal = path.with_name(path.name + '-wal')
+        os.link(path, wal)
+        with self.assertRaisesRegex(RuntimeError, 'unsafe SQLite file'):
+            installer.verify_migration(self.tracker, archive, set(), plan)
+        wal.unlink()
+
+        # Give SQLite a valid rollback header without depending on when a
+        # particular build spills or syncs its page cache before process exit.
+        RUN([sys.executable, '-c', """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.executescript('''
+    PRAGMA synchronous=OFF;
+    BEGIN;
+    UPDATE history SET title='uncommitted';
+''')
+os._exit(0)
+""", path], check=True)
+        journal = path.with_name(path.name + '-journal')
+        before = journal.read_bytes()
+        self.assertEqual(before[:8], bytes.fromhex('d9d505f920a163d7'))
+        with self.assertRaisesRegex(RuntimeError, 'Nonempty SQLite rollback journal'):
+            installer.verify_migration(self.tracker, archive, set(), plan)
+        self.assertEqual(journal.read_bytes(), before)
+
+    def test_migration_rejects_snapshot_changed_during_copy(self):
+        archive = self.migration_fixture()
+        copyfileobj = shutil.copyfileobj
+
+        def change_after_copy(reader, writer):
+            copyfileobj(reader, writer)
+            if Path(writer.name).name == 'trk.db':
+                # The copied pages still verify; the set is no longer the
+                # source's because a sidecar appeared during the copy.
+                (self.tracker / 'trk.db-wal').touch()
+
+        with patch.object(shutil, 'copyfileobj', side_effect=change_after_copy), \
+                self.assertRaisesRegex(RuntimeError, 'SQLite files changed'):
+            installer.verify_migration(self.tracker, archive, set(), dict(current_version=30, target_version=31))
 
     def test_concurrent_installer_and_changed_config_refused(self):
         self.pending_storage()

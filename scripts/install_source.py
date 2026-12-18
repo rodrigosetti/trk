@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -43,6 +44,13 @@ def digest(path):
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             result.update(block)
     return result.hexdigest()
+
+
+def cargo_install_env(stage):
+    # Cargo checks its install root; only the permanent destination matters to the caller.
+    env = os.environ.copy()
+    env['PATH'] = os.pathsep.join(filter(None, (env.get('PATH'), str(Path(stage) / 'bin'))))
+    return env
 
 
 def retire_hook():
@@ -236,6 +244,31 @@ def snapshots(home):
             if re.fullmatch(r'trk\.db\.migration-[0-9]{20}-[0-9a-f]{16}\.db', p.name)}
 
 
+def snapshot_stamp(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+            f'Refusing unsafe SQLite file {path}; keep the server stopped.')
+    return file_stamp(info)
+
+
+def file_stamp(info):
+    # Reading can change atime. Writes, truncation and replacement must not
+    # pass even if the file has the same size and restored mtime.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def copy_snapshot_file(source, target, expected, message):
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as reader:
+        require(file_stamp(os.fstat(reader.fileno())) == expected, message)
+        with target.open('xb') as writer:
+            shutil.copyfileobj(reader, writer)
+
+
 def verify_migration(home, archive, previous, plan):
     added = snapshots(home) - previous
     message = 'Missing or inconsistent automatic migration backup or data. Keep the server stopped.'
@@ -243,21 +276,48 @@ def verify_migration(home, archive, previous, plan):
     automatic = added.pop()
     # VACUUM INTO can change page layout and implicit rowids. Compare stored
     # values in table scan order, including history and per-worker settings.
-    with ExitStack() as stack:
-        def connect(path):
-            require(path.is_file() and not path.is_symlink(), message)
-            # A read-only SQLite connection can still need writable shared
-            # memory for WAL. Only inspect immutable, checkpointed files.
-            for suffix in ('-wal', '-journal'):
-                sidecar = path.with_name(path.name + suffix)
-                require(not sidecar.is_symlink() and (not sidecar.exists() or not sidecar.stat().st_size),
-                        f'Uncheckpointed {path}; keep the server stopped and inspect recovery evidence.')
-            uri = path.as_uri() + '?mode=ro&immutable=1'
-            return stack.enter_context(closing(sqlite3.connect(uri, uri=True)))
+    databases = (archive / 'tracker.sqlite', automatic, home / 'trk.db')
+    suffixes = ('', '-wal', '-shm', '-journal')
+    files = {path: {suffix: path.with_name(path.name + suffix) for suffix in suffixes}
+             for path in databases}
+    changed = 'SQLite files changed during migration verification. Keep the server stopped.'
 
-        manual = connect(archive / 'tracker.sqlite')
-        snapshot = connect(automatic)
-        installed = connect(home / 'trk.db')
+    # The caller fences the server. Check the complete set across the copy to
+    # reject changes by stray SQLite clients, including new or removed sidecars.
+    def stamps():
+        require(snapshots(home) == previous | {automatic}, changed)
+        return {path: snapshot_stamp(path) for companions in files.values()
+                for path in companions.values()}
+
+    before = stamps()
+
+    def check_unchanged():
+        require(stamps() == before, changed)
+
+    with ExitStack() as stack:
+        private = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix='.verify-migration.', dir=archive)))
+        copies = []
+        for source, companions in files.items():
+            require(before[source] is not None, message)
+            journal = before[companions['-journal']]
+            require(journal is None or journal[4] == 0,
+                    f'Nonempty SQLite rollback journal for {source}; keep the server stopped.')
+            wal = before[companions['-wal']]
+            require(source == databases[-1] or wal is None or wal[4] == 0,
+                    f'Uncheckpointed backup {source}; keep the server stopped.')
+            target = private / source.name
+            copy_snapshot_file(source, target, before[source], changed)
+            if wal is not None and wal[4]:
+                copy_snapshot_file(companions['-wal'], private / (target.name + '-wal'), wal, changed)
+            copies.append(target)
+        check_unchanged()
+
+        # Never copy the WAL index: SQLite rebuilds it and determines the last
+        # valid commit on the private image, ignoring any stale WAL tail.
+        manual, snapshot, installed = (
+            stack.enter_context(closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)))
+            for path in copies)
         for db in (manual, snapshot):
             require(db.execute('PRAGMA user_version').fetchone() == (plan['current_version'],), message)
         require(installed.execute('PRAGMA user_version').fetchone() == (plan['target_version'],), message)
@@ -267,8 +327,11 @@ def verify_migration(home, archive, previous, plan):
             sql = 'SELECT * FROM "' + name.replace('"', '""') + '" NOT INDEXED'
             require(all(a == b == c for a, b, c in zip_longest(
                 manual.execute(sql), snapshot.execute(sql), installed.execute(sql))), message)
+        require(installed.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+                and installed.execute('PRAGMA foreign_key_check').fetchone() is None, message)
+    check_unchanged()
     print(f'Verified automatic pre-migration backup: {automatic}')
-    return automatic
+    return check_unchanged
 
 
 def verify_intent(state, before):
@@ -381,8 +444,7 @@ def upgrade(binary, candidate, home, pending, version):
                     and all(after['semantic_migration']['identities'][key] == identities[key]
                             for key in ('issues_sha256', 'files')), 'Storage, data or configuration changed.')
             if migrating:
-                automatic = verify_migration(home, archive, previous, db)
-                backup_hash = digest(automatic)
+                check_migration_unchanged = verify_migration(home, archive, previous, db)
             state = status(binary, home)
             require(not state['running'], 'Unexpected server during offline installation.')
             verify_intent(state, before)
@@ -390,10 +452,12 @@ def upgrade(binary, candidate, home, pending, version):
             if before['running']:
                 require(input('Enabled work may run immediately. Type restart to start the server: ') == 'restart',
                         'Server left stopped.')
-                require(digest(binary) == staged and (not migrating or digest(automatic) == backup_hash)
+                require(digest(binary) == staged
                         and not pending.is_symlink() and pending.read_text() == str(archive)
                         and review(binary, home) == after,
                         'Installation changed before restart; server left stopped.')
+            if migrating:
+                check_migration_unchanged()
         if before['running']:
             restart(binary, home, before)
         else:
@@ -442,7 +506,7 @@ def main():
     binary.parent.mkdir(parents=True, exist_ok=True)
     with exclusive(binary.parent), tempfile.TemporaryDirectory(dir=binary.parent, prefix='.trk-stage.') as stage:
         subprocess.run(['cargo', 'install', '--locked', '--path', 'crates/trk-cli', '--root', stage],
-                       cwd=ROOT, check=True)
+                       cwd=ROOT, check=True, env=cargo_install_env(stage))
         candidate = Path(stage) / 'bin/trk'
         version = subprocess.check_output([candidate, '--version'], text=True).strip()
         print(f'Candidate: {version}', flush=True)
