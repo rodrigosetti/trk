@@ -577,9 +577,6 @@
 <svelte:window onhashchange={navigate} onkeydown={keys} bind:online />
 <header>
   <div class="bar">
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-      <path d="M6 3v18M12 3v18m0-8 8-8M4 7h10M4 17h10" />
-    </svg>
     <b>trk</b> <span class="subtitle">Dashboard</span>
     <span class="status" class:live={token && status === 'Live'} role="status">{token ? status : 'Not paired'}</span>
   </div>

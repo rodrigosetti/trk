@@ -47,7 +47,7 @@ button:disabled { opacity: .55; cursor: default; }
 header { background: #123b37; color: #fff; position: sticky; top: 0; z-index: 2; }
 .bar, main { width: min(1260px, 94%); margin: auto; }
 .bar { display: flex; align-items: center; gap: .5rem; height: 56px; }
-.bar svg, .status.live { color: #94f2cf; }
+.status.live { color: #94f2cf; }
 .bar b { font-size: 1.4rem; letter-spacing: -.04em; }
 .subtitle { color: #d2e2dc; border-left: 1px solid #50736b; margin-left: .55rem; padding-left: 1rem; }
 .status { margin-left: auto; font-size: .9rem; color: #ffddac; }
