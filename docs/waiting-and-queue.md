@@ -970,8 +970,8 @@ another wait does not hide an overdue gate. Review execution reservations
 for contention; this warning is not a handler timeout.
 
 The dashboard snapshot adds the reason to the issue's `attention` list and counts
-the issue under attention. In the browser, enable **Desktop notifications**
-to receive an alert when an issue newly needs attention.
+the issue under attention. If your browser allows notifications, the paired
+dashboard alerts when the issue newly enters **Needs you**.
 The condition, due timestamp and queue phase are unchanged; the warning clears
 when execution starts or the condition is rescheduled.
 

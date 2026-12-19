@@ -219,9 +219,10 @@ This avoids native paste-burst heuristics swallowing Enter; it is not a timing
 guess or a harness-setting override. Success means launcher delivery only, not
 harness acknowledgement, conversation identity or completion.
 
-Use **Desktop notifications** for new attention items in a paired browser
-tab. `W` opens Automation for queue diagnostics. Viewing an issue does not
-dismiss attention; resolving the underlying state does.
+In a paired dashboard, the browser can ask for notification permission on your
+first interaction. If allowed, it alerts when an issue newly enters **Needs you**.
+`W` opens Automation for queue diagnostics. Viewing an issue does not dismiss
+attention; resolving the underlying state does.
 
 ### Browser terminal
 

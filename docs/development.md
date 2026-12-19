@@ -73,9 +73,10 @@ Run `npm run smoke -- /absolute/path/to/trk --navigation` for the keyboard
 navigation trial. It covers the Epics catalog, live counts, read-only browsing,
 cross-repository graph paths, scoped epic progress, tag filters, sort and fold
 controls, saved views and reconnect behavior without starting a worker or queue.
-Inspect `target/console-{epics,graph}-{wide,small}.png`; the trial substitutes the browser's
-desktop notification boundary so it can check denied and granted permission
-and notification clicks without showing real desktop alerts.
+Inspect `target/console-{epics,graph}-{wide,small}.png`. To run only the
+attention and permission cases, use `npm run smoke -- /absolute/path/to/trk
+--attention`. This exercises live dashboard updates and substitutes the
+browser's notification API; it does not display native prompts or alerts.
 Run `TRK_TEST_BROWSER=1 cargo test -p trk-cli --test branch_gates dashboard_parallel_queue`
 from the checkout root with Chrome and Python 3. It runs one finite pass in
 independent Git fixtures with a local provider response. Inspect

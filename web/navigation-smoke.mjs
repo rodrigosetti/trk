@@ -298,59 +298,6 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   assert(await checkSize());
   await key('Escape');
 
-  // Inspect the browser notification boundary deterministically. All attention
-  // transitions, reconnects, authorization and click routing use the real server.
-  await page.goto(url);
-  await page.getByText('Live', { exact: true }).waitFor();
-  await page.evaluate(() => {
-    const fixture = window.notificationFixture = { answer: 'denied', requests: 0, notices: [] };
-    window.Notification = class {
-      static permission = 'default';
-      static async requestPermission() {
-        fixture.requests++;
-        return this.permission = fixture.answer;
-      }
-      constructor(title, options) { fixture.notices.push(this); this.title = title; this.options = options; }
-      close() {}
-    };
-  });
-  const optIn = page.getByRole('button', { name: 'Desktop notifications', exact: true });
-  assert.equal(await page.evaluate(() => window.notificationFixture.requests), 0);
-  await pressControl(optIn);
-  await page.getByRole('status').filter({ hasText: 'Off for this tab' }).getByText('Browser notification permission was not granted.', { exact: false }).waitFor();
-  const existing = create('Action while permission denied');
-  cli('claim', existing);
-  cli('wait', existing, '--reason', 'Existing decision');
-  await row(existing).getByText('Existing decision').waitFor();
-  await row(existing).getByText('Manual wait', { exact: true }).waitFor();
-  assert.equal(await row(existing).locator('.meta-gate').count(), 0);
-  assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 0);
-  await page.evaluate(() => { window.notificationFixture.answer = 'granted'; });
-  await pressControl(optIn);
-  await page.getByText('On for this tab', { exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 0);
-  const attention = create('Decide on the harbor notice');
-  cli('claim', attention);
-  await row(attention).waitFor();
-  async function disconnect() {
-    await context.setOffline(true);
-    await page.getByText('Disconnected · retrying').waitFor();
-  }
-  async function reconnect() {
-    await context.setOffline(false);
-    await page.getByText('Live', { exact: true }).waitFor();
-  }
-  await disconnect();
-  cli('wait', attention, '--reason', 'Review the notice');
-  await reconnect();
-  await page.waitForFunction(() => window.notificationFixture.notices.length === 1);
-  await disconnect();
-  await reconnect();
-  assert.equal(await page.evaluate(() => window.notificationFixture.notices.length), 1);
-  await page.evaluate(() => window.notificationFixture.notices[0].onclick());
-  await heading('Decide on the harbor notice').waitFor();
-  assert.equal(new URLSearchParams(params()).get('issue'), attention);
-
   const unpaired = await context.newPage();
   await unpaired.goto(url);
   assert.deepEqual(await unpaired.evaluate(async () => Promise.all([
@@ -358,6 +305,146 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   ].map(async path => (await fetch(path)).status))), [401, 401]);
   assert.equal(await unpaired.getByRole('button', { name: 'Desktop notifications', exact: true }).count(), 0);
   await unpaired.close();
+}
+
+export async function exerciseAttention({ page, context, cli, create, email, target }) {
+  await page.setViewportSize({ width: 1200, height: 840 });
+  const live = page.getByText('Live', { exact: true });
+  const search = page.getByRole('searchbox', { name: 'Find issue' });
+  const row = id => page.locator(`.row[data-id="${id}"]`);
+  const needsYou = id => page.locator(`.attention .row[data-id="${id}"]`);
+  const human = (...args) => cli('--as', `human:${email}`, ...args);
+  const wait = (id, reason) => {
+    cli('claim', id);
+    cli('wait', id, '--reason', reason);
+  };
+  const requests = () => page.evaluate(() => window.notificationFixture.requests);
+  const notices = () => page.evaluate(() => window.notificationFixture.notices.map(notice => notice.options.tag));
+  const tag = id => `trk-attention-${id}`;
+  const existing = create('Decision before the dashboard starts');
+  wait(existing, 'Review existing decision');
+
+  // Stub only the browser/OS boundary; the actual console and event stream
+  // still receive the CLI changes from the disposable tracker.
+  await page.addInitScript(() => {
+    const permissionKey = 'fixture:notification-permission';
+    const permission = () => sessionStorage.getItem(permissionKey) ?? 'default';
+    const fixture = window.notificationFixture = { answer: 'granted', requests: [], notices: [] };
+    if (permission() === 'unsupported') {
+      Object.defineProperty(window, 'Notification', { value: undefined });
+      return;
+    }
+    window.Notification = class {
+      static get permission() { return permission(); }
+      static async requestPermission() {
+        fixture.requests.push({ active: navigator.userActivation?.isActive, permission: permission() });
+        if (fixture.answer === 'reject') throw new Error('Unavailable');
+        sessionStorage.setItem(permissionKey, fixture.answer);
+        return fixture.answer;
+      }
+      constructor(title, options) {
+        if (permission() !== 'granted') throw new Error('Not allowed');
+        this.options = options;
+        fixture.notices.push(this);
+      }
+      close() {}
+    };
+  });
+  const setPermission = value => page.evaluate(value => sessionStorage.setItem('fixture:notification-permission', value), value);
+  const reload = async permission => {
+    if (permission) await setPermission(permission);
+    await page.reload();
+    await live.waitFor();
+    await needsYou(existing).waitFor();
+    assert.deepEqual(await requests(), [], 'load must not request permission');
+    assert.deepEqual(await notices(), [], 'load must silently baseline existing attention');
+  };
+  const addAttention = async title => {
+    const id = create(title);
+    wait(id, 'Review the notice');
+    await needsYou(id).getByText('Review the notice').waitFor();
+    return id;
+  };
+  const offline = async () => {
+    await context.setOffline(true);
+    await page.getByText('Disconnected · retrying').waitFor();
+  };
+  const online = async () => {
+    await context.setOffline(false);
+    await live.waitFor();
+  };
+  const interacted = [{ active: true, permission: 'default' }];
+
+  for (const answer of ['denied', 'default', 'reject']) {
+    await reload('default');
+    await page.evaluate(answer => { window.notificationFixture.answer = answer; }, answer);
+    await search.click();
+    await search.press('ArrowRight');
+    await search.click();
+    assert.deepEqual(await requests(), interacted, `${answer}: request once with activation`);
+    await addAttention(`Attention with ${answer} permission`);
+    assert.deepEqual(await notices(), []);
+  }
+  await reload('unsupported');
+  await search.click();
+  await addAttention('Attention in an unsupported browser');
+  assert.deepEqual(await notices(), []);
+
+  await reload('default');
+  await search.dispatchEvent('click');
+  assert.deepEqual(await requests(), [], 'synthetic click must not prompt');
+  await search.focus();
+  await search.press('ArrowRight');
+  assert.deepEqual(await requests(), interacted, 'keyboard activation can grant permission');
+  assert.deepEqual(await notices(), [], 'grant must not replay attention');
+  const other = create('An unrelated issue');
+  await row(other).waitFor();
+  assert.deepEqual(await notices(), []);
+  const id = create('Decide on the harbor notice');
+  await row(id).waitFor();
+  await offline();
+  wait(id, 'Review the notice');
+  await online();
+  await needsYou(id).waitFor();
+  assert.deepEqual(await notices(), [tag(id)]);
+
+  await search.fill('No match for the harbor notice');
+  await needsYou(id).waitFor({ state: 'hidden' });
+  await search.clear();
+  await needsYou(id).waitFor();
+  await offline();
+  human('close', id);
+  cli('reopen', id);
+  wait(id, 'Replacement decision while offline');
+  await online();
+  await needsYou(id).getByText('Replacement decision while offline').waitFor();
+  assert.deepEqual(await notices(), [tag(id)], 'new wait identity without observed exit is not a new entry');
+  cli('edit', id, '--title', 'Revised harbor notice');
+  await needsYou(id).getByText('Revised harbor notice').waitFor();
+  await offline();
+  await online();
+  assert.deepEqual(await notices(), [tag(id)], 'title changes and duplicate snapshots must be silent');
+  await page.evaluate(() => window.notificationFixture.notices[0].onclick());
+  await page.locator('aside').getByRole('heading', { name: 'Revised harbor notice', exact: true }).waitFor();
+  assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('issue'), id);
+
+  await reload(); // The browser remembers its grant; the dashboard has no opt-in to restore.
+  assert.equal(await page.getByRole('button', { name: 'Desktop notifications', exact: true }).count(), 0);
+  assert.equal(await page.getByText(/On for this tab|Off for this tab/).count(), 0);
+  await page.screenshot({ path: target + '/console-attention.png' });
+  human('close', id);
+  await needsYou(id).waitFor({ state: 'hidden' });
+  cli('reopen', id);
+  wait(id, 'Genuine re-entry');
+  await needsYou(id).getByText('Genuine re-entry').waitFor();
+  assert.deepEqual(await notices(), [tag(id)], 'a granted browser alerts on re-entry without a gesture after reload');
+  await search.click();
+  assert.deepEqual(await requests(), [], 'never request permission when already granted');
+  await setPermission('denied');
+  await addAttention('Attention after permission revoked');
+  await search.press('ArrowRight');
+  assert.deepEqual(await notices(), [tag(id)], 'revocation takes effect on the next entry');
+  assert.deepEqual(await requests(), [], 'never request permission when denied');
 }
 
 export async function exerciseEpicTab({ page, target, cli, create, scoped, close, url, repository }) {
