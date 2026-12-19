@@ -94,7 +94,9 @@
     }
     return counts;
   });
-  const visibleEpics = $derived(showArchived ? index?.epics : index?.epics.filter(epic => !epic.archived_at));
+  const visibleEpics = $derived(index?.epics
+    .filter(epic => showArchived || !epic.archived_at)
+    .sort((a, b) => a.name.localeCompare(b.name)));
   const nodes = $derived(index ? new Map(index.issues.map(issue => [issue.id, issue])) : undefined);
   const gatePhases = $derived(new Map(snapshot?.queue.scheduler.checks.map(check => [check.wait_id, check.phase])));
   const viewIds = $derived(viewSelection?.name === view ? viewSelection.ids : undefined);
@@ -641,7 +643,12 @@
                     {/if}
                   </div>
                 {/if}
-                {#if epic.description}<p class="hint">{epic.description}</p>{/if}
+                {#if epic.description}
+                  <details>
+                    <summary aria-label={`Description for ${epic.name}`}>Description</summary>
+                    <p class="hint">{epic.description}</p>
+                  </details>
+                {/if}
               </li>
             {/each}
           </ul>
