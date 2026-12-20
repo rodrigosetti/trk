@@ -223,12 +223,7 @@ fn managed_tracking_does_not_wait_for_dashboard_probes() {
     let issue = e.trk(&e.root, &["show", "00001", "--with", "notes"]);
     assert_eq!(issue["notes"].as_array().unwrap().len(), 1);
     assert_eq!(issue["notes"][0]["seq"], data(&write)["seq"]);
-    assert!(
-        e.trk(&e.root, &["runs", "00002"])
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(e.trk(&e.root, &["runs", "00002"]), json!([]));
 }
 
 #[test]
