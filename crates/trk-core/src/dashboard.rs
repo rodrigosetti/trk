@@ -761,7 +761,8 @@ impl Ctx<'_> {
     /// # Errors
     /// Fails if issue, session or queue data cannot be read or the snapshot cannot be encoded.
     pub fn dashboard(&self, activity: usize, alive: &TerminalAlive<'_>) -> Result<Dashboard> {
-        self.dashboard_with_sessions(activity, None, &|session| {
+        let schedule = self.check_schedule()?;
+        self.dashboard_with_sessions(activity, None, schedule, &|session, _| {
             if session.actor.starts_with("agent:") && session.run_id.is_none() {
                 session.alive = alive(
                     session.launcher.as_deref(),
@@ -916,7 +917,8 @@ impl Ctx<'_> {
         inventory: &[Repository],
         mut sessions: HashMap<String, Session>,
         now: &str,
-    ) -> Result<(Vec<DashIssue>, CheckSchedule)> {
+        schedule: &mut CheckSchedule,
+    ) -> Result<Vec<DashIssue>> {
         let repositories: HashMap<_, _> = inventory
             .iter()
             .map(|repository| (repository.id.as_str(), repository))
@@ -925,7 +927,6 @@ impl Ctx<'_> {
         let mut returned = self.dashboard_returns()?;
         let mut links = self.dashboard_links()?;
         let mut wakes = self.dashboard_wakes()?;
-        let mut schedule = self.check_schedule()?;
         let mut out = Vec::with_capacity(issues.len());
         for i in issues {
             let blocked_by = self.edges(&i.id, false)?;
@@ -1050,11 +1051,13 @@ impl Ctx<'_> {
         }
         // Stable: keeps priority, then age, inside each group.
         out.sort_by_key(|i| i.group);
-        Ok((out, schedule))
+        Ok(out)
     }
 
     /// Apply session observations before deriving attention, groups, counts and
     /// the content token. Managed runs must be inspected by their recorded identity.
+    /// Pass the global schedule built in this same transaction. Observers see
+    /// it before issue projection consumes its waiting views.
     ///
     /// # Errors
     /// Propagates errors resolving the checkout, reading tracker data, observing
@@ -1063,7 +1066,8 @@ impl Ctx<'_> {
         &self,
         activity: usize,
         checkout: Option<&Checkout>,
-        observe: &dyn Fn(&mut Session) -> Result<()>,
+        mut schedule: CheckSchedule,
+        observe: &dyn Fn(&mut Session, &CheckSchedule) -> Result<()>,
     ) -> Result<Dashboard> {
         let now = self.ts();
         // Resolve identity without registering an empty checkout. An unknown
@@ -1084,8 +1088,8 @@ impl Ctx<'_> {
         drop(st);
 
         let inventory = self.repositories()?;
-        let sessions = self.dashboard_sessions(filter, observe)?;
-        let (out, schedule) = self.dashboard_issues(issues, &inventory, sessions, &now)?;
+        let sessions = self.dashboard_sessions(filter, &|session| observe(session, &schedule))?;
+        let out = self.dashboard_issues(issues, &inventory, sessions, &now, &mut schedule)?;
 
         let mut counts = Counts {
             closed: self.conn.query_row(

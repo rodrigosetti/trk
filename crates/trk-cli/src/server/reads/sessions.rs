@@ -64,7 +64,7 @@ async fn history(
                 let selected = claim.as_ref().is_some_and(|x| x.run_id.as_ref() == Some(&record.id)
                     && x.authority_generation == Some(record.authority_generation) && record.ended_at.is_none());
                 // Don't repeatedly probe historical terminals on every SSE frame.
-                let status = run_status::inspect_with_probes(&env, c, record, selected)?;
+                let status = run_status::inspect_with_probes(&env, c, record, selected, None)?;
                 if selected && (status.claim_authority == "claimed" || status.waiting.is_some())
                     && matches!(status.record.phase.as_str(), "started" | "waiting") {
                     let wait_id = status.waiting.as_ref().and_then(|w| w.accepted.as_ref()).map(|w| &w.wait_id);
