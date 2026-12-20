@@ -22,9 +22,11 @@
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
   const sessionKey = 'trk.dashboard.bearer';
+  const activityIntervalMs = 5_000;
   const tabs = [['issues', 'Issues'], ['epics', 'Epics'], ['queue', 'Queue'], ['workers', 'Workers']] as const;
   type Tab = typeof tabs[number][0];
   let token = $state(rememberedBearer());
+  let lastActivityAt = -Infinity;
   let identityVerified = false;
   let actor = $state('');
   let editor = $state.raw<Action>();
@@ -250,6 +252,7 @@
     identityVerified = false;
     rememberBearer('');
     token = '';
+    lastActivityAt = -Infinity;
     snapshot = undefined;
     sessionNotice = undefined;
     mode = undefined;
@@ -276,6 +279,9 @@
       // Pointer clicks were already reported on pointerdown. Keep activation
       // without a pointer (e.g. assistive technology).
       if (event instanceof MouseEvent && event.type === 'click' && event.detail) return;
+      const now = performance.now();
+      if (now - lastActivityAt < activityIntervalMs) return;
+      lastActivityAt = now;
       void recordActivity(session).catch(status => {
         if (!events.signal.aborted && status === 401 && token === session) expire();
       });
