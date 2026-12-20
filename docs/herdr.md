@@ -12,9 +12,9 @@ and the terminal dashboard are no longer shipped.
    Check `trk whoami --json` there. Do not substitute a local installation
    for a remote space. Stop the old server with its matching binary before
    switching versions. Follow the [normal upgrade precautions](install-upgrade.md).
-2. Run `trk dashboard` in a terminal and [pair the browser](install-upgrade.md#try-the-web-dashboard).
+2. Run `trk dashboard` in a terminal and [pair the browser](dashboard.md#open-the-dashboard).
    Compare the issues with `trk dashboard --json`. Use `Ctrl`/`⌘`+`K` to find
-   an exact `#ID`, `W` for Automation and `?` for shortcuts. Select the run
+   an exact `#ID`, `W` for Workers and `?` for shortcuts. Select the run
    ID to send a message or review a wait. For the Herdr pane, use
    `trk attach ID --run RUN_ID` on the launcher host. Do not launch another
    copy to reconnect.

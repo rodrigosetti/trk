@@ -67,7 +67,7 @@ An issue can carry **links** to what its work produced: a pull request, a previe
 A session adds one with `trk link ID URL --json`. For example, after obtaining
 the actual PR URL, use `trk link 04kq7 "$pr_url" -l "acme/api#12" --json`;
 `trk unlink` removes it.
-Use **Links** in the [browser dashboard](install-upgrade.md#try-the-web-dashboard)
+Use **Links** in the [browser dashboard](dashboard.md)
 to open the stored URLs. Press `#` in detail for issue mentions; browser Back
 retraces links without changing the dependency graph.
 

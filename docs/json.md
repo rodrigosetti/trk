@@ -9,9 +9,10 @@ view of the same command result, not a separate query.
 This chapter covers ordinary CLI command results, not every invocation with
 `--json`. These paths do not produce the success envelope:
 
-- `trk dashboard --no-open` or `--tailscale` opts into the [web console](install-upgrade.md#try-the-web-dashboard)
-  even with redirected stdout. It prints a URL, not JSON. Omit both
-  for JSON snapshots or long polling.
+- `trk dashboard` opens the [web dashboard](dashboard.md) in an interactive
+  terminal. `--no-open` and `--tailscale` select the dashboard even with
+  redirected stdout and print a URL, not JSON. Use `trk dashboard --json`
+  for a snapshot.
 - `trk graph` writes raw SVG to stdout, or writes the image to `-o PATH`
   with empty stdout. Graph rendering diagnostics go to stderr.
 - `trk queue run --watch` prints human-readable progress lines as conditions

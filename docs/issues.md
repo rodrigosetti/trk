@@ -1,11 +1,10 @@
-# trk
+# Issues and CLI
 
-trk is a local issue tracker and agent launcher in one Rust binary. Humans and
-agents share one installation: `~/.trk` by default, or the directory selected by
-`TRK_HOME`. Its `trk.db` holds one issue graph across all your checkouts and
-work without a repository. Changing directories never switches databases.
-`trk run [ID]` starts an agent session through a named launcher profile (Rex,
-Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
+Use this chapter to track and inspect issues from a terminal. For initial
+setup and a first issue in the browser, see [Get started](introduction.md).
+The CLI and dashboard share one issue graph in `trk.db` under `~/.trk` (or
+`TRK_HOME`). Changing directories never switches databases. See
+[Design and state machine](design.md) for the model.
 
 An issue has a title, named text answers (or a legacy description), a required
 type, a priority, an optional difficulty, notes, tags, an optional epic, at most
@@ -36,19 +35,9 @@ does not establish a global catalog default.
 
 ## Quick start
 
-After [installing the executable](install-upgrade.md), initialize a fresh
-tracker once. This human walkthrough needs neither Git nor an agent launcher.
-If you have old project databases, use the [offline import procedure](install-upgrade.md#planning-an-offline-import)
-instead of pointing `TRK_HOME` at them. `trk install` does not import them.
-
-```sh
-trk install
-trk whoami --json
-```
-
-Check `data.home` and `data.actor`. If the actor is null, set `email` under
-`[user]` in the tracker home's `config.toml` to your own email before writing.
-Agents use their own agent identity, not the configured human fallback.
+After [setup](introduction.md#install-and-open-trk), check your tracker and
+identity with `trk whoami --json`. The following examples show the CLI path;
+they use the standard issue types. You don't need an agent launcher.
 
 Start with independent research. In a standard installation, omitting `--repo`
 selects `research` even inside Git:
