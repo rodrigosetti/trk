@@ -43,7 +43,7 @@ instead of pointing `TRK_HOME` at them. `trk install` does not import them.
 
 ```sh
 trk install
-trk whoami --json
+trk whoami --compact --json
 ```
 
 Check `data.home` and `data.actor`. If the actor is null, set `email` under
@@ -199,7 +199,7 @@ unassociated work. Neither changes how cross-repository blockers are evaluated.
 An unused checkout returns an empty list. Previews and failed filing attempts
 do not add inventory records.
 
-`trk whoami --json` reports the tracker directory as `data.home`. It reports
+`trk whoami --compact --json` reports the tracker directory as `data.home`. It reports
 `data.repository: null` unless you pass `--repo PATH`, even inside Git. An
 explicitly selected but unrecorded checkout has a repository object with a
 null `id`; inspecting it does not associate an issue.

@@ -96,7 +96,7 @@ there is no durable registration or missed-event replay. A reopen before the
 successful sample leaves the target pending. A reopen after success makes the
 returned revision historical evidence, not proof that the target is still done.
 Observation never grants, restores or extends authority. Before continuing work,
-run `trk whoami --json` and `trk show OBSERVER --with runs,claims --json` and
+run `trk whoami --compact --json` and `trk show OBSERVER --with runs,claims --json` and
 verify your exact current claim and authority generation; stop if it expired,
 ended or was replaced.
 
@@ -127,7 +127,7 @@ Keep these separate:
 Start recovery by reading the issue and timeline:
 
 ```sh
-trk whoami --json
+trk whoami --compact --json
 trk show 04kq7 --with notes,runs,claims --json
 trk log 04kq7 --json
 trk runs 04kq7 --json

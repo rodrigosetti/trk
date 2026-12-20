@@ -82,13 +82,18 @@ pub(super) fn read(env: &Env, store: &Store, request: Read) -> Result<Value> {
             })?;
             Ok(to_value(runs)?)
         }
-        Read::Whoami { checkout } => {
+        Read::Whoami { checkout, compact } => {
             let selected = checkout
                 .as_ref()
                 .map(|checkout| env.for_stored_checkout(checkout))
                 .transpose()?
                 .flatten();
-            project::identity(selected.as_ref().unwrap_or(env), store, checkout.as_ref())
+            project::identity(
+                selected.as_ref().unwrap_or(env),
+                store,
+                checkout.as_ref(),
+                compact,
+            )
         }
         Read::Fields {
             checkout,

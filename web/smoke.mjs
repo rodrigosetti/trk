@@ -39,6 +39,7 @@ const code = text => {
 const navigationOnly = process.argv.includes('--navigation');
 const attentionOnly = process.argv.includes('--attention');
 const rexOnly = process.argv.includes('--rex-launch');
+const activityOnly = process.argv.includes('--activity');
 const longType = 'harbor_crossing_readiness_and_navigation_equipment_inspection';
 
 async function chooseRepository(page, ...values) {
@@ -258,6 +259,12 @@ limit = 1
     await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
   }
   const bearer = await pair(secret);
+  if (activityOnly) {
+    await exerciseActivity(page, context, () => renewals, () => pair(bootstrap().code));
+    assert.deepEqual(errors, []);
+    console.log(`PASS ${engine.name()} ${browser.version()}: activity-only renewal, throttling, failed reports and re-pairing`);
+    break smoke;
+  }
   if (attentionOnly) {
     await exerciseAttention({ page, context, cli, create, email, target });
     assert.deepEqual(errors, []);
@@ -535,6 +542,69 @@ limit = 1
     }
   }
   rmSync(root, { recursive: true, force: true });
+}
+
+async function exerciseActivity(page, context, count, pairAgain) {
+  const activity = '**/api/v1/session/activity';
+  const live = page.getByText('Live', { exact: true });
+  const report = async (input, status = 204) => {
+    const [response] = await Promise.all([page.waitForResponse(activity), input()]);
+    assert.equal(response.status(), status);
+  };
+  await page.clock.install();
+  await page.reload();
+  await live.waitFor();
+  assert.equal(count(), 0, 'pairing, reload and subscription must not report activity');
+  await page.getByRole('searchbox', { name: 'Find issue' }).focus();
+
+  await report(() => page.keyboard.press('a'));
+  await page.keyboard.type('b'.repeat(19));
+  await page.clock.fastForward(100);
+  const typing = count();
+  await page.clock.fastForward(5_000);
+  assert.equal(count(), typing, 'no trailing activity report after an idle interval');
+  await page.mouse.move(600, 400);
+  await report(() => page.mouse.wheel(0, 20));
+  for (let i = 1; i < 20; i++) await page.mouse.wheel(0, 20);
+  await page.clock.fastForward(100);
+  const scrolling = count() - typing;
+  console.log(`Activity POSTs: 20 keydowns → ${typing}, 20 wheels → ${scrolling}`);
+  assert.equal(typing, 1, 'typing burst must report only its first interaction');
+  assert.equal(scrolling, 1, 'continued activity must renew, but the wheel burst must coalesce');
+  await page.keyboard.press('Escape');
+  assert.equal(count(), 2, 'keyboard and wheel must share one throttle');
+
+  await page.clock.fastForward(5_000);
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    window.dispatchEvent(new WheelEvent('wheel'));
+    window.dispatchEvent(new PointerEvent('pointerdown'));
+    window.dispatchEvent(new MouseEvent('click'));
+    // Emulate the visibility signal without relying on headless tab focus.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  });
+  await page.keyboard.press('Shift');
+  await page.evaluate(() => { delete document.hidden; });
+  await context.setOffline(true);
+  await page.getByText('Disconnected · retrying').waitFor();
+  await context.setOffline(false);
+  await live.waitFor();
+  assert.equal(count(), 2, 'synthetic, hidden and reconnect activity must not report');
+
+  await page.route(activity, route => route.fulfill({ status: 503 }), { times: 1 });
+  await report(() => page.mouse.click(600, 400), 503);
+  await page.keyboard.press('Shift');
+  await page.clock.fastForward(5_000);
+  assert.equal(count(), 3, 'failure must neither reset the throttle nor schedule a retry');
+
+  await page.route(activity, route => route.fulfill({ status: 401 }), { times: 1 });
+  await report(() => page.keyboard.press('Shift'), 401);
+  await page.getByText(/^Session ended\./).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('trk.dashboard.bearer')), null);
+  assert.equal(count(), 4);
+  await pairAgain();
+  await report(() => page.keyboard.press('Shift'));
+  assert.equal(count(), 5, 'the first interaction after pairing again must renew immediately');
 }
 
 async function exerciseAutomation(page, config) {

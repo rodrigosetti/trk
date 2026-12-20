@@ -9,9 +9,11 @@ fn cold_and_running_clients_preserve_identity_input_history_and_exclusive_claims
     let e = writes::setup();
     let cold = e.trk(&e.root, &["show", "00001"]);
     assert_eq!(cold["title"], "Assigned");
+    let identity = e.trk(&e.root, &["whoami", "--compact"]);
     assert!(!e.root.join("tracker/server/api.sock").exists());
     let (_server, _) = serve(&e);
     assert_eq!(e.trk(&e.root, &["show", "00001"]), cold);
+    assert_eq!(e.trk(&e.root, &["whoami", "--compact"]), identity);
     let mut note = e
         .cli(&e.root)
         .args(["note", "00001", "-"])

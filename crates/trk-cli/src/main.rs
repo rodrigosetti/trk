@@ -662,6 +662,9 @@ enum Cmd {
         /// Select a checkout explicitly; omission reports the user context even inside Git
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
+        /// Report identity only, without catalog or queue diagnostics
+        #[arg(long)]
+        compact: bool,
     },
     /// Consistent copy via VACUUM INTO
     Backup {

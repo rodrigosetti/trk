@@ -412,7 +412,7 @@
           "observe":{"type":"object","additionalProperties":false,"required":["target"],"properties":{"target":{"type":"string"},"observer":{"$ref":"#/components/schemas/OptionalText"}}},
           "log":{"type":"object","additionalProperties":false,"properties":{"id":{"$ref":"#/components/schemas/OptionalText"}}},
           "runs":{"$ref":"#/components/schemas/IssueId"},
-          "whoami":{"type":"object","additionalProperties":false,"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"}}},
+          "whoami":{"type":"object","additionalProperties":false,"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"},"compact":{"type":"boolean","default":false}}},
           "fields":{"type":"object","additionalProperties":false,"required":["verbose"],"properties":{"checkout":{"$ref":"#/components/schemas/OptionalCheckout"},"issue_type":{"$ref":"#/components/schemas/OptionalText"},"verbose":{"type":"boolean"}}},
           "tags":{"$ref":"#/components/schemas/Empty"},
           "complete":{"type":"object","additionalProperties":false,"required":["prefix"],"properties":{"prefix":{"type":"string"}}},

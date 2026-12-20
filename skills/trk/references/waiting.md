@@ -43,7 +43,7 @@ new bounded timeout, with no durable registration or event replay.
 
 A reopen before sampling `done` remains pending; one after success makes the
 returned revision historical evidence only. Observation grants no authority.
-Before continuing, run `trk whoami --json` and
+Before continuing, run `trk whoami --compact --json` and
 `trk show <YOUR-ID> --with runs,claims --json` in the actual execution path.
 Verify the original actor/run's exact current claim and authority generation;
 if ended, expired or replaced, stop rather than reclaiming or writing.
@@ -158,7 +158,7 @@ replacement reservation. Waiting and automatic replacement preserve the
 count. An exhausted budget or unavailable route reopens with evidence.
 
 Before acting on any wake or resume, including a delayed message, inspect
-`trk whoami --json` and `trk show <ID> --with runs,claims --json` in the actual
+`trk whoami --compact --json` and `trk show <ID> --with runs,claims --json` in the actual
 execution path. Verify that the exact restored claim and authority generation
 are still current for this original actor/run; delivery alone is not authority.
 If the claim ended, expired or was replaced, stop assigned work and report it:
