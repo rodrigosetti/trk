@@ -77,7 +77,7 @@ absolute `TRK_HOME` in every operator shell and service before continuing:
 trk install --bundle local
 ```
 
-Check `trk whoami --json` for the intended home (default `~/.trk`), database,
+Check `trk whoami --compact --json` for the intended home (default `~/.trk`), database,
 human actor and shared skill. If the actor is missing, set `[user] email` in
 the user config. The default skill is `~/.agents/skills/trk`, even with a
 custom `TRK_HOME`; check that an old checkout-local copy doesn't shadow it.

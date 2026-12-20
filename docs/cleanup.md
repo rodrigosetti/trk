@@ -3,7 +3,7 @@
 Closing an issue does not delete its terminal, session directory, worktree
 or branch. The waiting queue can collect eligible resources automatically;
 use `trk gc` to preview or collect them explicitly. First confirm the intended
-installation with `trk whoami --json` (`home` defaults to `~/.trk`, overridden
+installation with `trk whoami --compact --json` (`home` defaults to `~/.trk`, overridden
 by `TRK_HOME`). Substitute the exact issue ID for `04kq7`, including the zero.
 
 ```sh

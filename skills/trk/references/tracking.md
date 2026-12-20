@@ -5,7 +5,7 @@ Read only for this task. The [common safeguards](../SKILL.md) still apply; this 
 ## Orient
 
 ```bash
-trk whoami --json                         # actor, tracker home, database
+trk whoami --compact --json               # actor, tracker home, database
 trk list 'state=open' --json              # open issues across the installation
 trk ready --repo . --json                 # ready work in this checkout
 trk list 'repo=none state=waiting' --json  # independent waiting issues
