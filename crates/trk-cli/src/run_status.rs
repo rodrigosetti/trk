@@ -1,9 +1,11 @@
 //! Read-only observations of a durable run, independent of its claim and wait.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use trk_core::error::{Code, Result};
-use trk_core::model::State;
+use trk_core::model::{Claim, State};
 use trk_core::run::RunRecord;
 use trk_core::view::WaitingView;
 
@@ -32,6 +34,104 @@ pub(crate) struct RunStatus {
     pub delivery: Value,
 }
 
+#[derive(Default)]
+struct RetainedHistory {
+    workspace: Option<Value>,
+    session_dir: Option<Value>,
+    wake: Option<Value>,
+}
+
+fn read_retained_history(
+    c: &trk_core::Ctx<'_>,
+    issue_id: &str,
+    run_index: impl Fn(&str) -> Option<usize>,
+    history: &mut [RetainedHistory],
+) -> Result<()> {
+    // Wake notes outlive the bounded condition journal. Only claim and reopen
+    // events change their owner; a release does not erase the last claim.
+    let claims: HashMap<_, _> = c
+        .claims(issue_id)?
+        .into_iter()
+        .filter_map(|claim| Some((claim.id, run_index(claim.run_id.as_deref()?)?)))
+        .collect();
+    let mut owner = None;
+    for mut event in c.events(issue_id)? {
+        match event.op.as_str() {
+            "set" => {
+                if let Some(index) = event.payload["launch_plan"]["run_id"]
+                    .as_str()
+                    .and_then(&run_index)
+                {
+                    let entry = &mut history[index];
+                    let plan = &mut event.payload["launch_plan"];
+                    entry.workspace = Some(plan["workspace"].take());
+                    entry.session_dir = Some(plan["identity"]["session_dir"].take());
+                }
+            }
+            "claim" => {
+                owner = event.payload["claim"]
+                    .as_i64()
+                    .and_then(|claim| claims.get(&claim).copied());
+            }
+            "reopen" => owner = None,
+            "note" => {
+                if let Some(index) = owner
+                    && event.payload["wake"].is_object()
+                {
+                    history[index].wake = Some(event.payload["wake"].take());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Assemble one issue's runs in store order. Web history probes only the
+/// selected session; CLI history also inspects historical terminals.
+pub(crate) fn inspect_history(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    records: Vec<RunRecord>,
+    state: State,
+    claim: Option<&Claim>,
+    probe_history: bool,
+) -> Result<Vec<RunStatus>> {
+    let Some(first) = records.first() else {
+        return Ok(Vec::new());
+    };
+    let mut history: Vec<_> = std::iter::repeat_with(RetainedHistory::default)
+        .take(records.len())
+        .collect();
+    {
+        let indices: HashMap<_, _> = records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| (record.id.as_str(), index))
+            .collect();
+        read_retained_history(
+            c,
+            &first.issue_id,
+            |id| indices.get(id).copied(),
+            &mut history,
+        )?;
+    }
+    records
+        .into_iter()
+        .zip(history)
+        .map(|(record, retained)| {
+            let probe = probe_history || claim.is_some_and(|claim| is_session(&record, claim));
+            inspect_record(env, c, record, state, claim, retained, probe)
+        })
+        .collect()
+}
+
+fn is_session(record: &RunRecord, claim: &Claim) -> bool {
+    record.ended_at.is_none()
+        && claim.run_id.as_ref() == Some(&record.id)
+        && claim.authority_generation == Some(record.authority_generation)
+}
+
 /// Inspect only the recorded launcher and harness identity. A failed RPC is an
 /// unknown observation, never evidence that a terminal or harness has exited.
 pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Result<RunStatus> {
@@ -45,37 +145,49 @@ pub(crate) fn inspect_with_probes(
     probe: bool,
 ) -> Result<RunStatus> {
     let issue = c.issue(&record.issue_id)?;
-    let session = c.session_claim(&record.issue_id)?.filter(|claim| {
-        record.ended_at.is_none()
-            && claim.run_id.as_deref() == Some(record.id.as_str())
-            && claim.authority_generation == Some(record.authority_generation)
-            && claim.actor == record.actor
-    });
-    let claim_authority = match session
-        .as_ref()
-        .filter(|claim| issue.state == State::Claimed && claim.released_at.is_none())
-    {
-        Some(claim)
-            if claim.lease_until.as_deref().is_some_and(|until| {
-                until.parse::<jiff::Timestamp>().is_ok_and(|until| {
-                    c.ts()
-                        .parse::<jiff::Timestamp>()
-                        .is_ok_and(|now| until <= now)
-                })
-            }) =>
-        {
-            "expired"
-        }
-        Some(_) => "claimed",
-        None => "none",
-    };
-    let waiting = if issue.state == State::Waiting && session.is_some() {
+    let claim = c.session_claim(&record.issue_id)?;
+    let mut retained = RetainedHistory::default();
+    read_retained_history(
+        c,
+        &record.issue_id,
+        |id| (id == record.id.as_str()).then_some(0),
+        std::slice::from_mut(&mut retained),
+    )?;
+    inspect_record(env, c, record, issue.state, claim.as_ref(), retained, probe)
+}
+
+fn inspect_record(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    record: RunRecord,
+    state: State,
+    claim: Option<&Claim>,
+    retained: RetainedHistory,
+    probe: bool,
+) -> Result<RunStatus> {
+    let session = claim.filter(|claim| is_session(&record, claim) && claim.actor == record.actor);
+    let claim_authority =
+        match session.filter(|claim| state == State::Claimed && claim.released_at.is_none()) {
+            Some(claim)
+                if claim.lease_until.as_deref().is_some_and(|until| {
+                    until.parse::<jiff::Timestamp>().is_ok_and(|until| {
+                        c.ts()
+                            .parse::<jiff::Timestamp>()
+                            .is_ok_and(|now| until <= now)
+                    })
+                }) =>
+            {
+                "expired"
+            }
+            Some(_) => "claimed",
+            None => "none",
+        };
+    let waiting = if state == State::Waiting && session.is_some() {
         c.check_schedule()?.waiting.remove(record.issue_id.as_str())
     } else {
         None
     };
     let cause = session
-        .as_ref()
         .map(|claim| c.restoration_cause(&record.issue_id, claim.id))
         .transpose()?
         .flatten();
@@ -159,37 +271,11 @@ pub(crate) fn inspect_with_probes(
         (None, recovery)
     };
 
-    // Wake notes outlive the bounded condition journal. Attribute them through
-    // immutable claim IDs, rather than assigning an issue's latest wake to every run.
-    let claims: std::collections::HashSet<_> = c
-        .claims(&record.issue_id)?
-        .into_iter()
-        .filter(|claim| claim.run_id.as_deref() == Some(record.id.as_str()))
-        .map(|claim| claim.id)
-        .collect();
-    let mut owns_revision = false;
-    let mut wake = None;
-    let mut workspace = None;
-    let mut session_dir = None;
-    for event in c.events(&record.issue_id)? {
-        match event.op.as_str() {
-            "set" if event.payload["launch_plan"]["run_id"] == record.id.as_str() => {
-                let mut plan = event.payload;
-                workspace = Some(plan["launch_plan"]["workspace"].take());
-                session_dir = Some(plan["launch_plan"]["identity"]["session_dir"].take());
-            }
-            "claim" => {
-                owns_revision = event.payload["claim"]
-                    .as_i64()
-                    .is_some_and(|claim| claims.contains(&claim));
-            }
-            "reopen" => owns_revision = false,
-            "note" if owns_revision && event.payload["wake"].is_object() => {
-                wake = event.payload.get("wake").cloned();
-            }
-            _ => {}
-        }
-    }
+    let RetainedHistory {
+        workspace,
+        session_dir,
+        wake,
+    } = retained;
     let delivery = json!({"inbox": c.inbox_messages(&record.id)?, "wake": wake});
     Ok(RunStatus {
         record,

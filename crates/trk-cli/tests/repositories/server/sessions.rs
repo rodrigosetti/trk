@@ -157,6 +157,160 @@ fn runs(e: &Fixture, token: &str) -> Value {
     request(&mut curl(e, SOCKET, "issues/00001/runs"), token, 200)
 }
 
+#[test]
+fn cli_and_web_keep_run_history_attributed_across_claim_changes() {
+    use trk_core::ops::{ClaimOpts, WaitOpts};
+    use trk_core::run::RunOpts;
+
+    const HUMAN: &str = "human:owner@example.org";
+    const AGENT: &str = "agent:omp:history-fixture";
+    let e = fixture();
+    let mut store = trk_core::Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    let wake = |c: &trk_core::Ctx<'_>, detail: &str| {
+        c.event(
+            Some(ISSUE),
+            "note",
+            json!({"body":detail, "wake":{"status":"delivery_failed", "detail":detail}}),
+        )
+    };
+    let start = |c: &trk_core::Ctx<'_>, label: &str| {
+        let claim = c.claim(
+            ISSUE,
+            ClaimOpts {
+                host: trk_core::system::hostname().map(str::to_owned),
+                launcher: Some("tmux".into()),
+                terminal: Some("$47".into()),
+                ..Default::default()
+            },
+        )?;
+        let run = c.prepare_run(claim.id, RunOpts::default())?;
+        if label != "reopened" {
+            c.event(
+                Some(ISSUE),
+                "set",
+                json!({"launch_plan":{
+                    "run_id":run.id, "workspace":{"cwd":label},
+                    "identity":{"launcher":"tmux", "session_dir":format!("{label}-session")},
+                }}),
+            )?;
+        }
+        c.run_phase(&run.id, "launching")?;
+        c.run_phase(&run.id, "started")?;
+        Ok(run.id)
+    };
+    let wait = |c: &trk_core::Ctx<'_>| {
+        c.wait(
+            ISSUE,
+            WaitOpts {
+                reason: Some("Pause the fixture run".into()),
+                ..Default::default()
+            },
+        )
+    };
+    let first = store
+        .write(AGENT, false, |c| {
+            let run = start(c, "first")?;
+            wake(c, "old wake")?;
+            wait(c)?;
+            c.resume_chat(ISSUE, "Continue the original run")?;
+            c.release_claim(ISSUE, false, None)?;
+            wake(c, "after restored claim released")?;
+            Ok(run)
+        })
+        .unwrap();
+    let second = store
+        .write("agent:omp:history-reopened", false, |c| {
+            let run = start(c, "reopened")?;
+            wake(c, "before reopen")?;
+            wait(c)?;
+            Ok(run)
+        })
+        .unwrap();
+    store
+        .write(HUMAN, false, |c| {
+            c.reopen(ISSUE, None)?;
+            wake(c, "unowned after reopen")?;
+            c.claim(ISSUE, ClaimOpts::default())?;
+            wake(c, "unowned by any run")?;
+            c.release_claim(ISSUE, false, None)
+        })
+        .unwrap();
+    let third = store
+        .write("agent:omp:history-current", false, |c| start(c, "current"))
+        .unwrap();
+    for (run, text) in [(&first, "first receipt"), (&second, "second receipt")] {
+        store
+            .conn()
+            .execute(
+                "INSERT INTO run_inbox
+                 (message_id,run_id,generation,source,actor,text,state,created_at)
+                 VALUES (?1,?2,1,'trk-send',?3,?1,'staged','2026-01-01T00:00:00Z')",
+                rusqlite::params![text, run, AGENT],
+            )
+            .unwrap();
+    }
+
+    let (_server, token) = server(&e);
+    let cli = e.trk(&e.root, &["runs", ISSUE]);
+    let web = runs(&e, &token);
+    assert_eq!(
+        web["current"],
+        json!({"run_id":third,"generation":1,"wait_id":null})
+    );
+    assert_eq!(web["can_wait"], false);
+    assert_eq!(web["runs"].as_array().unwrap().len(), 3);
+    for (index, (run, label, detail, receipt)) in [
+        (
+            &first,
+            Some("first"),
+            Some("after restored claim released"),
+            Some("first receipt"),
+        ),
+        (&second, None, Some("before reopen"), Some("second receipt")),
+        (&third, Some("current"), None, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = &web["runs"][index];
+        assert_eq!(row["id"], run.as_str());
+        assert_eq!(row["delivery"]["wake"]["detail"], json!(detail));
+        let inbox = row["delivery"]["inbox"].as_array().unwrap();
+        assert_eq!(inbox.len(), usize::from(receipt.is_some()));
+        if let Some(text) = receipt {
+            assert_eq!(inbox[0]["text"], text);
+            assert_eq!(inbox[0]["run_id"], run.as_str());
+        }
+        if let Some(label) = label {
+            assert_eq!(row["workspace"], json!({"cwd":label}));
+            assert_eq!(row["session_dir"], format!("{label}-session"));
+        } else {
+            assert!(row.get("workspace").is_none());
+            assert!(row.get("session_dir").is_none());
+        }
+        assert_eq!(
+            row["terminal_presence"],
+            if index == 2 {
+                json!(true)
+            } else {
+                Value::Null
+            }
+        );
+    }
+    assert_eq!(cli.as_array().unwrap().len(), 3);
+    let mut comparable = cli;
+    for row in comparable.as_array_mut().unwrap() {
+        assert_eq!(row["terminal_presence"], true);
+    }
+    comparable[0]["terminal_presence"] = Value::Null;
+    comparable[1]["terminal_presence"] = Value::Null;
+    assert_eq!(comparable, web["runs"]);
+}
+
 pub(super) fn state(e: &Fixture) -> Value {
     serde_json::from_slice(&fs::read(e.root.join("state")).unwrap()).unwrap()
 }

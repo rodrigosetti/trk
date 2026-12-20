@@ -72,10 +72,13 @@ pub(super) fn read(env: &Env, store: &Store, request: Read) -> Result<Value> {
         )?),
         Read::Runs { id } => {
             let runs = store.read(None, |c| {
-                c.run_history(&id)?
-                    .into_iter()
-                    .map(|record| crate::run_status::inspect(env, c, record))
-                    .collect::<Result<Vec<_>>>()
+                let records = c.run_history(&id)?;
+                let Some(first) = records.first() else {
+                    return Ok(Vec::new());
+                };
+                let issue = c.issue(&first.issue_id)?;
+                let claim = c.session_claim(&first.issue_id)?;
+                crate::run_status::inspect_history(env, c, records, issue.state, claim.as_ref(), true)
             })?;
             Ok(to_value(runs)?)
         }
