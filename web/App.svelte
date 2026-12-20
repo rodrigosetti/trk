@@ -62,9 +62,6 @@
   let viewSelection = $state.raw<{ name: string; ids: string[] }>();
   let viewError = $state('');
   const notifications = attentionNotifications();
-  let notifyOn = $state(false);
-  let notifyPending = $state(false);
-  let notifyMessage = $state('');
   let browserFilters = $state.raw<SavedFilters[]>([]);
   const tab = $derived.by((): Tab => {
     const value = route.get('tab');
@@ -259,8 +256,6 @@
     index = undefined;
     viewSelection = undefined;
     notifications.reset();
-    notifyOn = false;
-    notifyMessage = '';
     error = `Session ended. Run ${pairCommand} to pair again.`;
   }
 
@@ -271,6 +266,13 @@
       const session = token;
       // No activity on load, focus, reconnect, or programmatic clicks.
       if (!session || !event.isTrusted || document.hidden) return;
+      // Unlike wheel and touch pointerdown, click and eligible keydown run
+      // with browser user activation. Request before any asynchronous work.
+      if (identityVerified && actor
+          && (event.type === 'click' || (event instanceof KeyboardEvent && event.key !== 'Escape' && !event.repeat))
+          && navigator.userActivation?.isActive !== false) {
+        notifications.requestPermission();
+      }
       // Pointer clicks were already reported on pointerdown. Keep activation
       // without a pointer (e.g. assistive technology).
       if (event instanceof MouseEvent && event.type === 'click' && event.detail) return;
@@ -330,9 +332,7 @@
         }
         await follow(session, controller.signal, data => {
           if (controller.signal.aborted) return;
-          const failure = notifications.publish(actor, data, () => token === session && identityVerified && notifyOn);
-          if (failure) notifyMessage = failure;
-          notifyOn = notifications.enabled(actor);
+          if (actor) notifications.publish(data, () => token === session && identityVerified);
           snapshot = data;
           status = 'Live';
           delay = 500;
@@ -472,24 +472,6 @@
   function newIssue() {
     mode = undefined;
     start({ kind: 'create' });
-  }
-
-  async function toggleNotifications() {
-    if (!actor || status !== 'Live' || notifyPending) return;
-    if (notifyOn) {
-      notifications.disable();
-      notifyOn = false;
-      notifyMessage = '';
-      return;
-    }
-    const session = token;
-    notifyPending = true;
-    const message = await notifications.enable(actor, () => identityVerified && token === session);
-    if (token === session) {
-      notifyOn = notifications.enabled(actor);
-      notifyMessage = message;
-    }
-    notifyPending = false;
   }
 
   let returnFocus = '';
@@ -718,19 +700,6 @@
           <button class="secondary" onclick={() => mode = 'shortcuts'}>Shortcuts</button>
           <button class="secondary" aria-pressed={grouped} onclick={() => grouped = !grouped}>Group by epic</button>
         </nav>
-        {#if actor}
-          <div class="actions attention-settings">
-            <Help text="New attention items only.">
-              {#snippet children(description, trigger)}
-                <button {@attach trigger} class="inline" aria-pressed={notifyOn} aria-describedby={description} disabled={notifyPending || status !== 'Live'} onclick={toggleNotifications}>Desktop notifications</button>
-              {/snippet}
-            </Help>
-            <small role="status">
-              {notifyOn ? 'On for this tab' : 'Off for this tab'}
-              {#if notifyMessage}<span class="reason"> · {notifyMessage}</span>{/if}
-            </small>
-          </div>
-        {/if}
         {#if view}
           <div class="actions active-view">
             <b class="machine">@{view}</b><button class="inline" aria-label="Clear saved view" onclick={() => setFilter('view', '')}>Clear</button>

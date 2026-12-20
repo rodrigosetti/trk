@@ -9,7 +9,7 @@ import { createServer } from 'node:https';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, webkit } from 'playwright-core';
-import { exerciseEpicTab, exerciseNavigation } from './navigation-smoke.mjs';
+import { exerciseAttention, exerciseEpicTab, exerciseNavigation } from './navigation-smoke.mjs';
 
 const binary = resolve(process.argv[2]);
 const engine = process.argv.includes('--webkit') ? webkit : chromium;
@@ -37,6 +37,7 @@ const code = text => {
   return match[1];
 };
 const navigationOnly = process.argv.includes('--navigation');
+const attentionOnly = process.argv.includes('--attention');
 const rexOnly = process.argv.includes('--rex-launch');
 const longType = 'harbor_crossing_readiness_and_navigation_equipment_inspection';
 
@@ -257,6 +258,12 @@ limit = 1
     await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
   }
   const bearer = await pair(secret);
+  if (attentionOnly) {
+    await exerciseAttention({ page, context, cli, create, email, target });
+    assert.deepEqual(errors, []);
+    console.log(`PASS ${engine.name()} ${browser.version()}: attention membership, browser permission, notification clicks and reconnects`);
+    break smoke;
+  }
   if (rexOnly) {
     const next = scoped('Another inland run', 'inland');
     await exerciseRexLaunch(page, url, inland.id, next.id);
@@ -266,6 +273,8 @@ limit = 1
   }
   if (navigationOnly) {
     await exerciseNavigation({ page, context, target, cli, create, scoped, close, email, url, bearer, repository: blocked.repository });
+    await page.goto(url);
+    await exerciseAttention({ page, context, cli, create, email, target });
     await exerciseEpicTab({ page, target, cli, create, scoped, close, url, repository: blocked.repository });
     assert.deepEqual(errors, []);
     assert.deepEqual(readFileSync(tracker + '/config.toml'), config);
