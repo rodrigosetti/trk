@@ -102,20 +102,85 @@ impl Hello {
 // Close-delimited HTTP/1.0 on the validated home socket.
 fn request<T: DeserializeOwned>(
     stream: UnixStream,
-    route: &str,
+    route: &'static str,
     instance: Option<&str>,
 ) -> Result<T> {
-    exchange(stream, route, instance, &[], None, None)
+    exchange(stream, route, instance, &[], None, None).map_err(Error::from)
+}
+
+enum ExchangeError {
+    Io {
+        route: &'static str,
+        operation: &'static str,
+        kind: ErrorKind,
+    },
+    Protocol(Error),
+}
+
+impl ExchangeError {
+    fn disconnected(&self) -> bool {
+        matches!(
+            self,
+            Self::Io {
+                kind: ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted,
+                ..
+            }
+        )
+    }
+}
+
+impl From<Error> for ExchangeError {
+    fn from(error: Error) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+impl From<ExchangeError> for Error {
+    fn from(error: ExchangeError) -> Self {
+        let disconnected = error.disconnected();
+        match error {
+            ExchangeError::Protocol(error) => error,
+            ExchangeError::Io {
+                route,
+                operation,
+                kind,
+            } => {
+                // Unix socket read/write timeouts may arrive as EAGAIN.
+                let message = if kind == ErrorKind::TimedOut
+                    || (kind == ErrorKind::WouldBlock && matches!(operation, "read" | "write"))
+                {
+                    "tracker connection timed out"
+                } else if disconnected {
+                    "lost connection to the tracking service"
+                } else {
+                    "tracking service connection failed"
+                };
+                Error::new(Code::Busy, format!("{message} ({operation} /api/v1/{route}: {kind:?})"))
+                    .with_detail("route", route)
+                    .with_detail("operation", operation)
+                    .with_detail("io_kind", format!("{kind:?}"))
+                    .with_hint("Check `trk server status` and `trk server logs`; inspect the issue and history before repeating a write.")
+            }
+        }
+    }
 }
 
 fn exchange<T: DeserializeOwned>(
     mut stream: UnixStream,
-    route: &str,
+    route: &'static str,
     instance: Option<&str>,
     body: &[u8],
     token: Option<&str>,
     key: Option<Uuid>,
-) -> Result<T> {
+) -> std::result::Result<T, ExchangeError> {
+    let io = |operation, kind| ExchangeError::Io {
+        route,
+        operation,
+        kind,
+    };
     let timeout = if token.is_some() {
         // Runtime requests include bounded dashboard waits up to five minutes.
         Duration::from_secs(315)
@@ -123,49 +188,59 @@ fn exchange<T: DeserializeOwned>(
         TIMEOUT
     };
     let deadline = Instant::now() + timeout;
-    stream.set_write_timeout(Some(TIMEOUT))?;
     // Set both options before sending. Darwin can reject setsockopt once
     // the peer has closed, even when the complete response is buffered.
-    stream.set_read_timeout(Some(timeout))?;
-    let method = if instance.is_some() { "POST" } else { "GET" };
-    write!(
-        stream,
-        "{method} /api/v1/{route} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
-        body.len()
-    )?;
-    if let Some(id) = instance {
-        write!(stream, "If-Match: \"{id}\"\r\n")?;
-    }
-    if let Some(token) = token {
-        write!(stream, "Authorization: Bearer {token}\r\n")?;
-    }
-    if let Some(key) = key {
-        write!(stream, "Idempotency-Key: {key}\r\n")?;
-    }
-    stream.write_all(b"\r\n")?;
-    stream.write_all(body)?;
+    stream
+        .set_write_timeout(Some(TIMEOUT))
+        .and_then(|()| stream.set_read_timeout(Some(timeout)))
+        .map_err(|error| io("configure", error.kind()))?;
+    (|| -> std::io::Result<()> {
+        let method = if instance.is_some() { "POST" } else { "GET" };
+        write!(
+            stream,
+            "{method} /api/v1/{route} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )?;
+        if let Some(id) = instance {
+            write!(stream, "If-Match: \"{id}\"\r\n")?;
+        }
+        if let Some(token) = token {
+            write!(stream, "Authorization: Bearer {token}\r\n")?;
+        }
+        if let Some(key) = key {
+            write!(stream, "Idempotency-Key: {key}\r\n")?;
+        }
+        stream.write_all(b"\r\n")?;
+        stream.write_all(body)
+    })()
+    .map_err(|error| io("write", error.kind()))?;
     let mut buf = Vec::new();
     let mut chunk = [0; 8192];
-    let invalid = || incompatible("unexpected or obsolete private API response");
+    let invalid = || incompatible("unexpected or obsolete private API response").into();
     loop {
-        if Instant::now() >= deadline || (token.is_none() && buf.len() >= chunk.len()) {
+        if Instant::now() >= deadline {
+            return Err(io("read", ErrorKind::TimedOut));
+        }
+        if token.is_none() && buf.len() >= chunk.len() {
             return Err(invalid());
         }
-        let n = stream.read(&mut chunk)?;
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|error| io("read", error.kind()))?;
         if n == 0 {
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
     }
     let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err(Error::Io(ErrorKind::UnexpectedEof.into()));
+        return Err(io("read", ErrorKind::UnexpectedEof));
     };
     if !buf.starts_with(b"HTTP/1.0 200 ") {
         return Err(invalid());
     }
     serde_json::from_slice(&buf[end + 4..]).map_err(|e| {
         if e.is_eof() {
-            Error::Io(ErrorKind::UnexpectedEof.into())
+            io("read", ErrorKind::UnexpectedEof)
         } else {
             invalid()
         }

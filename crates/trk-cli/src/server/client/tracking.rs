@@ -1,15 +1,13 @@
 //! A cold request bootstraps the service. Once a listener answers, never
 //! switch transports or owners, even after a lost response.
-use std::io::ErrorKind;
-
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use trk_app::tracking::runtime::{Action, Context, Projection, Query};
 use trk_app::tracking::{Caller, Change, Read, queries};
-use trk_core::{Code, Error, Result};
+use trk_core::{Error, Result};
 use uuid::Uuid;
 
-use super::{Client, exchange, incompatible, socket};
+use super::{Client, ExchangeError, exchange, incompatible, socket};
 use crate::env::Env;
 use crate::render::Out;
 use crate::server::terminal;
@@ -148,11 +146,18 @@ pub(in crate::server) fn send_to<T: DeserializeOwned>(
             })?,
         ),
     };
-    let mut attempt = || -> Result<Reply<T>> {
+    let mut attempt = || -> std::result::Result<Reply<T>, ExchangeError> {
         let instance = Some(client.hello.instance.as_str());
-        let context = serde_json::to_vec(&caller)?;
+        let connect = |route| {
+            socket::connect(&client.dir).map_err(|error| ExchangeError::Io {
+                route,
+                operation: "connect",
+                kind: error.kind(),
+            })
+        };
+        let context = serde_json::to_vec(&caller).map_err(Error::from)?;
         let Grant { token, generation } = exchange(
-            socket::connect(&client.dir)?,
+            connect("tracking/session")?,
             "tracking/session",
             instance,
             &context,
@@ -161,41 +166,20 @@ pub(in crate::server) fn send_to<T: DeserializeOwned>(
         )?;
         if let Some(run) = &mut caller.authority {
             if generation.is_none() || (run.generation.is_some() && run.generation != generation) {
-                return Err(incompatible("invalid run generation"));
+                return Err(incompatible("invalid run generation").into());
             }
             run.generation = generation;
         }
         if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(incompatible("invalid private session"));
+            return Err(incompatible("invalid private session").into());
         }
-        exchange(
-            socket::connect(&client.dir)?,
-            route,
-            instance,
-            &body,
-            Some(&token),
-            key,
-        )
+        exchange(connect(route)?, route, instance, &body, Some(&token), key)
     };
     // Only a transport disconnect is retryable. Keep the original key and
     // exact input; the transaction journal fences duplicate external effects.
     let reply = match attempt() {
-        Err(Error::Io(e))
-            if matches!(
-                e.kind(),
-                ErrorKind::BrokenPipe
-                    | ErrorKind::UnexpectedEof
-                    | ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted
-            ) =>
-        {
-            attempt()
-        }
+        Err(error) if error.disconnected() => attempt(),
         result => result,
     };
-    reply.map_err(|err| match err {
-        Error::Io(_) => Error::new(Code::Busy, "lost connection to the tracking service")
-            .with_hint("Check `trk server status` and `trk server logs`; inspect the issue and history before repeating a write."),
-        other => other,
-    })?.map_err(Error::Coded)
+    reply?.map_err(Error::Coded)
 }
