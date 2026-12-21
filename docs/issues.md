@@ -35,9 +35,19 @@ does not establish a global catalog default.
 
 ## Quick start
 
-After [setup](introduction.md#install-and-open-trk), check your tracker and
-identity with `trk whoami --json`. The following examples show the CLI path;
-they use the standard issue types. You don't need an agent launcher.
+After [installing the executable](install-upgrade.md), initialize a fresh
+tracker once. This human walkthrough needs neither Git nor an agent launcher.
+If you have old project databases, use the [offline import procedure](install-upgrade.md#planning-an-offline-import)
+instead of pointing `TRK_HOME` at them. `trk install` does not import them.
+
+```sh
+trk install
+trk whoami --compact --json
+```
+
+Check `data.home` and `data.actor`. If the actor is null, set `email` under
+`[user]` in the tracker home's `config.toml` to your own email before writing.
+Agents use their own agent identity, not the configured human fallback.
 
 Start with independent research. In a standard installation, omitting `--repo`
 selects `research` even inside Git:
