@@ -50,25 +50,15 @@ async fn history(
     Path(id): Path<String>,
     Extension(Access(session)): Extension<Access>,
 ) -> Result<Response, Failure> {
-    service.call(move |r| {
-        let env = r.snapshot_env()?;
-        r.store.read(None, |c| {
-            #[derive(Serialize)]
-            struct History { runs: Vec<run_status::RunStatus>, current: Option<Value>, can_wait: bool }
-            let issue = c.issue(&c.resolve_id(&id)?)?;
-            let claim = c.session_claim(&id)?;
-            let may_wait = session.as_ref().is_some_and(|s| can_wait(&s.principal, &id, issue.state, claim.as_ref().filter(|x| x.released_at.is_none())));
-            let mut current = None;
-            let mut runs = Vec::new();
-            for record in c.run_history(&id)? {
-                let selected = claim.as_ref().is_some_and(|x| x.run_id.as_ref() == Some(&record.id)
-                    && x.authority_generation == Some(record.authority_generation) && record.ended_at.is_none());
-                // Don't repeatedly probe historical terminals on every SSE frame.
-                let status = run_status::inspect_with_probes(&env, c, record, selected, None)?;
-                if selected && (status.claim_authority == "claimed" || status.waiting.is_some())
-                    && matches!(status.record.phase.as_str(), "started" | "waiting") {
-                    let wait_id = status.waiting.as_ref().and_then(|w| w.accepted.as_ref()).map(|w| &w.wait_id);
-                    current = Some(json!({"run_id":status.record.id, "generation":status.record.authority_generation, "wait_id":wait_id}));
+    service
+        .call(move |r| {
+            let env = r.snapshot_env()?;
+            r.store.read(None, |c| {
+                #[derive(Serialize)]
+                struct History {
+                    runs: Vec<run_status::RunStatus>,
+                    current: Option<Value>,
+                    can_wait: bool,
                 }
                 let issue = c.issue(&c.resolve_id(&id)?)?;
                 let claim = c.session_claim(&id)?;

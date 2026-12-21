@@ -122,7 +122,18 @@ pub(crate) fn inspect_history(
         .zip(history)
         .map(|(record, retained)| {
             let probe = probe_history || claim.is_some_and(|claim| is_session(&record, claim));
-            inspect_record(env, c, record, state, claim, retained, probe)
+            inspect_record(
+                env,
+                c,
+                record,
+                state,
+                claim,
+                retained,
+                InspectOptions {
+                    probe,
+                    schedule: None,
+                },
+            )
         })
         .collect()
 }
@@ -147,31 +158,57 @@ pub(crate) fn inspect_with_probes(
     schedule: Option<&CheckSchedule>,
 ) -> Result<RunStatus> {
     let issue = c.issue(&record.issue_id)?;
-    let session = c.session_claim(&record.issue_id)?.filter(|claim| {
-        record.ended_at.is_none()
-            && claim.run_id.as_deref() == Some(record.id.as_str())
-            && claim.authority_generation == Some(record.authority_generation)
-            && claim.actor == record.actor
-    });
-    let claim_authority = match session
-        .as_ref()
-        .filter(|claim| issue.state == State::Claimed && claim.released_at.is_none())
-    {
-        Some(claim)
-            if claim.lease_until.as_deref().is_some_and(|until| {
-                until.parse::<jiff::Timestamp>().is_ok_and(|until| {
-                    c.ts()
-                        .parse::<jiff::Timestamp>()
-                        .is_ok_and(|now| until <= now)
-                })
-            }) =>
-        {
-            "expired"
-        }
-        Some(_) => "claimed",
-        None => "none",
-    };
-    let waiting = if issue.state == State::Waiting && session.is_some() {
+    let claim = c.session_claim(&record.issue_id)?;
+    let mut retained = RetainedHistory::default();
+    read_retained_history(
+        c,
+        &record.issue_id,
+        |id| (id == record.id.as_str()).then_some(0),
+        std::slice::from_mut(&mut retained),
+    )?;
+    inspect_record(
+        env,
+        c,
+        record,
+        issue.state,
+        claim.as_ref(),
+        retained,
+        InspectOptions { probe, schedule },
+    )
+}
+
+struct InspectOptions<'a> {
+    probe: bool,
+    schedule: Option<&'a CheckSchedule>,
+}
+
+fn inspect_record(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    record: RunRecord,
+    state: State,
+    claim: Option<&Claim>,
+    retained: RetainedHistory,
+    InspectOptions { probe, schedule }: InspectOptions<'_>,
+) -> Result<RunStatus> {
+    let session = claim.filter(|claim| is_session(&record, claim) && claim.actor == record.actor);
+    let claim_authority =
+        match session.filter(|claim| state == State::Claimed && claim.released_at.is_none()) {
+            Some(claim)
+                if claim.lease_until.as_deref().is_some_and(|until| {
+                    until.parse::<jiff::Timestamp>().is_ok_and(|until| {
+                        c.ts()
+                            .parse::<jiff::Timestamp>()
+                            .is_ok_and(|now| until <= now)
+                    })
+                }) =>
+            {
+                "expired"
+            }
+            Some(_) => "claimed",
+            None => "none",
+        };
+    let waiting = if state == State::Waiting && session.is_some() {
         match schedule {
             Some(schedule) => schedule.waiting.get(record.issue_id.as_str()).cloned(),
             None => c.check_schedule()?.waiting.remove(record.issue_id.as_str()),
