@@ -158,6 +158,15 @@ pub(crate) fn serve_request() {
             // Another process may have started the listener after discovery.
             return super::client::tracking::send_to(client, &mut { caller }, &request);
         }
+        // An online preview admits its own read-only SQLite backup. The
+        // offline admission probe may need raw locks that conflict with WAL
+        // writers, even though the running installation has a safe read view.
+        if owner.is_some()
+            && matches!(&request, Request::Read(Read::Runtime(query))
+                if matches!(**query, trk_app::tracking::runtime::Query::Preview(_)))
+        {
+            return execute(env, caller, request, false);
+        }
         let demand = owner.is_none() && demand_start(&request);
         let start = crate::commands::show_snapshot::inspect(&env.loc.home.db, |conn| {
             if !demand {

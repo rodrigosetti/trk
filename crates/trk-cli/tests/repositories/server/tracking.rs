@@ -227,6 +227,34 @@ fn managed_tracking_does_not_wait_for_dashboard_probes() {
 }
 
 #[test]
+fn managed_full_preview_reads_committed_state_during_wal_write() {
+    let e = writes::setup();
+    let (store, run) = writes::managed(&e);
+    let (_server, _) = serve(&e);
+    let writer = rusqlite::Connection::open(e.root.join("tracker/trk.db")).unwrap();
+    writer
+        .execute_batch(
+            "BEGIN IMMEDIATE;
+             UPDATE issue SET title = 'Uncommitted title' WHERE id = '00002';",
+        )
+        .unwrap();
+
+    let preview = e
+        .cli(&e.root)
+        .env("TRK_ACTOR", "agent:omp:managed")
+        .env("TRK_RUN_ID", &run)
+        .args(["run", "00002", "--dry-run", "--full"])
+        .output()
+        .unwrap();
+    assert_eq!(data(&preview)["issue"]["title"], "Unrelated");
+
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(e.trk(&e.root, &["runs", "00002"]), json!([]));
+    assert_eq!(e.trk(&e.root, &["show", "00002"])["state"], "open");
+    assert!(store.read(None, |c| c.executions()).unwrap().is_empty());
+}
+
+#[test]
 fn client_recovers_a_lost_commit_response_without_a_second_note() {
     let e = writes::setup();
     let (_server, _) = serve(&e);
