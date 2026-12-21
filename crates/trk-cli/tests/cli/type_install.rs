@@ -83,6 +83,7 @@ fn install_compositions_share_embedded_routes_with_distinct_landings() {
 fn install_lists_compositions_outside_a_project_without_writing() {
     let e = Env {
         dir: support::FixtureDir::new(tempfile::tempdir().unwrap()),
+        path: None,
     };
     std::fs::create_dir(e.repo()).unwrap();
     assert_eq!(

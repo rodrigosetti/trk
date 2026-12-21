@@ -78,7 +78,14 @@ pub(super) fn read(env: &Env, store: &Store, request: Read) -> Result<Value> {
                 };
                 let issue = c.issue(&first.issue_id)?;
                 let claim = c.session_claim(&first.issue_id)?;
-                crate::run_status::inspect_history(env, c, records, issue.state, claim.as_ref(), true)
+                crate::run_status::inspect_history(
+                    env,
+                    c,
+                    records,
+                    issue.state,
+                    claim.as_ref(),
+                    true,
+                )
             })?;
             Ok(to_value(runs)?)
         }

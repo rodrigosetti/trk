@@ -294,11 +294,7 @@ fn cli_and_web_keep_run_history_attributed_across_claim_changes() {
         }
         assert_eq!(
             row["terminal_presence"],
-            if index == 2 {
-                json!(true)
-            } else {
-                Value::Null
-            }
+            if index == 2 { json!(true) } else { Value::Null }
         );
     }
     assert_eq!(cli.as_array().unwrap().len(), 3);

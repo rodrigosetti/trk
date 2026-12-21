@@ -173,6 +173,7 @@ fn local_host() -> String {
 
 struct Env {
     dir: support::FixtureDir,
+    path: Option<std::ffi::OsString>,
 }
 
 impl Env {
@@ -307,7 +308,7 @@ impl Env {
                     .success()
             );
         }
-        let e = Env { dir };
+        let e = Env { dir, path: None };
         if minimal {
             e.ok(&["install", "--minimal"]);
         } else {
@@ -335,6 +336,9 @@ impl Env {
 
     fn std_cmd(&self) -> StdCommand {
         let mut c = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
+        if let Some(path) = &self.path {
+            c.env("PATH", path);
+        }
         self.dir
             .bind(&mut c)
             .current_dir(self.repo())

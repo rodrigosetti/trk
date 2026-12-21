@@ -17,8 +17,45 @@ fn digest(mut value: Value) -> String {
     format!("sha256:{}", hash(&serde_json::to_vec(&value).unwrap()))
 }
 
+fn publication_env() -> Env {
+    let mut env = Env::new();
+    // Exercise ambient filters even on hosts without Git LFS.
+    let home = env.dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[filter \"lfs\"]\nrequired = true\n",
+    )
+    .unwrap();
+
+    // Review clears GIT_* before spawning Git. Set the config boundary at
+    // exec instead, leaving the checkout's own config visible to the probe.
+    let bin = env.dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let wrapper = bin.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+PATH=${PATH#*:}
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    env.path = Some(
+        std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap(),
+    );
+    env
+}
+
 fn git(root: &Path, args: &[&str]) -> String {
     let out = StdCommand::new("git")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .current_dir(root)
         .args([
             "-c",
@@ -252,8 +289,9 @@ fn seed_history(env: &Env, root: &Path, tracker: &Path) {
 
 impl Fixture {
     fn new() -> Self {
-        let env = Env::new();
-        let root = project(env.dir.path(), "legacy-publication", true);
+        let env = publication_env();
+        let root = project(env.dir.path(), "legacy-publication", false);
+        git(&root, &["init", "-q", "-b", "main"]);
         let tracker = root.join(".trk");
         seed_history(&env, &root, &tracker);
 
@@ -384,6 +422,22 @@ fn reviewed_terminal_attempts_archive_without_replay_and_detect_boundary_drift()
 #[test]
 fn review_rejects_swapped_or_incomplete_history_and_unexpected_files() {
     let mut f = Fixture::new();
+    git(
+        &f.root,
+        &["config", "--local", "filter.unsafe.clean", "cat"],
+    );
+    let filtered = f.plan("checkout-filter");
+    assert_eq!(filtered["status"], "inspection_only");
+    assert!(
+        filtered["blockers"]
+            .to_string()
+            .contains("cannot inspect checkout with configured filters"),
+        "{filtered}"
+    );
+    git(
+        &f.root,
+        &["config", "--local", "--unset", "filter.unsafe.clean"],
+    );
     f.manifest["entries"][0]["later_wait_id"] = json!(ANOTHER);
     assert!(
         f.plan("different-receipt")["blockers"]

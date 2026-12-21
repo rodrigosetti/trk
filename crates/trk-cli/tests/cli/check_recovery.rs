@@ -307,11 +307,23 @@ fn watcher_release_contention(permanent: bool) {
         "the writer lock must prevent result persistence"
     );
     if permanent {
+        // The first execution cleanup attempt has failed. Two retries and
+        // all three coordinator attempts remain, each series backing off
+        // 100 + 200 ms. Joining an in-flight heartbeat, unregistering and
+        // recording the fatal error can each cost another busy timeout.
+        let busy_ms: u64 = store
+            .conn()
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .unwrap();
+        let cleanup_ms = (2 + 3) * busy_ms + 2 * (100 + 200);
+        let shutdown_ms = cleanup_ms + 3 * busy_ms;
+        // SQLite counts time slept, not scheduler or process overhead.
+        let deadline_secs = shutdown_ms.div_ceil(1000) + 10;
         let mut status = None;
         recovery_wait_until(
             &e,
             "the watcher to exit after bounded cleanup retries",
-            40,
+            deadline_secs,
             || {
                 status = watcher.child.try_wait().unwrap();
                 status.is_some()
@@ -324,10 +336,9 @@ fn watcher_release_contention(permanent: bool) {
             "fatal cleanup must preserve the ownership-retention error:\n{output}"
         );
         store.conn().execute_batch("ROLLBACK").unwrap();
-        assert_eq!(
-            e.ok(&["whoami"])["queue_running"]["pid"],
-            watcher.child.id()
-        );
+        let retained = e.ok(&["whoami"]);
+        assert_eq!(retained["queue_running"]["pid"], watcher.child.id());
+        assert_eq!(retained["queue_executions"][0]["attempt_id"], attempt);
         // Recover the dead owner, but never replay an attempt with uncertain side effects.
         assert_eq!(
             e.ok(&["queue", "run", &id])["results"][0]["result"],
@@ -358,7 +369,9 @@ fn watcher_release_contention(permanent: bool) {
         std::fs::read_to_string(e.repo().join("executions")).unwrap(),
         "executed\n"
     );
-    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
+    let recovered = e.ok(&["whoami"]);
+    assert_eq!(recovered["queue_running"], Value::Null);
+    assert_eq!(recovered["queue_executions"], json!([]));
 }
 
 #[test]
