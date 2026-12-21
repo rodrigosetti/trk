@@ -88,15 +88,41 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await page.getByRole('button', { name: 'Reverse' }).click();
   assert.equal(await first.locator('.meta-type').textContent(), 'research');
   await sort.selectOption('default');
+  await page.locator('#work-status').click();
+  await panel.getByRole('button', { name: /^All statuses/ }).click();
+  await panel.getByRole('button', { name: 'Done' }).click();
+  const epicBadge = id => row(id).locator('.meta-epic');
+  const closed = page.locator('.board .closed');
+  await epicBadge(right).getByText(epic, { exact: true }).waitFor();
+  await epicBadge(done).getByText(epic, { exact: true }).waitFor();
   const group = page.getByRole('button', { name: 'Group by epic' });
   await group.click();
   const bucket = page.locator('.blocked').getByRole('button', { name: /keyboard-work 2\/4/ });
+  await bucket.locator('.meta-epic').getByText(epic, { exact: true }).waitFor();
+  await page.locator('.blocked h3').getByRole('button', { name: /^No epic/ }).waitFor();
+  assert.equal(await epicBadge(root).count(), 0);
+  assert.equal(await epicBadge(right).count(), 0);
+  assert.equal(await epicBadge(left).count(), 0);
+  for (const id of [done, abandoned]) {
+    await closed.locator(`[data-id="${id}"] .meta-epic`).getByText(epic, { exact: true }).waitFor();
+  }
+  assert.deepEqual(await row(right).locator('.metadata > span').evaluateAll(badges =>
+    badges.map(badge => badge.textContent.trim())), [typeName, 'boarding', 'harbor']);
+  await row(right).locator('..').getByRole('link', { name: '#' + shared, exact: true }).waitFor();
   await bucket.press('Enter');
   await row(root).waitFor({ state: 'hidden' });
   await row(left).waitFor();
   await bucket.press('Enter');
   await row(root).waitFor();
+  await row(right).click();
+  await aside.locator('.meta-epic').getByText(epic, { exact: true }).waitFor();
+  await key('Escape');
+  await heading('Recent activity').waitFor();
   await group.click();
+  for (const id of [root, right, done, abandoned]) {
+    await epicBadge(id).getByText(epic, { exact: true }).waitFor();
+  }
+  await page.getByRole('button', { name: 'Remove Status: All' }).click();
 
   // Empty and nonempty epics are browsable, including closed/abandoned members.
   await key('e');
