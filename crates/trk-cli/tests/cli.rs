@@ -813,6 +813,12 @@ impl CheckRunner {
         assert!(check_signal(i64::from(self.child.id()), signal));
     }
 
+    fn kill_group(&mut self) {
+        // The unreaped leader pins this fixture's group ID.
+        assert!(self.child.try_wait().unwrap().is_none());
+        assert!(check_signal(-i64::from(self.child.id()), "-KILL"));
+    }
+
     fn wait(&mut self) -> std::process::ExitStatus {
         let mut status = None;
         check_wait_until("the check runner to exit", || {
@@ -828,8 +834,9 @@ impl Drop for CheckRunner {
         if !matches!(self.child.try_wait(), Ok(None)) {
             return;
         }
-        // Let the CLI shut down and reap its own children before escalation.
-        check_signal(i64::from(self.child.id()), "-TERM");
+        // A CLI proxy and its request executor can share the group. Give both
+        // a chance to stop before reaping the group leader.
+        check_signal(-i64::from(self.child.id()), "-TERM");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
         while std::time::Instant::now() < deadline {
             if !matches!(self.child.try_wait(), Ok(None)) {

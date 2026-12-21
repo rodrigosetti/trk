@@ -966,7 +966,7 @@ fn worker_crash_before_launcher_recovers_only_the_dead_reservation() {
     let wrapper = bin.join("git");
     std::fs::write(
         &wrapper,
-        "#!/bin/sh\nif [ \"$3\" = worktree ] && [ \"$4\" = add ]; then\n  touch \"$WORKER_PREPARING\"\n  while :; do sleep 0.02; done\nfi\nexec \"$WORKER_REAL_GIT\" \"$@\"\n",
+        "#!/bin/sh\nif [ \"$3\" = worktree ] && [ \"$4\" = add ]; then\n  printf '%s\\n' \"$$\" > \"$WORKER_PREPARING\"\n  while :; do sleep 0.02; done\nfi\nexec \"$WORKER_REAL_GIT\" \"$@\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -984,7 +984,13 @@ fn worker_crash_before_launcher_recovers_only_the_dead_reservation() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let mut runner = CheckRunner::spawn_command(&e, command);
-    check_wait_until("worker reservation before launch", || preparing.exists());
+    let mut git_pid = None;
+    check_wait_until("worker reservation before launch", || {
+        git_pid = std::fs::read_to_string(&preparing)
+            .ok()
+            .and_then(|pid| pid.trim().parse().ok());
+        git_pid.is_some()
+    });
     let preview = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
     assert_tick(&preview, "bugs", 1, 1, true);
     assert_eq!(preview["attempts"][0]["phase"], "reserved");
@@ -1015,9 +1021,13 @@ fn worker_crash_before_launcher_recovers_only_the_dead_reservation() {
     });
     e.ok(&["server", "stop"]);
     assert_eq!(worker_status(&e, "bugs")["attempts"][0]["id"], previous);
-    runner.signal("-KILL");
-    runner.wait();
-    drop(runner);
+    let preparer = preview["attempts"][0]["pid"].as_i64().unwrap();
+    let owned = fixture_process::capture(&[preparer, git_pid.unwrap()]);
+    // The reservation belongs to the request executor, not necessarily the
+    // CLI proxy. Crash the whole owned group before releasing its leader PID.
+    runner.kill_group();
+    assert!(!runner.wait().success());
+    fixture_process::assert_exited(&owned);
     let dead_preview = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
     assert_tick(&dead_preview, "bugs", 1, 1, true);
     assert_results(&dead_preview, &[]);
