@@ -298,13 +298,14 @@ pub(crate) fn inspect<T>(source: &Path, read: impl Fn(&Connection) -> Result<T>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trk_core::StoreOpts;
 
     #[test]
     fn online_backup_reports_busy_when_no_read_view_is_available() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.db");
         let destination = dir.path().join("snapshot.db");
-        drop(Store::install(&source, Default::default()).unwrap());
+        drop(Store::install(&source, StoreOpts::default()).unwrap());
         let writer = Connection::open(&source).unwrap();
         writer
             .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")

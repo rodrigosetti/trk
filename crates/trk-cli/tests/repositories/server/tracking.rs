@@ -251,7 +251,15 @@ fn managed_full_preview_reads_committed_state_during_wal_write() {
     writer.execute_batch("ROLLBACK").unwrap();
     assert_eq!(e.trk(&e.root, &["runs", "00002"]), json!([]));
     assert_eq!(e.trk(&e.root, &["show", "00002"])["state"], "open");
-    assert!(store.read(None, |c| c.executions()).unwrap().is_empty());
+    store
+        .read(None, |c| {
+            assert_eq!(
+                c.executions()?,
+                Vec::<trk_core::execution::Execution>::new()
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
