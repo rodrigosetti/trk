@@ -11,12 +11,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
+
+mod support;
+
+#[path = "support/process.rs"]
+mod fixture_process;
+
 #[path = "repositories/server.rs"]
 mod server;
 
 struct Fixture {
     root: PathBuf,
-    _dir: tempfile::TempDir,
+    dir: support::FixtureDir,
 }
 
 impl Fixture {
@@ -25,10 +31,10 @@ impl Fixture {
     }
 
     fn installed(args: &[&str]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = support::FixtureDir::new(tempfile::tempdir().unwrap());
         let root = dir.path().canonicalize().unwrap();
         fs::create_dir(root.join("home")).unwrap();
-        let fixture = Self { root, _dir: dir };
+        let fixture = Self { root, dir };
         fixture.trk(&fixture.root, args);
         fixture
     }
@@ -45,6 +51,7 @@ impl Fixture {
             .env("GIT_CEILING_DIRECTORIES", self.root.parent().unwrap())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(cwd);
+        self.dir.bind(&mut command);
         command
     }
 

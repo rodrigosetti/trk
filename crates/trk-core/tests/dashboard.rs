@@ -1456,6 +1456,7 @@ fn worker_content_changes_etag_except_supervisor_heartbeat() {
             decision: "empty".into(),
             issues: Vec::new(),
             error: None,
+            release_backoff: None,
         },
         attempts: Vec::new(),
         supervisor: Some(QueueSupervisor {

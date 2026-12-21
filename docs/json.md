@@ -9,9 +9,10 @@ view of the same command result, not a separate query.
 This chapter covers ordinary CLI command results, not every invocation with
 `--json`. These paths do not produce the success envelope:
 
-- `trk dashboard --no-open` or `--tailscale` opts into the [web console](install-upgrade.md#try-the-web-dashboard)
-  even with redirected stdout. It prints a URL, not JSON. Omit both
-  for JSON snapshots or long polling.
+- `trk dashboard` opens the [web dashboard](dashboard.md) in an interactive
+  terminal. `--no-open` and `--tailscale` select the dashboard even with
+  redirected stdout and print a URL, not JSON. Use `trk dashboard --json`
+  for a snapshot.
 - `trk graph` writes raw SVG to stdout, or writes the image to `-o PATH`
   with empty stdout. Graph rendering diagnostics go to stderr.
 - `trk queue run --watch` prints human-readable progress lines as conditions
@@ -250,7 +251,7 @@ inspection only. `available` respects both the worker and installation limits.
 | `intent` | `configured` before opt-in, `paused` when explicitly disabled, `enabled` when opted in, or `unconfigured` without a definition. |
 | `status` | Observed `disabled`, `down`, `running`, `backoff`, `conflict` (legacy supervisor still owns admissions), or `unconfigured`; intent and liveness are separate. |
 | `occupied`, `available`, `attempts` | Current durable capacity and outstanding attempts, including waiting and uncertain launches. Attempts retain their existing fields and add machine-readable `state` and operator `diagnostic`. |
-| `selection` | Read-only `{decision, issues, error}`. Decision is `full`, `no_match`, `view_limit`, `ready`, `invalid_query`, or `unconfigured`; issues are ordered IDs and error is null or the query diagnostic. |
+| `selection` | Read-only automatic selection. `issues` are ordered IDs and `error` is null or the query diagnostic. If a matching issue is deferred after release, `release_backoff` gives the first deferred `issue` and its `retry_at`. When backoff leaves nothing to admit, `decision` is `release_backoff`, not `no_match`. |
 | `last_dispatch` | Null before a real dispatch; otherwise `{at, decision, results}` retaining compact ordered `{issue, status, error}` outcomes (error is null on success), without launch data or briefings. Reads and dry-run do not overwrite it. |
 | `last_failure`, `supervisor`, `log_path`, `next_action` | Durable failure/retry details, live local server coordinator or null (independent of `queue.supervisor`), diagnostic log path, and operator recovery guidance. |
 

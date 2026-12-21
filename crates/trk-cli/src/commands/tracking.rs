@@ -37,9 +37,9 @@ pub(crate) fn execute(
     env.actor.clone_from(&caller.actor);
     env.caller = Some(caller);
     match request {
-        Request::Read(Read::Runtime(query)) => {
-            Ok(serde_json::to_value(super::runtime::query(&env, *query)?)?)
-        }
+        Request::Read(Read::Runtime(query)) => Ok(serde_json::to_value(super::runtime::query(
+            &env, *query, standalone,
+        )?)?),
         Request::Write {
             key,
             change: Change::Runtime(action),

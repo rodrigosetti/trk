@@ -368,7 +368,9 @@ dialog .pair { margin: auto; border: none; }
 .epic-list li { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; padding: .75rem 1rem; }
 .epic-list li + li { border-top: 1px solid var(--line); }
 .epic-list a { font-weight: 650; scroll-margin-top: 75px; }
-.epic-list p { flex-basis: 100%; margin: 0; }
+.epic-list details { flex-basis: 100%; min-width: 0; }
+.epic-list summary { width: fit-content; font-size: .88rem; }
+.epic-list details p { margin: .25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .epic-actions button { font-size: .85rem; padding: .3rem .55rem; }
 .epic-counts { margin-left: auto; color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
 .epic-archived { color: var(--amber); font-size: .85rem; font-weight: 600; }

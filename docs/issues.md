@@ -1,11 +1,10 @@
-# trk
+# Issues and CLI
 
-trk is a local issue tracker and agent launcher in one Rust binary. Humans and
-agents share one installation: `~/.trk` by default, or the directory selected by
-`TRK_HOME`. Its `trk.db` holds one issue graph across all your checkouts and
-work without a repository. Changing directories never switches databases.
-`trk run [ID]` starts an agent session through a named launcher profile (Rex,
-Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
+Use this chapter to track and inspect issues from a terminal. For initial
+setup and a first issue in the browser, see [Get started](introduction.md).
+The CLI and dashboard share one issue graph in `trk.db` under `~/.trk` (or
+`TRK_HOME`). Changing directories never switches databases. See
+[Design and state machine](design.md) for the model.
 
 An issue has a title, named text answers (or a legacy description), a required
 type, a priority, an optional difficulty, notes, tags, an optional epic, at most

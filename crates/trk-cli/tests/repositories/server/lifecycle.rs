@@ -2,18 +2,45 @@ use super::*;
 use std::io::Write;
 use std::os::unix::net::UnixListener;
 
-// Don't leave a detached owner behind even on an assertion failure.
-struct Cleanup<'a>(&'a Fixture);
-impl Drop for Cleanup<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.cli(&self.0.root).args(["server", "stop"]).output();
+#[test]
+fn fixture_drop_retires_only_its_own_detached_server() {
+    let control = Fixture::new();
+    let started = control.trk(&control.root, &["server", "start"]);
+    let control_pid = fixture_process::listener(&control.root.join("tracker"));
+    for unwind in [false, true] {
+        let e = Fixture::new();
+        // Start through automation rather than explicitly owning a server Child.
+        e.trk(&e.root, &["queue", "start", "--no-gc"]);
+        let status = e.trk(&e.root, &["server", "status"]);
+        assert_eq!(status["running"], true);
+        assert_ne!(status["origin"], started["origin"]);
+        let pid = fixture_process::listener(&e.root.join("tracker"));
+        let owned = fixture_process::capture(&[pid]);
+        let root = e.root.clone();
+        let retired = std::panic::catch_unwind(move || {
+            let _fixture = e;
+            assert!(!unwind, "exercise fixture assertion unwinding");
+        });
+        assert_eq!(retired.is_err(), unwind);
+        fixture_process::assert_exited(&owned);
+        assert!(!root.exists());
+        let origin = status["origin"].as_str().unwrap();
+        let addr = origin.strip_prefix("http://").unwrap();
+        assert!(std::net::TcpStream::connect(addr).is_err());
+        assert_eq!(control.trk(&control.root, &["server", "status"]), started);
+        assert_eq!(
+            fixture_process::listener(&control.root.join("tracker")),
+            control_pid
+        );
     }
+    let owned = fixture_process::capture(&[control_pid]);
+    drop(control);
+    fixture_process::assert_exited(&owned);
 }
 
 #[test]
 fn cold_dashboard_and_concurrent_starters_share_one_neutral_owner() {
     let e = writes::setup();
-    let _cleanup = Cleanup(&e);
     let offline = e.trk(&e.root, &["server", "status"]);
     assert_eq!(offline["running"], false);
     assert_eq!(
@@ -96,7 +123,6 @@ fn cold_dashboard_and_concurrent_starters_share_one_neutral_owner() {
 #[test]
 fn interrupted_start_and_stale_socket_after_reboot_are_recoverable() {
     let e = Fixture::new();
-    let _cleanup = Cleanup(&e);
     let dir = e.root.join("tracker/server");
     fs::create_dir(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();

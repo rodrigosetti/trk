@@ -253,6 +253,11 @@ fn serve(
         };
     }
     let mut hello = Hello::new(&env, mode)?;
+    // Pin a separate read-only connection for private grant issuance. Browser
+    // snapshots and coordinator work can block the Reader on host operations.
+    let authority = (mode == Mode::Local)
+        .then(|| Store::open_read_only(&env.loc.home.db, store.opts.clone()))
+        .transpose()?;
     let log = if mode == Mode::Local {
         let dir = socket
             .path
@@ -306,6 +311,7 @@ fn serve(
                             _ = interrupt.recv() => (),
                             _ = hangup.recv() => (),
                             () = stop.notified() => (),
+                            () = crate::fixture_lifetime::until_ended() => (),
                         }
                     };
                     tokio::pin!(shutdown);
@@ -323,7 +329,10 @@ fn serve(
                     };
                     let auth = Auth::new(host, mode, paired, service, hello.instance.clone());
                     hello.origin.clone_from(&auth.origin);
-                    let (private, api) = routes(&auth, reads, hello, stop.clone());
+                    let (mut private, api) = routes(&auth, reads, hello, stop.clone());
+                    if let Some(store) = authority {
+                        private = private.merge(tracking::router(auth.grants.clone(), store));
+                    }
                     let browser = assets().merge(api).merge(reads::terminal::router(auth.clone()));
                     if let Some(console) = console {
                         console.open(auth.pairing())?;
@@ -402,19 +411,16 @@ fn routes(auth: &Auth, reads: Router, hello: Hello, stop: Arc<Notify>) -> (Route
         .with_state(auth.clone())
         .merge(reads);
     let private = match auth.mode {
-        Mode::Local => bootstrap
-            .merge(api.clone())
-            .merge(tracking::router(auth.clone()))
-            .route(
-                "/api/v1/server/stop",
-                post(async move |body: axum::body::Bytes| {
-                    if !body.is_empty() {
-                        return Err(axum::http::StatusCode::BAD_REQUEST);
-                    }
-                    stop.notify_one();
-                    Ok(axum::Json(instance))
-                }),
-            ),
+        Mode::Local => bootstrap.merge(api.clone()).route(
+            "/api/v1/server/stop",
+            post(async move |body: axum::body::Bytes| {
+                if !body.is_empty() {
+                    return Err(axum::http::StatusCode::BAD_REQUEST);
+                }
+                stop.notify_one();
+                Ok(axum::Json(instance))
+            }),
+        ),
         Mode::Tailscale => bootstrap,
     };
     (

@@ -9,6 +9,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 use trk_core::Store;
 use trk_core::error::{Code, Error, Result};
@@ -134,6 +135,29 @@ pub(crate) fn copy(source: &Path, destination: &Path) -> Result<()> {
     let physical = std::fs::canonicalize(source)?;
     let source = physical.as_path();
     SourceGuard::acquire(source, true)?.copy_to(source, destination)
+}
+
+/// Copy a running installation's committed view without freezing its WAL.
+pub(super) fn backup(source: &Path, destination: &Path) -> Result<()> {
+    let mut conn = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    // Validate and copy the same committed view. No retry can spin under
+    // continuous writes: step(-1) requests the entire backup at once.
+    let view = conn.transaction()?;
+    Store::validate_upgrade(&view, source)?;
+    let mut target = Connection::open(destination)?;
+    if !matches!(Backup::new(&view, &mut target)?.step(-1)?, StepResult::Done) {
+        return Err(Error::new(
+            Code::Busy,
+            format!(
+                "tracker is busy; cannot read a snapshot of {}",
+                source.display()
+            ),
+        )
+        .with_hint("retry after the tracker database becomes readable"));
+    }
+    view.commit()?;
+    Ok(())
 }
 
 /// Offline cutover must keep `SQLite` clients out until the last rename is
@@ -268,5 +292,31 @@ pub(crate) fn inspect<T>(source: &Path, read: impl Fn(&Connection) -> Result<T>)
         let conn = Connection::open(&database)?;
         Store::validate_upgrade(&conn, source)?;
         return read(&conn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trk_core::StoreOpts;
+
+    #[test]
+    fn online_backup_reports_busy_when_no_read_view_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.db");
+        let destination = dir.path().join("snapshot.db");
+        drop(Store::install(&source, StoreOpts::default()).unwrap());
+        let writer = Connection::open(&source).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+
+        let start = Instant::now();
+        let error = backup(&source, &destination).unwrap_err();
+        assert_eq!(error.code(), Code::Busy, "{error}");
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(!destination.exists());
+        writer.execute_batch("ROLLBACK").unwrap();
+        backup(&source, &destination).unwrap();
     }
 }

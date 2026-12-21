@@ -51,6 +51,52 @@ pub struct WorkerSelection {
     pub decision: String,
     pub issues: Vec<String>,
     pub error: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_backoff: Option<ReleaseBackoff>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReleaseBackoff {
+    pub issue: String,
+    pub retry_at: jiff::Timestamp,
+}
+
+const RELEASE_BACKOFF: jiff::SignedDuration = jiff::SignedDuration::from_secs(300);
+
+// An explicit release by the worker's own agent proves it ran, even when
+// it released before the launcher confirmed startup. Reaps, cancelled
+// reservations and operator recovery of uncertain launches do not qualify.
+pub(crate) const WORKER_RELEASED_AT: &str = "(
+    SELECT max(r.ended_at COLLATE trk_timestamp)
+    FROM run r
+    WHERE r.issue_id = i.id AND r.worker IS NOT NULL AND r.outcome = 'released'
+      AND r.ended_at COLLATE trk_timestamp > ?
+      AND EXISTS (
+          SELECT 1 FROM event e
+          WHERE e.issue_id = i.id AND e.op = 'release' AND e.at = r.ended_at
+            AND e.actor = r.actor AND json_extract(e.payload, '$.claim') = r.current_claim
+            AND json_extract(e.payload, '$.forced') = 0
+      )
+)";
+
+impl ReleaseBackoff {
+    pub(crate) fn cutoff(now: jiff::Timestamp) -> String {
+        now.checked_sub(RELEASE_BACKOFF)
+            .unwrap_or(jiff::Timestamp::MIN)
+            .to_string()
+    }
+
+    pub(crate) fn new(issue: String, released_at: &str) -> Result<Self> {
+        let at: jiff::Timestamp = released_at
+            .parse()
+            .map_err(|_| bad_args("invalid worker release timestamp"))?;
+        Ok(Self {
+            issue,
+            retry_at: at
+                .checked_add(RELEASE_BACKOFF)
+                .unwrap_or(jiff::Timestamp::MAX),
+        })
+    }
 }
 
 fn row_to_setting(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerSetting> {
@@ -311,7 +357,8 @@ impl Ctx<'_> {
     /// Check intent and reserve in the caller's same write transaction.
     ///
     /// # Errors
-    /// Propagates setting lookup and reservation errors. A disabled or full worker yields `None`.
+    /// Propagates setting lookup and reservation errors, or returns `Busy` for a
+    /// recently self-released issue. A disabled or full worker yields `None`.
     pub fn reserve_enabled_worker(
         &self,
         name: &str,
@@ -331,7 +378,24 @@ impl Ctx<'_> {
         if !enabled {
             return Ok(None);
         }
-        self.reserve_worker(name, slots, issue, opts)
+        let issue = self.resolve_id(issue)?;
+        let released_at: Option<String> = self.conn.query_row(
+            &format!("SELECT {WORKER_RELEASED_AT} FROM issue i WHERE i.id = ?"),
+            params![ReleaseBackoff::cutoff(self.now), issue],
+            |row| row.get(0),
+        )?;
+        if let Some(at) = released_at {
+            let backoff = ReleaseBackoff::new(issue, &at)?;
+            return Err(
+                Error::new(Code::Busy, "worker agent recently released this issue")
+                    .with_issue(&backoff.issue)
+                    .with_detail("release_backoff", serde_json::to_value(backoff)?)
+                    .with_hint(
+                        "wait for retry_at or deliberately start the ready issue with `trk run ID`",
+                    ),
+            );
+        }
+        self.reserve_worker(name, slots, &issue, opts)
     }
 
     /// Outstanding reservations and sessions, including waits and uncertain launches.

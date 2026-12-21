@@ -57,117 +57,8 @@ For actual replacement follow the [human cutover runbook](#human-cutover-runbook
 
 ### Try the web dashboard
 
-Use a build with `dashboard --no-open` and console generation 10
-(local API v1, OpenAPI 1.12.0, private protocol 4), using the current per-user SQLite **31** home and JSON schema
-14. Check `--version` against the candidate revision and `dashboard --help`
-for `--no-open`; older 0.1.0 builds are not equivalent. Use a current
-desktop browser. The executable includes the UI; no Node, separate frontend,
-extension or internet connection is needed to browse. Launching requires a
-configured [launcher and harness](launchers.md).
-
-1. Keep your coordinating CLI and `PATH` unchanged. Unpack the matching
-   archive separately and set `candidate` to the **absolute path** of its
-   `trk`. For a clean trial, use a subshell, set `HOME` to a new private
-   directory and `TRK_HOME="$HOME/.trk"`, export both and run
-   `"$candidate" install` once. Do not try a new executable on an older
-   installation; even a read can resume enabled automation.
-2. In a terminal run `"$candidate" dashboard` (optionally `--repo PATH`).
-   It starts the [local server](json.md#local-api) in the background if
-   needed, then exits. Inspect with `"$candidate" server status`. Stop
-   incompatible owners with their own binary's `server stop`, or Ctrl-C
-   in the original terminal for older foreground builds.
-3. Verify the printed `http://127.0.0.1:PORT/` address in the browser.
-   Paste the **separate one-use code** within 60 seconds. On a machine
-   without a desktop opener, use `"$candidate" dashboard --no-open` and
-   open the printed URL manually on that machine. Only the URL goes to
-   stdout. The code is shown only when stderr is a terminal. Don't log
-   terminal output or paste the code into a URL. A paired page can use
-   the [local write API](json.md#local-api) as the configured home user.
-   Reloading the paired tab keeps it connected while the session is valid.
-   Both dashboards require pairing after 24 hours without interaction, a
-   server restart or opening an independent tab. Background refresh and an
-   open event stream or terminal do not keep the session active. For a fresh
-   code, run the same command in another terminal.
-4. Look for **Live**. Filter by repository, epic, type, priority, status or
-   tag. Check several values to match **any** of them; different filters
-   apply together. Counts show matches under the other filters and search.
-   Choose **All** in a filter to clear that restriction, remove individual
-   labels, or **Reset filters** to return to active work. The board includes
-   closed issues in an epic or configured view by default; choose **All
-   statuses** to include them everywhere or **Active only** to hide them.
-   Repository selections limit epic choices to those with members in any
-   selected repository, including closed issues. Changing repositories drops
-   only epic selections that no longer apply.
-   Press `/` to search visible work, `j`/`k` to move and Enter
-   to inspect. `Ctrl`/`⌘`+`K` searches all issues and commands; enter `#` followed
-   by an exact ID to find it even when it's closed or outside your filters.
-   Press `?` for shortcuts. In issue detail, open **Dependency graph** to
-   explore prerequisites, dependents and unresolved blocker paths without
-   losing your work filters. `Esc` backs out of the graph or issue, and browser
-   Back retraces followed links. Open the **Epics** tab for installation-wide
-   descriptions and issue counts, including empty epics. Active counts include
-   open, claimed and waiting work, but not closed issues. **Show archived**
-   reveals archived epics. An epic link opens **Issues** with only that epic
-   selected, including closed history. Press `E` for the quick picker; the
-   filtered board shows progress and reports abandoned work separately.
-   **Saved views** runs your configured `@view` queries. Save a named set of
-   work filters in the browser to reopen it without changing trk configuration.
-   Filters narrow the work list without hiding graph edges. Issue URLs include the selection,
-   not authorization. Notes and history follow CLI changes; a disconnected
-   view retries and resyncs. After server restart use its new address.
-   To receive desktop alerts for new attention items, turn on **Desktop
-   notifications** and approve the browser prompt. Alerts link to the issue
-   and are enabled only for that tab; opening or reconnecting the tab does
-   not resend alerts for attention items it already showed.
-5. **Try writes in the disposable home first.** Check the paired identity.
-   If read-only, set `[user] email` in that home's `config.toml`, run
-   `"$candidate" server stop` and reopen. The launching shell's actor is
-   not the browser user. Changes are real and can make work eligible for
-   existing automation.
-   On **Epics**, use **New epic** to create a group for issues across checkouts.
-6. Use **New issue** with a repository filter active. Leave the checkout
-   blank to file independent work. For checkout work, review the primary
-   checkout's `.trk/config.toml` first: selecting a path trusts that file,
-   even if ignored, including executable instructions for later automation.
-   Choose **Trust and load**, check the primary path, type and named fields.
-   Preview, then confirm. Compare `"$candidate" show ID --json` and
-   `"$candidate" log ID --json` using the exact new ID.
-7. Try **Edit issue**, add a note, link or blocker, and claim and release
-   your own test issue. Only blockers closed as done count toward all/any.
-   Changing type replaces answers; copy any needed legacy text before
-   converting it. Closing as abandoned does not satisfy a blocker.
-8. **Recover without repeating a write.** A stale revision means someone
-   else changed the issue. Compare the current values with your draft,
-   reconcile differences and preview again. Reload the catalog if it changed.
-   If denied, check the paired user and current claim; there is no force
-   override here. If the reply was lost, keep the tab open and choose
-   **Retry same request**. Don't file again or repeat it through the CLI.
-   Reloading loses in-memory drafts and retry information. If the tab or
-   server is gone, inspect the list, issue and actor history before deciding
-   what remains; see [API recovery](json.md#sessions-and-writes).
-9. **Sessions:** on a ready issue, choose **Preview launch**, select a profile,
-   then **Check destination**. For Rex, review which named project session will
-   be created or reused. Review the primary checkout, workspace and landing
-   before trusting the plan. **Launch session**
-   starts real work. The resulting link selects this attempt even if a
-   later run replaces it. Sending text never restores a claim. Use **Resume
-   session** only to authorize the original live waiting agent to continue.
-   [Session controls](json.md#session-controls) require a paired human operator.
-   **Terminal** gives **shell-equivalent access** to the existing Rex pane
-   and scrollback. Pair only a device you trust with that access. Check
-   [supported versions](launchers.md#browser-terminal) and complete the
-   [terminal release check](development.md#terminal-release-check) in isolation
-   before cutover.
-10. **End the trial:** close the tab and run `"$candidate" server stop`.
-    This does not undo writes, disable automation or end launched sessions.
-    For a migrated home use [recovery](#recovery--rollback), not a binary swap.
-
-**Readiness evidence:** the [packaged browser trial](development.md#web-console)
-passed on macOS arm64 with Chrome 158 at 1200×840 and 340×680. It covered
-a clean install, missing opener, pairing, live CLI writes, offline resync,
-issue links, keyboard navigation, untrusted text and unchanged storage and
-automation on launch. Repeat it for the archive you plan to ship. This
-does not authorize a live binary replacement.
+See the [web dashboard](dashboard.md) for the video tour, pairing, issue
+triage and launch previews.
 
 ### Private HTTPS with Tailscale
 
@@ -320,8 +211,11 @@ For automatic skill upgrades, use the shell installer instead of this procedure.
 
 #### Source / Cargo installation
 
-From a human terminal in the reviewed checkout (Rust, Cargo, Git, tar and
-Python 3.9+), run:
+In a reviewed checkout, a **fresh** source install needs Git, Rust 1.89+ with
+Cargo, and a C toolchain. Run `cargo install --locked --path crates/trk-cli`,
+put Cargo’s bin directory on `PATH`, then [initialize once](#initialize-one-tracker).
+For a replacement, use the attended installer instead. It also needs tar and
+Python 3.9+. From a human terminal, run:
 
 ```sh
 ./install.sh

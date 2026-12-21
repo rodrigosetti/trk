@@ -1,6 +1,6 @@
 [book]
 title = "trk manual"
-description = "One local issue graph per user: track independent work, connect Git checkouts and launch agents."
+description = "A software factory in a single Rust binary. Track work across repositories, run coding agents and oversee checks and landing from the web dashboard or CLI."
 authors = ["Rodrigo Setti"]
 language = "en"
 src = "docs"

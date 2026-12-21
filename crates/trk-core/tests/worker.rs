@@ -1171,6 +1171,15 @@ fn supervised_reservations_refuse_disabled_workers_but_explicit_ticks_do_not() {
     store
         .write(HUMAN, false, |ctx| ctx.set_worker_enabled("bugs", true))
         .unwrap();
+    let deferred = store
+        .write(OTHER, false, |ctx| {
+            ctx.reserve_enabled_worker("bugs", 1, &issue, ClaimOpts::default())
+        })
+        .unwrap_err();
+    assert_eq!(deferred.code(), Code::Busy);
+    assert_eq!(deferred.to_json()["release_backoff"]["issue"], issue);
+    assert!(attempts(&store).is_empty());
+    store.opts.now = Some(store.now() + jiff::SignedDuration::from_secs(300));
     assert!(
         store
             .write(OTHER, false, |ctx| {

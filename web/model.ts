@@ -56,7 +56,10 @@ export interface Worker extends Intent {
   worker: string; repository: string | null; revision: string; query: string | null; intent: string;
   slots: number | null; available: number; last_dispatch: string | null;
   owners: { issue: string; run_id: string; actor: string; phase: string; state: string }[];
-  selection: { decision: string; issues: string[]; error: { message: string } | null };
+  selection: {
+    decision: string; issues: string[]; error: { message: string } | null;
+    release_backoff?: { issue: string; retry_at: string };
+  };
   rex_routing: 'repository' | 'fixed' | null;
   rex_profiles: string[]; destination: { profile: string | null; session_id: string } | null;
 }

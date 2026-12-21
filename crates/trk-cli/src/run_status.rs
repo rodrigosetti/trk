@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use serde_json::{Value, json};
+use trk_core::dashboard::CheckSchedule;
 use trk_core::error::{Code, Result};
 use trk_core::model::{Claim, State};
 use trk_core::run::RunRecord;
@@ -135,7 +136,7 @@ fn is_session(record: &RunRecord, claim: &Claim) -> bool {
 /// Inspect only the recorded launcher and harness identity. A failed RPC is an
 /// unknown observation, never evidence that a terminal or harness has exited.
 pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Result<RunStatus> {
-    inspect_with_probes(env, c, record, true)
+    inspect_with_probes(env, c, record, true, None)
 }
 
 pub(crate) fn inspect_with_probes(
@@ -143,47 +144,38 @@ pub(crate) fn inspect_with_probes(
     c: &trk_core::Ctx<'_>,
     record: RunRecord,
     probe: bool,
+    schedule: Option<&CheckSchedule>,
 ) -> Result<RunStatus> {
     let issue = c.issue(&record.issue_id)?;
-    let claim = c.session_claim(&record.issue_id)?;
-    let mut retained = RetainedHistory::default();
-    read_retained_history(
-        c,
-        &record.issue_id,
-        |id| (id == record.id.as_str()).then_some(0),
-        std::slice::from_mut(&mut retained),
-    )?;
-    inspect_record(env, c, record, issue.state, claim.as_ref(), retained, probe)
-}
-
-fn inspect_record(
-    env: &Env,
-    c: &trk_core::Ctx<'_>,
-    record: RunRecord,
-    state: State,
-    claim: Option<&Claim>,
-    retained: RetainedHistory,
-    probe: bool,
-) -> Result<RunStatus> {
-    let session = claim.filter(|claim| is_session(&record, claim) && claim.actor == record.actor);
-    let claim_authority =
-        match session.filter(|claim| state == State::Claimed && claim.released_at.is_none()) {
-            Some(claim)
-                if claim.lease_until.as_deref().is_some_and(|until| {
-                    until.parse::<jiff::Timestamp>().is_ok_and(|until| {
-                        c.ts()
-                            .parse::<jiff::Timestamp>()
-                            .is_ok_and(|now| until <= now)
-                    })
-                }) =>
-            {
-                "expired"
-            }
-            Some(_) => "claimed",
-            None => "none",
-        };
-    let waiting = if state == State::Waiting && session.is_some() {
-        c.check_schedule()?.waiting.remove(record.issue_id.as_str())
+    let session = c.session_claim(&record.issue_id)?.filter(|claim| {
+        record.ended_at.is_none()
+            && claim.run_id.as_deref() == Some(record.id.as_str())
+            && claim.authority_generation == Some(record.authority_generation)
+            && claim.actor == record.actor
+    });
+    let claim_authority = match session
+        .as_ref()
+        .filter(|claim| issue.state == State::Claimed && claim.released_at.is_none())
+    {
+        Some(claim)
+            if claim.lease_until.as_deref().is_some_and(|until| {
+                until.parse::<jiff::Timestamp>().is_ok_and(|until| {
+                    c.ts()
+                        .parse::<jiff::Timestamp>()
+                        .is_ok_and(|now| until <= now)
+                })
+            }) =>
+        {
+            "expired"
+        }
+        Some(_) => "claimed",
+        None => "none",
+    };
+    let waiting = if issue.state == State::Waiting && session.is_some() {
+        match schedule {
+            Some(schedule) => schedule.waiting.get(record.issue_id.as_str()).cloned(),
+            None => c.check_schedule()?.waiting.remove(record.issue_id.as_str()),
+        }
     } else {
         None
     };
@@ -575,6 +567,130 @@ mod tests {
         assert_eq!(
             store.read(None, |c| c.events(&run.issue_id)).unwrap(),
             before
+        );
+    }
+
+    fn gated_wait() -> trk_core::waits::GatedWait {
+        use trk_core::model::OnPass;
+        use trk_core::waits::{GatePurpose, GateSchedule, GatedWait};
+
+        GatedWait {
+            gate: "fixture.gates.publish".into(),
+            definition_fingerprint: "fixture".into(),
+            inputs: json!({}),
+            context: json!({}),
+            handler: json!({}),
+            display: trk_core::gate::DisplaySchema::default(),
+            schedule: GateSchedule {
+                interval_seconds: 60,
+                timeout_ms: 40_000,
+                next_check_at: "2026-11-20T10:00:00Z".into(),
+                deadline: None,
+            },
+            on_pass: OnPass::Close,
+            purpose: GatePurpose::Completion,
+            obligations: json!({
+                "requirements": {"locks": ["resource:publish"], "locks_defaulted": false}
+            }),
+        }
+    }
+
+    #[test]
+    fn dashboard_projects_the_global_schedule_for_worker_and_other_waits() {
+        use trk_core::execution::Kind;
+        use trk_core::repository::Checkout;
+
+        fn row<'a>(dashboard: &'a Value, run: &RunRecord) -> Option<&'a Value> {
+            dashboard["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|issue| issue["id"].as_str() == Some(run.issue_id.as_str()))
+        }
+
+        let (dir, mut store, env, worker) = fixture("true");
+        let repo = dir.path().join("visible");
+        std::fs::create_dir(&repo).unwrap();
+        crate::env::git(&repo, &["init", "-q"]).unwrap();
+        let checkout = Checkout::discover(&repo).unwrap();
+        let (ordinary, manual) = store
+            .write(AGENT, false, |c| {
+                c.wait_gated(&worker.issue_id, "Publish outside the filter", gated_wait())?;
+                let make_run = |title: &str| {
+                    let id = c.create(NewIssue {
+                        title: title.into(),
+                        repository: Some(checkout.clone()),
+                        ..Default::default()
+                    })?;
+                    let claim = c.claim(&id, ClaimOpts::default())?;
+                    c.prepare_run(claim.id, trk_core::run::RunOpts::default())
+                };
+                let ordinary = make_run("Contending gated wait")?;
+                c.wait_gated(
+                    &ordinary.issue_id,
+                    "Wait for the publish lock",
+                    gated_wait(),
+                )?;
+                let manual = make_run("Manual wait")?;
+                c.wait(
+                    &manual.issue_id,
+                    WaitOpts {
+                        reason: Some("Make a decision".into()),
+                        ..Default::default()
+                    },
+                )?;
+                Ok((ordinary, manual))
+            })
+            .unwrap();
+        store
+            .write(HUMAN, false, |c| {
+                let pid = i64::from(std::process::id());
+                c.check_watch_register(pid, hostname())?;
+                c.check_lock_take(pid, hostname())?;
+                let wait = c.accepted_wait(&worker.issue_id)?;
+                c.reserve_execution(&worker.issue_id, Kind::Gate, wait.as_ref())?
+                    .phase(c, "running", None)
+            })
+            .unwrap();
+
+        let full = json!(trk_app::snapshot(&store, &env, None).unwrap());
+        let filtered = json!(trk_app::snapshot(&store, &env, Some(&checkout)).unwrap());
+        let expected = |run: &RunRecord| {
+            json!(
+                store
+                    .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
+                    .unwrap()
+            )
+        };
+        assert_eq!(full["generated_at"], "2026-11-20T10:00:00Z");
+        assert_eq!(full["generated_at"], filtered["generated_at"]);
+        assert_eq!(
+            full["queue"]["scheduler"]["checks"],
+            filtered["queue"]["scheduler"]["checks"]
+        );
+        assert!(row(&filtered, &worker).is_none());
+        for run in [&worker, &ordinary, &manual] {
+            let issue = row(&full, run).unwrap();
+            let status = expected(run);
+            assert_eq!(issue["session"]["diagnostics"], status);
+            assert_eq!(issue["waiting"], status["waiting"]);
+            if run.id == worker.id {
+                for snapshot in [&full, &filtered] {
+                    assert_eq!(snapshot["workers"][0]["attempts"][0]["diagnostics"], status);
+                }
+            } else {
+                assert_eq!(row(&filtered, run).unwrap(), issue);
+            }
+        }
+        let ordinary = row(&filtered, &ordinary).unwrap();
+        assert_eq!(ordinary["waiting"]["phase"], "queued");
+        assert_eq!(
+            ordinary["waiting"]["admission"]["blockers"],
+            json!([{"kind": "lock", "key": "resource:publish", "holders": [worker.issue_id]}])
+        );
+        assert_eq!(
+            row(&filtered, &manual).unwrap()["waiting"]["kind"],
+            "manual"
         );
     }
 

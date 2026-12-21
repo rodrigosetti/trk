@@ -94,7 +94,9 @@
     }
     return counts;
   });
-  const visibleEpics = $derived(showArchived ? index?.epics : index?.epics.filter(epic => !epic.archived_at));
+  const visibleEpics = $derived(index?.epics
+    .filter(epic => showArchived || !epic.archived_at)
+    .sort((a, b) => a.name.localeCompare(b.name)));
   const nodes = $derived(index ? new Map(index.issues.map(issue => [issue.id, issue])) : undefined);
   const gatePhases = $derived(new Map(snapshot?.queue.scheduler.checks.map(check => [check.wait_id, check.phase])));
   const viewIds = $derived(viewSelection?.name === view ? viewSelection.ids : undefined);
@@ -641,7 +643,12 @@
                     {/if}
                   </div>
                 {/if}
-                {#if epic.description}<p class="hint">{epic.description}</p>{/if}
+                {#if epic.description}
+                  <details>
+                    <summary aria-label={`Description for ${epic.name}`}>Description</summary>
+                    <p class="hint">{epic.description}</p>
+                  </details>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -741,7 +748,7 @@
             {#if epic}<Meta kind="epic" value={title} />{:else}{title}{/if} <span>{count}</span>
           </button>
         {/snippet}
-        {#snippet issueRow(row: Row | GraphIssue, blocked = false)}
+        {#snippet issueRow(row: Row | GraphIssue, blocked = false, underEpicHeading = false)}
           {@const active = 'session' in row ? row : undefined}
           {@const repo = 'repository' in row ? row.repository : snapshot?.repositories.find(item => item.id === row.repository_id) ?? null}
           {@const runId = actor ? active?.session?.run_id : undefined}
@@ -758,7 +765,7 @@
                 <div class="metadata">
                   <Meta kind="type" value={row.type} />
                   {#each row.tags as tag}<Meta kind="tag" value={tag} />{/each}
-                  {#if row.epic}<Meta kind="epic" value={row.epic} />{/if}
+                  {#if row.epic && !underEpicHeading}<Meta kind="epic" value={row.epic} />{/if}
                   <Meta kind="repo" value={repository(repo)} title={repo?.primary_root} />
                 </div>
                 {#if active?.attention.length}<div class="reason">{active.attention.join(' · ')}</div>{/if}
@@ -785,8 +792,8 @@
           </div>
         {/snippet}
         {#each sections as { group, label, items, buckets } (group)}
-          {#snippet issueRows(list: typeof items)}
-            {#each list as row (row.id)}{@render issueRow(row, group === 'blocked')}{/each}
+          {#snippet issueRows(list: typeof items, underEpicHeading = false)}
+            {#each list as row (row.id)}{@render issueRow(row, group === 'blocked', underEpicHeading)}{/each}
           {/snippet}
           <section class={group}>
             <h2>{@render disclosure(group, label, String(items.length))}</h2>
@@ -794,7 +801,7 @@
               {#each buckets as [name, bucket] (name)}
                 {@const key = group + ':' + (name ?? '')}
                 <h3>{@render disclosure(key, name ?? 'No epic', name ? `${bucket.length}/${snapshot.epic_totals[name]}` : String(bucket.length), !!name)}</h3>
-                {#if !folded.has(key)}{@render issueRows(bucket)}{/if}
+                {#if !folded.has(key)}{@render issueRows(bucket, !!name)}{/if}
               {:else}
                 {@render issueRows(items)}
               {/each}

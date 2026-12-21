@@ -12,9 +12,11 @@ use std::process::Command;
 use trk_core::ops::ClaimOpts;
 use trk_core::{Store, StoreOpts};
 
+mod support;
+
 const ACTOR: &str = "human:branch-fixture@example.invalid";
 struct Fixture {
-    dir: tempfile::TempDir,
+    dir: support::FixtureDir,
     home: tempfile::TempDir,
     id: String,
     worktree: PathBuf,
@@ -24,7 +26,7 @@ impl Fixture {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         std::fs::create_dir_all(&root).unwrap();
         let mut f = Self {
-            dir: tempfile::tempdir_in(&root).unwrap(),
+            dir: support::FixtureDir::new(tempfile::tempdir_in(&root).unwrap()),
             home: tempfile::tempdir_in(&root).unwrap(),
             id: String::new(),
             worktree: PathBuf::new(),
@@ -118,7 +120,8 @@ impl Fixture {
     }
     fn command(&self) -> Command {
         let mut command = Command::new(assert_cmd::cargo::cargo_bin("trk"));
-        command
+        self.dir
+            .bind(&mut command)
             .current_dir(self.dir.path())
             .env_remove("TRK_DIR")
             .env("HOME", self.home.path())
@@ -493,69 +496,118 @@ else:
 
 #[test]
 fn sole_global_or_build_slot_defers_the_attempt_and_its_timeout() {
+    std::thread::scope(|s| {
+        s.spawn(|| assert_slot_defers_landing(1, 2, "global_capacity"));
+        assert_slot_defers_landing(4, 1, "pool_capacity");
+    });
+}
+
+fn assert_slot_defers_landing(global: usize, builds: usize, blocker: &str) {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
-    for (global, builds) in [(1, 2), (4, 1)] {
-        let f = Fixture::new("local", r#"python3 "$HOME/verify.py""#);
-        let mut config = std::fs::OpenOptions::new()
-            .append(true)
-            .open(f.dir.path().join(".trk/config.toml"))
-            .unwrap();
-        writeln!(config, "\n[queue]\nconcurrency = {global}").unwrap();
-        let repo = f.home.path().join("other-repo");
-        f.init_repo(&repo);
-        let (other, _) = f.claim_branch(&repo, "other");
-        f.ok(&["edit", &f.id, "-p", "P0"]);
-        f.accept_for(&f.id);
-        // The first wait keeps its long timeout. The contender will spend
-        // more than its entire budget in the queue before we open the barrier.
-        writeln!(config, "timeout = \"3s\"\n[queue.pools]\nbuild = {builds}").unwrap();
-        f.accept_for(&other);
-        std::fs::write(
-            f.home.path().join("verify.py"),
-            r"from pathlib import Path
+    // This is an admission test, not a latency bound on the real landing's
+    // Git subprocesses. Give them headroom under parallel test execution.
+    const BUDGET_MS: u64 = 10_000;
+    let f = Fixture::new("local", r#"python3 "$HOME/verify.py""#);
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(f.dir.path().join(".trk/config.toml"))
+        .unwrap();
+    writeln!(config, "\n[queue]\nconcurrency = {global}").unwrap();
+    let repo = f.home.path().join("other-repo");
+    f.init_repo(&repo);
+    let (other, other_tree) = f.claim_branch(&repo, "other");
+    f.ok(&["edit", &f.id, "-p", "P0"]);
+    f.accept_for(&f.id);
+    // Only the contender pins the shorter timeout.
+    writeln!(
+        config,
+        "timeout = \"{BUDGET_MS}ms\"\n[queue.pools]\nbuild = {builds}"
+    )
+    .unwrap();
+    f.accept_for(&other);
+    std::fs::write(
+        f.home.path().join("verify.py"),
+        r"from pathlib import Path
 import time
 release = Path.home() / 'release'
 if Path('other').exists():
     assert release.exists(), 'contender started before release'
 else:
     (Path.home() / 'entered').touch()
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 45
     while not release.exists():
         assert time.monotonic() < deadline, 'release timed out'
         time.sleep(0.02)
 ",
-        )
-        .unwrap();
-        std::thread::scope(|s| {
-            let run = s.spawn(|| f.ok(&["queue", "run", "--all", "--no-gc"]));
-            let deadline = Instant::now() + Duration::from_secs(15);
-            while !f.home.path().join("entered").exists() {
-                assert!(
-                    Instant::now() < deadline && !run.is_finished(),
-                    "sole slot not used"
+    )
+    .unwrap();
+    std::thread::scope(|s| {
+        let run = s.spawn(|| f.ok(&["queue", "run", "--all", "--no-gc"]));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !f.home.path().join("entered").exists() {
+            assert!(
+                Instant::now() < deadline && !run.is_finished(),
+                "{blocker}: holder did not reach verification"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let held_since = Instant::now();
+        std::thread::sleep(Duration::from_millis(BUDGET_MS + 100));
+        let store = f.store();
+        let (executions, attempts) = store
+            .read(None, |c| {
+                let executions = c.executions()?;
+                let attempts: u64 = store.conn().query_row(
+                    "SELECT count(*) FROM event WHERE issue_id = ?1 \
+                     AND json_type(payload, '$.gate_attempt') IS NOT NULL",
+                    [&other],
+                    |row| row.get(0),
+                )?;
+                Ok((executions, attempts))
+            })
+            .unwrap();
+        let pending = f.ok(&["show", &other]);
+        let held_ms = held_since.elapsed().as_millis();
+        std::fs::write(f.home.path().join("release"), "").unwrap();
+        assert_eq!(executions.len(), 1);
+        assert_eq!(executions[0].issue_id, f.id);
+        assert_eq!(pending["state"], "waiting");
+        let waiting = &pending["waiting"];
+        assert_eq!(waiting["schedule"]["timeout_ms"], BUDGET_MS);
+        assert_eq!(waiting["admission"]["blockers"][0]["kind"], blocker);
+        assert_eq!(
+            waiting["admission"]["blockers"][0]["holders"],
+            json!([f.id])
+        );
+        assert_eq!(attempts, 0);
+        assert!(waiting["result"].is_null());
+        assert!(pending["wake_count"].is_null());
+
+        let pass = run.join().unwrap();
+        let results = pass["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2, "{pass}");
+        for (id, primary, worktree) in [
+            (&f.id, f.dir.path(), f.worktree.as_path()),
+            (&other, repo.as_path(), other_tree.as_path()),
+        ] {
+            let result = results.iter().find(|r| r["issue"] == *id).unwrap();
+            assert_eq!(result["result"], "passed", "{blocker}: {pass}");
+            assert_eq!(
+                f.git(primary, &["rev-parse", "HEAD"]),
+                f.git(worktree, &["rev-parse", "HEAD"]),
+                "{blocker}: {id} did not land"
+            );
+            if id == &other {
+                eprintln!(
+                    "{blocker}: contender held for at least {held_ms} ms, \
+                     then landed in {} ms (budget {BUDGET_MS} ms)",
+                    result["duration_ms"]
                 );
-                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_secs(3));
-            let executions = f
-                .store()
-                .read(None, |c: &trk_core::Ctx<'_>| c.executions())
-                .unwrap();
-            let pending = f.ok(&["show", &other]);
-            std::fs::write(f.home.path().join("release"), "").unwrap();
-            assert_eq!(executions.len(), 1);
-            assert_eq!(executions[0].issue_id, f.id);
-            assert_eq!(pending["state"], "waiting");
-            assert!(pending["waiting"]["result"].is_null());
-            assert!(pending["wake_count"].is_null());
-            let pass = run.join().unwrap();
-            let results = pass["results"].as_array().unwrap();
-            assert_eq!(results.len(), 2, "{pass}");
-            assert!(results.iter().all(|r| r["result"] == "passed"), "{pass}");
-        });
-    }
+        }
+    });
 }
 
 // Browser and provider run only against the independent fixture. A single
@@ -742,19 +794,11 @@ impl Fixture {
     }
 }
 
-struct Shutdown<'a>(&'a Fixture);
-impl Drop for Shutdown<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.command().args(["server", "stop"]).output();
-    }
-}
-
 #[test]
 fn server_admits_later_pr_and_timer_while_a_provider_is_blocked() {
     use std::io::Write;
     use std::time::{Duration, Instant};
     let f = Fixture::new("github", "");
-    let _shutdown = Shutdown(&f);
     writeln!(
         std::fs::OpenOptions::new()
             .append(true)
@@ -858,7 +902,6 @@ fn server_restart_recovers_publication_without_repeating_verification_or_merge()
     use std::time::{Duration, Instant};
 
     let f = Fixture::new("local", "echo verify >> \"$HOME/verified\"");
-    let _shutdown = Shutdown(&f);
     let head = f.git(&f.worktree, &["rev-parse", "HEAD"]);
     f.accept();
     let wait = f

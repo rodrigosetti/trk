@@ -15,10 +15,10 @@ use serde_json::Value;
 use trk_app::tracking::{Caller, Change, Read};
 use trk_core::context::TrackerHome;
 use trk_core::error::Coded;
-use trk_core::{Error, Result};
+use trk_core::{Code, Error, Result, Store};
 use uuid::Uuid;
 
-use super::auth::{Auth, Failure};
+use super::auth::Failure;
 use crate::commands::tracking::execute;
 
 #[derive(Serialize, Deserialize)]
@@ -158,6 +158,15 @@ pub(crate) fn serve_request() {
             // Another process may have started the listener after discovery.
             return super::client::tracking::send_to(client, &mut { caller }, &request);
         }
+        // An online preview admits its own read-only SQLite backup. The
+        // offline admission probe may need raw locks that conflict with WAL
+        // writers, even though the running installation has a safe read view.
+        if owner.is_some()
+            && matches!(&request, Request::Read(Read::Runtime(query))
+                if matches!(**query, trk_app::tracking::runtime::Query::Preview(_)))
+        {
+            return execute(env, caller, request, false);
+        }
         let demand = owner.is_none() && demand_start(&request);
         let start = crate::commands::show_snapshot::inspect(&env.loc.home.db, |conn| {
             if !demand {
@@ -211,14 +220,23 @@ impl Grants {
     }
 }
 
-pub(super) fn router(auth: Auth) -> Router {
+#[derive(Clone)]
+struct Sessions {
+    grants: Grants,
+    authority: Arc<Mutex<Store>>,
+}
+
+pub(super) fn router(grants: Grants, authority: Store) -> Router {
     Router::new()
         .route("/api/v1/tracking/session", post(session))
         .route("/api/v1/tracking/read", post(read))
         .route("/api/v1/tracking/write", post(write))
         // A local note or an editor document can exceed the browser limit.
         .layer(DefaultBodyLimit::disable())
-        .with_state(auth)
+        .with_state(Sessions {
+            grants,
+            authority: Arc::new(Mutex::new(authority)),
+        })
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -228,20 +246,37 @@ pub(crate) struct Grant {
 }
 
 async fn session(
-    State(auth): State<Auth>,
+    State(sessions): State<Sessions>,
     Json(mut caller): Json<Caller>,
 ) -> Result<Json<Grant>, Failure> {
     // The next CLI invocation follows a wake. An already-issued credential
     // must not acquire its successor's authority while in flight.
+    // This pins a snapshot only; the executor still checks the caller against
+    // durable authority at operation time, including after a racing wake.
     let mut generation = None;
     if let Some(run) = &mut caller.authority {
         if run.generation.is_none() {
-            run.generation = Some(auth.service.generation(run.run_id.clone()).await?);
+            let id = run.run_id.clone();
+            run.generation = Some(
+                tokio::task::spawn_blocking(move || {
+                    sessions
+                        .authority
+                        .lock()
+                        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?
+                        .read(None, |c| c.run_authority_generation(&id))
+                        .map_err(|error| match error.code() {
+                            Code::NotFound => Failure(StatusCode::NOT_FOUND, "not_found"),
+                            _ => Failure(StatusCode::SERVICE_UNAVAILABLE, "busy"),
+                        })
+                })
+                .await
+                .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))??,
+            );
         }
         generation = run.generation;
     }
     Ok(Json(Grant {
-        token: auth.grants.issue(caller)?,
+        token: sessions.grants.issue(caller)?,
         generation,
     }))
 }

@@ -15,6 +15,14 @@ use std::process::{Command as StdCommand, Stdio};
 use assert_cmd::Command;
 use serde_json::{Value, json};
 
+mod support;
+
+#[path = "support/process.rs"]
+mod fixture_process;
+
+#[path = "cli/fixture_lifetime.rs"]
+mod fixture_lifetime;
+
 #[path = "cli/pty.rs"]
 mod pty;
 
@@ -164,7 +172,7 @@ fn local_host() -> String {
 }
 
 struct Env {
-    dir: tempfile::TempDir,
+    dir: support::FixtureDir,
 }
 
 impl Env {
@@ -178,7 +186,11 @@ impl Env {
 
     /// Deterministic schema-2 resources, independent of host tool detection.
     fn named() -> Env {
-        let e = Self::with_install(true);
+        Self::named_in(support::FixtureDir::new(tempfile::tempdir().unwrap()))
+    }
+
+    fn named_in(dir: support::FixtureDir) -> Env {
+        let e = Self::install_in(dir, true);
         let config = trk_core::seed::BUNDLE_CONFIG
             .replace("{{COMPOSITION}}", "local")
             .replace("{{EMAIL_LINE}}", "email = 'alice@example.com'");
@@ -262,7 +274,13 @@ impl Env {
     }
 
     fn with_install(minimal: bool) -> Env {
-        let dir = tempfile::tempdir().unwrap();
+        Self::install_in(
+            support::FixtureDir::new(tempfile::tempdir().unwrap()),
+            minimal,
+        )
+    }
+
+    fn install_in(dir: support::FixtureDir, minimal: bool) -> Env {
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
@@ -317,7 +335,9 @@ impl Env {
 
     fn std_cmd(&self) -> StdCommand {
         let mut c = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
-        c.current_dir(self.repo())
+        self.dir
+            .bind(&mut c)
+            .current_dir(self.repo())
             // No ~/.claude here: the skill's Claude Code link is opt-in per test.
             .env("TRK_USER_DIR", self.user_dir())
             .env("HOME", self.dir.path().join("home"))
@@ -744,7 +764,9 @@ impl CheckRunner {
     }
 
     fn spawn_command(e: &Env, mut command: StdCommand) -> Self {
-        let child = command
+        let child = e
+            .dir
+            .bind(&mut command)
             .current_dir(e.repo())
             .env("HOME", e.dir.path().join("home"))
             .env("TRK_USER_DIR", e.user_dir())
@@ -753,6 +775,8 @@ impl CheckRunner {
             .env("TRK_NOW", "2026-11-20T10:00:00Z")
             .env_remove("TRK_FORMAT")
             .env_remove("TRK_DIR")
+            .env_remove("TRK_RUN_ID")
+            .env_remove("TRK_AUTHORITY_GENERATION")
             .process_group(0)
             .spawn()
             .unwrap();
@@ -773,8 +797,26 @@ impl CheckRunner {
         pgid.unwrap()
     }
 
+    fn descendant_ready(&self) -> i64 {
+        let path = self.group_file.with_file_name("check-child");
+        let mut pid = None;
+        check_wait_until("the TERM-resistant descendant to start", || {
+            pid = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| s.trim().parse().ok());
+            pid.is_some()
+        });
+        pid.unwrap()
+    }
+
     fn signal(&self, signal: &str) {
         assert!(check_signal(i64::from(self.child.id()), signal));
+    }
+
+    fn kill_group(&mut self) {
+        // The unreaped leader pins this fixture's group ID.
+        assert!(self.child.try_wait().unwrap().is_none());
+        assert!(check_signal(-i64::from(self.child.id()), "-KILL"));
     }
 
     fn wait(&mut self) -> std::process::ExitStatus {
@@ -789,33 +831,39 @@ impl CheckRunner {
 
 impl Drop for CheckRunner {
     fn drop(&mut self) {
-        // Stop the runner first so cleanup cannot race a new group being
-        // spawned before the shell has published its readiness file.
-        check_signal(i64::from(self.child.id()), "-STOP");
-        if let Ok(group) = std::fs::read_to_string(&self.group_file)
-            && let Ok(pgid) = group.trim().parse::<i64>()
-        {
-            check_signal(-pgid, "-KILL");
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
         }
-        // A failed startup can leave a child blocked before its group is
-        // persisted or its readiness file exists. The stopped runner cannot
-        // spawn any more children while we discover those groups.
+        // A CLI proxy and its request executor can share the group. Give both
+        // a chance to stop before reaping the group leader.
+        check_signal(-i64::from(self.child.id()), "-TERM");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
+        while std::time::Instant::now() < deadline {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Freeze the still-owned runner before looking for independently
+        // grouped gate children. A readiness file can describe an earlier
+        // runner's group; only direct group leaders of this Child qualify.
+        check_signal(i64::from(self.child.id()), "-STOP");
         if let Ok(output) = StdCommand::new("ps")
-            .args(["-ax", "-o", "ppid=,pgid="])
+            .args(["-ax", "-o", "pid=,ppid=,pgid="])
             .output()
         {
             for line in String::from_utf8_lossy(&output.stdout).lines() {
                 let mut columns = line.split_whitespace();
+                let pid = columns.next().and_then(|s| s.parse::<i64>().ok());
                 let parent = columns.next().and_then(|s| s.parse::<u32>().ok());
                 let group = columns.next().and_then(|s| s.parse::<i64>().ok());
                 if parent == Some(self.child.id())
-                    && let Some(group) = group
+                    && let Some(group) = group.filter(|group| Some(*group) == pid)
                 {
                     check_signal(-group, "-KILL");
                 }
             }
         }
-        // Also cover a failure before the shell's readiness file is written.
         check_signal(-i64::from(self.child.id()), "-KILL");
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -883,11 +931,27 @@ fn assert_check_busy(e: &Env, pid: u32, process_group: i64) {
 
 /// The descendant handles TERM without terminating, forcing group-wide
 /// escalation. Its readiness file is published only after installing the trap.
-const STUBBORN_CHECK: &str = "\
-    echo $$ > \"$TRK_REPO/check-shell\"; \
-    sh -c 'trap \":\" TERM; echo $$ > \"$TRK_REPO/check-child\"; \
-        while [ ! -f \"$TRK_REPO/check-child-release\" ]; do sleep 0.02; done' & \
-    child=$!; wait \"$child\"; exit 75";
+const STUBBORN_CHECK: &str = r#"
+    echo $$ > "$TRK_REPO/check-shell"
+    python3 -c '
+import fcntl, os, pathlib, signal, time
+root = pathlib.Path(os.environ["_TRK_TEST_LIFETIME"])
+repo = pathlib.Path(os.environ["TRK_REPO"])
+def alive(owner):
+    try:
+        fcntl.flock(owner, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    return False
+with (root / "fixture-processes").open("rb") as participant, (root / "fixture-owner").open("rb") as owner:
+    fcntl.flock(participant, fcntl.LOCK_SH)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if alive(owner):
+        (repo / "check-child").write_text(str(os.getpid()))
+    while alive(owner) and not (repo / "check-child-release").exists():
+        time.sleep(0.02)
+' &
+    child=$!; wait "$child"; exit 75"#;
 
 /// Stateful Herdr boundary: names survive commands just as user renames do.
 struct WaitingUi {

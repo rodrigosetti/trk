@@ -88,15 +88,41 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await page.getByRole('button', { name: 'Reverse' }).click();
   assert.equal(await first.locator('.meta-type').textContent(), 'research');
   await sort.selectOption('default');
+  await page.locator('#work-status').click();
+  await panel.getByRole('button', { name: /^All statuses/ }).click();
+  await panel.getByRole('button', { name: 'Done' }).click();
+  const epicBadge = id => row(id).locator('.meta-epic');
+  const closed = page.locator('.board .closed');
+  await epicBadge(right).getByText(epic, { exact: true }).waitFor();
+  await epicBadge(done).getByText(epic, { exact: true }).waitFor();
   const group = page.getByRole('button', { name: 'Group by epic' });
   await group.click();
   const bucket = page.locator('.blocked').getByRole('button', { name: /keyboard-work 2\/4/ });
+  await bucket.locator('.meta-epic').getByText(epic, { exact: true }).waitFor();
+  await page.locator('.blocked h3').getByRole('button', { name: /^No epic/ }).waitFor();
+  assert.equal(await epicBadge(root).count(), 0);
+  assert.equal(await epicBadge(right).count(), 0);
+  assert.equal(await epicBadge(left).count(), 0);
+  for (const id of [done, abandoned]) {
+    await closed.locator(`[data-id="${id}"] .meta-epic`).getByText(epic, { exact: true }).waitFor();
+  }
+  assert.deepEqual(await row(right).locator('.metadata > span').evaluateAll(badges =>
+    badges.map(badge => badge.textContent.trim())), [typeName, 'boarding', 'harbor']);
+  await row(right).locator('..').getByRole('link', { name: '#' + shared, exact: true }).waitFor();
   await bucket.press('Enter');
   await row(root).waitFor({ state: 'hidden' });
   await row(left).waitFor();
   await bucket.press('Enter');
   await row(root).waitFor();
+  await row(right).click();
+  await aside.locator('.meta-epic').getByText(epic, { exact: true }).waitFor();
+  await key('Escape');
+  await heading('Recent activity').waitFor();
   await group.click();
+  for (const id of [root, right, done, abandoned]) {
+    await epicBadge(id).getByText(epic, { exact: true }).waitFor();
+  }
+  await page.getByRole('button', { name: 'Remove Status: All' }).click();
 
   // Empty and nonempty epics are browsable, including closed/abandoned members.
   await key('e');
@@ -449,7 +475,11 @@ export async function exerciseAttention({ page, context, cli, create, email, tar
 
 export async function exerciseEpicTab({ page, target, cli, create, scoped, close, url, repository }) {
   const epic = 'all-crossings';
-  cli('epic', 'create', epic, '-d', 'Work across both shores');
+  const fullDescription = 'Work across both shores.\nCoordinate crossings with the inland team.';
+  const otherEpic = 'zebra-crossings';
+  const otherDescription = 'Reserve the last crossing.';
+  cli('epic', 'create', otherEpic, '-d', otherDescription);
+  cli('epic', 'create', epic, '-d', fullDescription);
   cli('epic', 'create', 'old-crossings');
   const archived = create('Retired crossing', '--epic', 'old-crossings');
   close(archived);
@@ -471,6 +501,16 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
   const catalog = page.getByRole('list', { name: 'Epics', exact: true });
   const link = name => catalog.getByRole('link', { name, exact: true });
   const entry = name => catalog.getByRole('listitem').filter({ has: page.getByRole('link', { name, exact: true }) });
+  const disclosure = name => entry(name).getByLabel(`Description for ${name}`, { exact: true });
+  const descriptionText = (name, text) => entry(name).getByText(text, { exact: true });
+  const assertOrder = async () => {
+    assert.deepEqual((await catalog.getByRole('link').allTextContents()).map(text => text.trim()),
+      [epic, 'empty-navigation', 'independent', 'keyboard-work', 'retired', 'routing', otherEpic]);
+  };
+  const revealDescription = async (name, text) => {
+    await disclosure(name).click();
+    await descriptionText(name, text).waitFor();
+  };
   const search = page.getByRole('searchbox', { name: 'Find issue' });
   const issueRows = page.locator('.board .row');
   const assertMembers = async (...ids) => {
@@ -499,7 +539,20 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
   await dialog.getByRole('button', { name: 'Open Epics', exact: true }).waitFor();
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.activeElement?.id === 'tab-epics');
-  await entry(epic).getByText('Work across both shores', { exact: true }).waitFor();
+  await disclosure(epic).waitFor();
+  await assertOrder();
+  const epicText = descriptionText(epic, fullDescription);
+  const otherText = descriptionText(otherEpic, otherDescription);
+  assert.equal(await epicText.isVisible(), false);
+  assert.equal(await otherText.isVisible(), false);
+  await disclosure(epic).focus();
+  await page.keyboard.press('Enter');
+  await epicText.waitFor();
+  assert.equal(await epicText.textContent(), fullDescription);
+  assert.equal(await otherText.isVisible(), false);
+  await page.keyboard.press('Space');
+  await epicText.waitFor({ state: 'hidden' });
+  await page.locator('#tab-epics').focus();
   await expectCounts(epic, '5 total · 3 active');
   await expectCounts('empty-navigation', '0 total · 0 active');
   assert.equal(await link('old-crossings').count(), 0);
@@ -525,10 +578,19 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
   await assertMembers(open, claimed, waiting, done, abandoned);
   await page.goBack();
   await link(epic).waitFor();
+  await revealDescription(epic, fullDescription);
   cli('close', claimed);
   await expectCounts(epic, '5 total · 2 active');
+  await assertOrder();
+  assert(await epicText.isVisible());
+  assert.equal(await otherText.isVisible(), false);
+  await disclosure(epic).click();
+  await epicText.waitFor({ state: 'hidden' });
   const arrival = create('New crossing', '--epic', epic);
   await expectCounts(epic, '6 total · 3 active');
+  await assertOrder();
+  assert.equal(await epicText.isVisible(), false);
+  assert.equal(await otherText.isVisible(), false);
   await link(epic).click();
   await assertMembers(open, claimed, waiting, done, abandoned, arrival);
 
@@ -567,14 +629,14 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
   };
   await edit(epic);
   assert.equal(await name.inputValue(), epic);
-  assert.equal(await description.inputValue(), 'Work across both shores');
+  assert.equal(await description.inputValue(), fullDescription);
   assert(await save.isDisabled());
   assert.equal(await warning.count(), 0);
   await name.fill('discarded-crossings');
   await description.fill('Discarded draft');
   await warning.waitFor();
   await cancel.click();
-  assert.equal(roster(epic).description, 'Work across both shores');
+  assert.equal(roster(epic).description, fullDescription);
   assert.equal(roster('discarded-crossings'), undefined);
 
   const renamed = 'shared-crossings';
@@ -584,7 +646,7 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
   await page.screenshot({ path: target + '/console-edit-epic.png' });
   await submit();
   await link(epic).waitFor({ state: 'hidden' });
-  await entry(renamed).getByText('Work across both shores', { exact: true }).waitFor();
+  await revealDescription(renamed, fullDescription);
   await expectCounts(renamed, '6 total · 3 active');
   assert.equal(await link(renamed).getAttribute('href'), '#epic=%3Ashared-crossings');
   await link(renamed).click();
@@ -596,8 +658,8 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
     await description.fill(value);
     assert.equal(await warning.count(), 0);
     await submit();
-    if (value) await entry(renamed).getByText(value, { exact: true }).waitFor();
-    else await entry(renamed).getByText('Updated description', { exact: true }).waitFor({ state: 'hidden' });
+    if (value) await revealDescription(renamed, value);
+    else await disclosure(renamed).waitFor({ state: 'detached' });
     assert.equal(roster(renamed).description, value);
   }
 
@@ -616,7 +678,7 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
   assert(await save.isDisabled());
   assert.equal(roster('stale-crossings'), undefined);
   await cancel.click();
-  await entry(renamed).getByText('Concurrent CLI change', { exact: true }).waitFor();
+  await revealDescription(renamed, 'Concurrent CLI change');
 
   const finalName = 'harbor-crossings';
   await edit(renamed);
@@ -636,7 +698,7 @@ export async function exerciseEpicTab({ page, target, cli, create, scoped, close
   const request = await retry;
   assert.deepEqual([request.postData(), request.headers()['idempotency-key']], failedAttempt);
   await dialog.waitFor({ state: 'hidden' });
-  await entry(finalName).getByText('Change both', { exact: true }).waitFor();
+  await revealDescription(finalName, 'Change both');
   await link(renamed).waitFor({ state: 'hidden' });
   await expectCounts(finalName, '6 total · 3 active');
 

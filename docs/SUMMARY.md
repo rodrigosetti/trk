@@ -1,6 +1,8 @@
 # Summary
 
-- [Issues and quick start](issues.md)
+- [Get started](introduction.md)
+- [Web dashboard](dashboard.md)
+- [Issues and CLI](issues.md)
 - [Installation, human cutover and recovery](install-upgrade.md)
 - [Glossary](glossary.md)
 - [Queries and saved views](queries.md)

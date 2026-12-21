@@ -301,13 +301,17 @@ limit = 1
       await page.getByRole('checkbox', { name: 'Show archived' }).check();
       await page.getByRole('link', { name: 'harbor-crossings', exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: /^(Edit|Archive) epic / }).count(), 0);
+      const description = page.getByText('Change both', { exact: true });
+      assert.equal(await description.isVisible(), false);
+      await page.getByLabel('Description for harbor-crossings', { exact: true }).click();
+      await description.waitFor();
       await page.getByRole('link', { name: 'old-crossings', exact: true }).click();
       await page.locator('.closed .row').getByText('Retired crossing', { exact: true }).waitFor();
       await page.getByText('Read only · no human identity configured', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'New issue', exact: true }).count(), 0);
     }
     assert.deepEqual(errors, []);
-    console.log(`PASS ${engine.name()} ${browser.version()}: keyboard navigation, scoped epics, saved views, exact IDs, bidirectional shared-blocker graph, responsive layouts, permission and reconnect-safe attention links, Epics catalog/history/live counts, atomic edits and archive${tailnet ? '' : ', and read-only browsing'}`);
+    console.log(`PASS ${engine.name()} ${browser.version()}: keyboard navigation, scoped epics, saved views, exact IDs, bidirectional shared-blocker graph, responsive layouts, permission and reconnect-safe attention links, alphabetical Epics with independent disclosures across live refreshes, epic history/live counts, atomic edits and archive${tailnet ? '' : ', and read-only browsing'}`);
     break smoke;
   }
   for (let i = 0; i < 2; i++) {

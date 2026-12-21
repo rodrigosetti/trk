@@ -226,6 +226,21 @@ impl Coordinator {
     }
 }
 
+impl Drop for Coordinator {
+    fn drop(&mut self) {
+        // A real admission can outlive a server restart. A disposable fixture
+        // cannot: this child and its process group were started by this owner.
+        if crate::fixture_lifetime::ended()
+            && let Some(admission) = &mut self.admission
+            && matches!(admission.child.try_wait(), Ok(None))
+        {
+            let group = rustix::process::Pid::from_child(&admission.child);
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            let _ = admission.child.wait();
+        }
+    }
+}
+
 fn launch(home: &Path, actor: &str, name: &str) -> std::io::Result<Child> {
     lifecycle::bound_log(home)?;
     let log = OpenOptions::new()

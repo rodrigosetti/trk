@@ -91,7 +91,8 @@
               "worker": {"type": "string"}, "revision": {"type": "string"}, "intent": {"type": "string"}, "repository": {"type": ["string","null"]},
               "query": {"type": ["string","null"]}, "slots": {"type": ["integer","null"]}, "available": {"type": "integer"}, "last_dispatch": {"type": ["string","null"]},
               "owners": {"type": "array", "items": {"type": "object", "required": ["issue","run_id","actor","phase","state"]}},
-              "selection": {"type": "object", "properties": {"decision": {"type": "string"}, "issues": {"$ref": "#/components/schemas/Names"}, "error": {"type": ["object","null"]}}},
+              "selection": {"type": "object", "properties": {"decision": {"type": "string"}, "issues": {"$ref": "#/components/schemas/Names"}, "error": {"type": ["object","null"]},
+                "release_backoff": {"type": "object", "required": ["issue","retry_at"], "properties": {"issue": {"type": "string"}, "retry_at": {"type": "string", "format": "date-time"}}}}},
               "rex_routing": {"enum": ["repository", "fixed", null]},
               "rex_profiles": {"$ref": "#/components/schemas/Names"}, "destination": {"type": ["object","null"], "properties": {"profile": {"type": ["string","null"]}, "session_id": {"type": "string"}}}
             }}}

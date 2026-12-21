@@ -4,9 +4,11 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use trk_core::config_v2::settings::{LauncherDriver, WorkerRexRouting};
+use trk_core::dashboard::CheckSchedule;
 use trk_core::error::{Code, Error, Result};
 use trk_core::system::{hostname, process_started_before};
-use trk_core::worker::{WorkerAttempt, WorkerSelection, WorkerStatus};
+use trk_core::view::IssueView;
+use trk_core::worker::{ReleaseBackoff, WorkerAttempt, WorkerSelection, WorkerStatus};
 
 use crate::env::Env;
 use crate::render::Out;
@@ -111,6 +113,7 @@ fn describe(
     c: &trk_core::Ctx<'_>,
     attempt: WorkerAttempt,
     probe: bool,
+    schedule: Option<&CheckSchedule>,
 ) -> Result<Value> {
     let diagnostic = match attempt.phase.as_str() {
         "reserved" => {
@@ -138,8 +141,13 @@ fn describe(
         _ => "owned session occupies a slot, including while waiting".to_string(),
     };
     let state = c.issue(&attempt.issue)?.state;
-    let status =
-        crate::run_status::inspect_with_probes(env, c, c.run_record(&attempt.run_id)?, probe)?;
+    let status = crate::run_status::inspect_with_probes(
+        env,
+        c,
+        c.run_record(&attempt.run_id)?,
+        probe,
+        schedule,
+    )?;
     let diagnostic = format!(
         "{diagnostic}; claim {}; terminal {}; harness {}{}",
         status.claim_authority,
@@ -209,7 +217,7 @@ fn tick_inner(
             Ok(())
         })?;
     }
-    let (occupied, available, issues) = store.read(Some(actor), |c| {
+    let (occupied, available, issues, release_backoff) = store.read(Some(actor), |c| {
         let occupied = c.worker_attempts(name)?.len();
         let available = slots
             .saturating_sub(occupied)
@@ -221,14 +229,8 @@ fn tick_inner(
         } else {
             available
         };
-        // Parse and validate even when capacity or the saved view limit is zero.
-        let issues = c.list_in_repository(
-            &query.query,
-            query.sort.as_deref(),
-            Some(query.limit.unwrap_or(limit).min(limit)),
-            scope.checkout.as_ref(),
-        )?;
-        Ok((occupied, available, issues))
+        let (issues, release_backoff) = select_issues(c, scope, &query, limit, supervised)?;
+        Ok((occupied, available, issues, release_backoff))
     })?;
     let args = RunArgs::default();
     // The worker's defining scope authorizes the Rex profile and endpoint.
@@ -298,11 +300,17 @@ fn tick_inner(
     let attempts = store.read(Some(actor), |c| {
         c.worker_attempts(name)?
             .into_iter()
-            .map(|attempt| describe(env, c, attempt, !dry_run))
+            .map(|attempt| describe(env, c, attempt, !dry_run, None))
             .collect::<Result<Vec<_>>>()
     })?;
     let occupied_after = attempts.len();
-    let decision = tick_decision(&results, available, query.limit, dry_run);
+    let decision = tick_decision(
+        &results,
+        available,
+        query.limit,
+        dry_run,
+        release_backoff.is_some(),
+    );
     if !dry_run && !scope.unused() {
         record_dispatch(&mut store, actor, name, decision, &results)?;
     }
@@ -311,7 +319,7 @@ fn tick_inner(
         "available": available, "occupied_after": occupied_after,
         "dry_run": dry_run, "attempts": attempts, "results": results,
         "query": worker.query, "decision": decision,
-        "rex_routing": worker.rex_routing,
+        "rex_routing": worker.rex_routing, "release_backoff": release_backoff,
     });
     if let Some(code) = first_error {
         return Err(Error::new(
@@ -331,6 +339,7 @@ fn tick_inner(
         worker.query,
         if dry_run { " (preview)" } else { "" }
     );
+    describe_release_backoff(&mut text, release_backoff.as_ref());
     for result in &results {
         let _ = write!(
             text,
@@ -357,6 +366,7 @@ fn tick_decision(
     available: usize,
     limit: Option<usize>,
     dry_run: bool,
+    release_backoff: bool,
 ) -> &'static str {
     if results.iter().any(|result| result["status"] == "failed") {
         "failed"
@@ -368,6 +378,8 @@ fn tick_decision(
         "full"
     } else if limit == Some(0) {
         "view_limit"
+    } else if release_backoff {
+        "release_backoff"
     } else {
         "no_match"
     }
@@ -620,6 +632,25 @@ fn forget(env: &Env, scope: &Scope, local: &str) -> Result<Out> {
 }
 
 /// Read-only selection uses the same ready query, view ordering and capacity as a tick.
+fn select_issues(
+    c: &trk_core::Ctx<'_>,
+    scope: &Scope,
+    query: &crate::query::Selection,
+    capacity: usize,
+    supervised: bool,
+) -> Result<(Vec<IssueView>, Option<ReleaseBackoff>)> {
+    // Parse and validate even when capacity or the saved view limit is zero.
+    let limit = query.limit.unwrap_or(capacity).min(capacity);
+    let sort = query.sort.as_deref();
+    let checkout = scope.checkout.as_ref();
+    if supervised {
+        c.list_supervised_worker_issues(&query.query, sort, limit, checkout)
+    } else {
+        c.list_in_repository(&query.query, sort, Some(limit), checkout)
+            .map(|issues| (issues, None))
+    }
+}
+
 fn selection(
     env: &Env,
     c: &trk_core::Ctx<'_>,
@@ -632,22 +663,22 @@ fn selection(
             decision: "unconfigured".into(),
             issues: Vec::new(),
             error: None,
+            release_backoff: None,
         };
     };
     let selected = (|| {
         let query = crate::query::resolve(env, &worker.query, None, None, None, true)?;
-        let issues = c.list_in_repository(
-            &query.query,
-            query.sort.as_deref(),
-            Some(query.limit.unwrap_or(available).min(available)),
-            scope.checkout.as_ref(),
-        )?;
+        let (issues, release_backoff) = select_issues(c, scope, &query, available, true)?;
         let decision = if available == 0 {
             "full"
         } else if query.limit == Some(0) {
             "view_limit"
         } else if issues.is_empty() {
-            "no_match"
+            if release_backoff.is_some() {
+                "release_backoff"
+            } else {
+                "no_match"
+            }
         } else {
             "ready"
         };
@@ -655,12 +686,14 @@ fn selection(
             decision: decision.into(),
             issues: issues.into_iter().map(|issue| issue.id).collect(),
             error: None,
+            release_backoff,
         })
     })();
     selected.unwrap_or_else(|error| WorkerSelection {
         decision: "invalid_query".into(),
         issues: Vec::new(),
         error: Some(error.to_json()),
+        release_backoff: None,
     })
 }
 
@@ -691,11 +724,20 @@ fn states(
     ("enabled", status)
 }
 
-pub(crate) fn snapshot(env: &Env, c: &trk_core::Ctx<'_>) -> Result<Vec<WorkerStatus>> {
-    fleet(env, c, &Scope::default())
+pub(crate) fn snapshot(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    schedule: &CheckSchedule,
+) -> Result<Vec<WorkerStatus>> {
+    fleet(env, c, &Scope::default(), Some(schedule))
 }
 
-fn fleet(env: &Env, c: &trk_core::Ctx<'_>, scope: &Scope) -> Result<Vec<WorkerStatus>> {
+fn fleet(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    scope: &Scope,
+    schedule: Option<&CheckSchedule>,
+) -> Result<Vec<WorkerStatus>> {
     let selected = scope
         .checkout
         .as_ref()
@@ -736,13 +778,13 @@ fn fleet(env: &Env, c: &trk_core::Ctx<'_>, scope: &Scope) -> Result<Vec<WorkerSt
         let setting = c.worker_setting(&name)?;
         let worker = context.ok().and_then(|(_, selected)| selected.user.workers.get(local));
         let attempts = c.worker_attempts(&name)?.into_iter()
-            .map(|attempt| describe(env, c, attempt, true)).collect::<Result<Vec<_>>>()?;
+            .map(|attempt| describe(env, c, attempt, true, schedule)).collect::<Result<Vec<_>>>()?;
         let occupied = attempts.len();
         let slots = worker.map(|worker| worker.slots.get());
         let available = slots.unwrap_or(0).saturating_sub(occupied).min(remaining);
         let selection = match context {
             Ok((owner, selected)) => selection(selected, c, owner, local, available),
-            Err(error) => WorkerSelection { decision: "unavailable".into(), issues: vec![], error: Some(error.to_json()) },
+            Err(error) => WorkerSelection { decision: "unavailable".into(), issues: vec![], error: Some(error.to_json()), release_backoff: None },
         };
         let (intent, status) = states(worker.is_some(), &setting, &coordinator);
         let next_action = if attempts.iter().any(|attempt| attempt["phase"] != "started") {
@@ -769,6 +811,8 @@ fn fleet(env: &Env, c: &trk_core::Ctx<'_>, scope: &Scope) -> Result<Vec<WorkerSt
             "Inspect last_dispatch results and launcher/configuration errors before the next tick; do not retry uncertain launches blindly.".into()
         } else if selection.decision == "full" {
             "Wait for owned sessions to close or release; waiting retains capacity. Inspect waiting-queue health separately.".into()
+        } else if selection.decision == "release_backoff" {
+            "Wait for the release cooldown or explicitly run the issue once it is safe to continue.".into()
         } else if selection.decision == "no_match" {
             "No ready issues match the query; inspect `trk ready` or wait for matching work.".into()
         } else if selection.decision == "view_limit" {
@@ -787,6 +831,16 @@ fn fleet(env: &Env, c: &trk_core::Ctx<'_>, scope: &Scope) -> Result<Vec<WorkerSt
             next_action, setting,
         })
     }).collect()
+}
+
+fn describe_release_backoff(text: &mut String, backoff: Option<&ReleaseBackoff>) {
+    if let Some(backoff) = backoff {
+        let _ = write!(
+            text,
+            "\n  {}: worker agent released the issue; eligible for automatic retry at {}. To start it sooner when safe: `trk run {}`.",
+            backoff.issue, backoff.retry_at, backoff.issue,
+        );
+    }
 }
 
 fn worker_text(worker: &WorkerStatus) -> String {
@@ -812,6 +866,7 @@ fn worker_text(worker: &WorkerStatus) -> String {
     if let Some(error) = &worker.selection.error {
         let _ = write!(text, "; {}", error["message"].as_str().unwrap_or("?"));
     }
+    describe_release_backoff(&mut text, worker.selection.release_backoff.as_ref());
     let _ = write!(
         text,
         "\n  configured: {}; enabled: {}",
@@ -903,7 +958,7 @@ fn list(env: &Env, scope: &Scope) -> Result<Out> {
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
-        Ok((fleet(env, c, scope)?, queue))
+        Ok((fleet(env, c, scope, None)?, queue))
     })?;
     let mut text = if workers.is_empty() {
         "No workers configured or retained; define [workers.NAME] with query and slots.".into()
@@ -922,7 +977,7 @@ fn status(env: &Env, scope: &Scope, name: &str) -> Result<Out> {
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
-        Ok((fleet(env, c, scope)?, queue))
+        Ok((fleet(env, c, scope, None)?, queue))
     })?;
     let worker = workers
         .into_iter()
