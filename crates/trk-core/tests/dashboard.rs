@@ -6,7 +6,7 @@
 mod common;
 
 use serde_json::{Value, json};
-use trk_core::model::OnPass;
+use trk_core::model::{BlockerMode, OnPass};
 use trk_core::ops::{ClaimOpts, Edit, NewIssue};
 use trk_core::repository::Checkout;
 use trk_core::view::With;
@@ -30,6 +30,94 @@ fn row<'a>(dashboard: &'a Value, id: &str) -> &'a Value {
         .iter()
         .find(|issue| issue["id"] == id)
         .unwrap()
+}
+
+#[test]
+fn expired_claim_attention_follows_effective_blocker_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let now: jiff::Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some(now),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (issue, unfinished, abandoned) = store
+        .write("agent:omp:expiry-test", false, |c| {
+            let create = |title: &str| {
+                c.create(NewIssue {
+                    title: title.into(),
+                    blocker_mode: BlockerMode::Any,
+                    ..Default::default()
+                })
+            };
+            let issue = create("Expired claim")?;
+            c.claim(&issue, ClaimOpts::default())?;
+            Ok((issue, create("Unfinished")?, create("Abandoned")?))
+        })
+        .unwrap();
+    let check = |store: &Store, blockers: &[&str], ready_count: u32| {
+        let dashboard = snapshot(store);
+        let expired = row(&dashboard, &issue);
+        let blocked = !blockers.is_empty();
+        assert_eq!(expired["state"], "open");
+        assert_eq!(expired["session"], Value::Null);
+        assert_eq!(
+            expired["group"],
+            if blocked { "blocked" } else { "attention" }
+        );
+        assert_eq!(
+            expired["attention"],
+            if blocked {
+                json!([])
+            } else {
+                json!(["lease expired; claim ended"])
+            }
+        );
+        assert_eq!(dashboard["counts"]["blocked"], u32::from(blocked));
+        assert_eq!(dashboard["counts"]["attention"], u32::from(!blocked));
+        assert_eq!(dashboard["counts"]["ready"], ready_count);
+        let shown = store
+            .read(None, |c| c.show(&issue, With::default()))
+            .unwrap();
+        let mut blockers = blockers.to_vec();
+        blockers.sort_unstable();
+        assert_eq!(shown["derived"]["blocked_by"], json!(blockers));
+        assert_eq!(shown["derived"]["ready"], !blocked);
+    };
+    store.opts.now = Some(now + jiff::SignedDuration::from_hours(24));
+    store
+        .write(HUMAN, false, |c| {
+            c.close(&abandoned, "abandoned", None, false)
+        })
+        .unwrap();
+    check(&store, &[], 1);
+    store
+        .write(HUMAN, false, |c| {
+            c.dep_add(&unfinished, &issue)?;
+            c.dep_add(&abandoned, &issue)?;
+            Ok(())
+        })
+        .unwrap();
+    check(&store, &[&unfinished, &abandoned], 1);
+    store
+        .write(HUMAN, false, |c| c.close(&unfinished, "done", None, false))
+        .unwrap();
+    check(&store, &[], 0); // Any: one done is enough.
+    store
+        .write(HUMAN, false, |c| {
+            c.edit(
+                &issue,
+                Edit {
+                    blocker_mode: Some(BlockerMode::All),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    check(&store, &[&abandoned], 0); // All: abandoned is still outstanding.
 }
 
 #[test]
@@ -715,6 +803,9 @@ fn overdue_checks_without_runner_raise_attention_after_sixty_seconds() {
     ] {
         waiting_issue(&mut store, id, "P1", due, check);
     }
+    store
+        .write(HUMAN, false, |c| c.dep_add("ready", "hvman"))
+        .unwrap();
     let dashboard = snapshot(&store);
     let overdue = row(&dashboard, "0verdve");
     assert_eq!(overdue["group"], "attention");
@@ -1167,6 +1258,16 @@ fn wake_diagnostics_persist_without_reclassifying_new_lifecycles() {
             })
         })
         .unwrap();
+    let blocker = store
+        .write(HUMAN, false, |c| {
+            let blocker = c.create(NewIssue {
+                title: "Unfinished dependency".into(),
+                ..Default::default()
+            })?;
+            c.dep_add(&blocker, &id)?;
+            Ok(blocker)
+        })
+        .unwrap();
     let wake = WakeDisposition {
         status: WakeStatus::SendUnavailable,
         detail: "Pinned launcher has no send command".into(),
@@ -1216,6 +1317,7 @@ fn wake_diagnostics_persist_without_reclassifying_new_lifecycles() {
     // A newer lifecycle event, even within the same clock tick, invalidates attention.
     store
         .write(HUMAN, false, |c| {
+            c.close(&blocker, "done", None, false)?;
             c.event(Some(&id), "set", json!({"title": "New lifecycle"}))?;
             let stale = WakeDisposition {
                 status: WakeStatus::Stale,

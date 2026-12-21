@@ -25,7 +25,9 @@ const env = {
   PATH: root + '/tools', GIT_CEILING_DIRECTORIES: root, GIT_CONFIG_NOSYSTEM: '1',
 };
 const options = { env, cwd: root, encoding: 'utf8', timeout: 8000 };
-const cli = (...args) => JSON.parse(execFileSync(binary, ['--json', ...args], options)).data;
+const invoke = (options, args) => JSON.parse(execFileSync(binary, ['--json', ...args], options)).data;
+const cli = (...args) => invoke(options, args);
+const cliAt = (now, ...args) => invoke({ ...options, env: { ...env, TRK_NOW: now } }, args);
 const create = (title, ...args) => cli('create', title, '--field', 'question=Which route?', '--field', 'scope=Compare routes.', ...args).id;
 const close = id => {
   cli('claim', id);
@@ -266,7 +268,7 @@ limit = 1
     break smoke;
   }
   if (attentionOnly) {
-    await exerciseAttention({ page, context, cli, create, email, target });
+    await exerciseAttention({ page, context, cli, cliAt, create, email, target });
     assert.deepEqual(errors, []);
     console.log(`PASS ${engine.name()} ${browser.version()}: attention membership, browser permission, notification clicks and reconnects`);
     break smoke;
@@ -281,7 +283,7 @@ limit = 1
   if (navigationOnly) {
     await exerciseNavigation({ page, context, target, cli, create, scoped, close, email, url, bearer, repository: blocked.repository });
     await page.goto(url);
-    await exerciseAttention({ page, context, cli, create, email, target });
+    await exerciseAttention({ page, context, cli, cliAt, create, email, target });
     await exerciseEpicTab({ page, target, cli, create, scoped, close, url, repository: blocked.repository });
     assert.deepEqual(errors, []);
     assert.deepEqual(readFileSync(tracker + '/config.toml'), config);

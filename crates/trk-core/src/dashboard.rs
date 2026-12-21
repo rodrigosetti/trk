@@ -958,7 +958,8 @@ impl Ctx<'_> {
                             attention.push(format!("Next action: {action}"));
                         }
                     }
-                    if let Some(why) = returned.remove(&i.id) {
+                    // A past run ending does not make blocked work actionable.
+                    if !blocked && let Some(why) = returned.remove(&i.id) {
                         attention.push(why);
                     }
                 }

@@ -86,7 +86,7 @@
       <button class="secondary" aria-label="Add note" onclick={() => act('note')}>+ Note</button>
       <button class="secondary" aria-label="Add link" onclick={() => act('link')}>+ Link</button>
       <button class="secondary" aria-label="Add blocker" onclick={() => act('add_blocker')}>+ Blocker</button>
-      {#if issue.state === 'open'}
+      {#if issue.derived.ready}
         <button class="secondary" onclick={() => act('claim')}>Claim</button>
       {:else if issue.state === 'claimed'}
         <button class="secondary" onclick={() => act('release')}>Release</button>

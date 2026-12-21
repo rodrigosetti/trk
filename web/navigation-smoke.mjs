@@ -333,7 +333,7 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await unpaired.close();
 }
 
-export async function exerciseAttention({ page, context, cli, create, email, target }) {
+export async function exerciseAttention({ page, context, cli, cliAt, create, email, target }) {
   await page.setViewportSize({ width: 1200, height: 840 });
   const live = page.getByText('Live', { exact: true });
   const search = page.getByRole('searchbox', { name: 'Find issue' });
@@ -471,6 +471,37 @@ export async function exerciseAttention({ page, context, cli, create, email, tar
   await search.press('ArrowRight');
   assert.deepEqual(await notices(), [tag(id)], 'revocation takes effect on the next entry');
   assert.deepEqual(await requests(), [], 'never request permission when denied');
+
+  await setPermission('granted');
+  const expired = create('Expired route survey');
+  const blockerTitle = 'Finish the tide survey';
+  const blocker = create(blockerTitle);
+  await row(expired).waitFor();
+  await offline();
+  // Use the test clock for the launch only; the next normal write sweeps it.
+  cliAt(new Date(Date.now() - 86_400_000).toISOString(), '--as', `human:${email}`, 'run', expired);
+  const run = cli('show', expired).claim.run_id;
+  cli('dep', 'add', blocker, '--blocks', expired);
+  await online();
+
+  const entry = page.locator(`.blocked .issue-entry:has(.row[data-id="${expired}"])`);
+  const blockerLink = entry.getByRole('link', { name: `#${blocker} ${blockerTitle}` });
+  await blockerLink.waitFor();
+  assert.equal(await needsYou(expired).count(), 0);
+  assert.deepEqual(await notices(), [tag(id)], 'a blocked expiry must not notify');
+  await row(expired).click();
+  const detail = page.locator('aside');
+  const sessions = detail.locator('.sessions');
+  await sessions.getByRole('link', { name: /Historical.*expired/ }).click();
+  await sessions.getByText('Historical · ended expired', { exact: true }).waitFor();
+  assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('run'), run);
+  assert.equal(await detail.getByRole('button', { name: /^(Claim|Preview launch|Resume session)$/ }).count(), 0);
+  await blockerLink.click();
+  await detail.getByRole('heading', { name: blockerTitle, exact: true }).waitFor();
+
+  human('close', blocker);
+  await needsYou(expired).getByText('lease expired; claim ended', { exact: true }).waitFor();
+  assert.deepEqual(await notices(), [tag(id), tag(expired)], 'unblocked expiry remains visible and notifies on entry');
 }
 
 export async function exerciseEpicTab({ page, target, cli, create, scoped, close, url, repository }) {

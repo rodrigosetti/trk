@@ -785,7 +785,10 @@
               <div class="metadata row-meta row-blockers">
                 <Meta kind="blocker" />
                 {#each active.blocked_by.filter(edge => edge.state !== 'closed' || edge.close_reason !== 'done') as edge (edge.id)}
-                  <a href={issueLink(boardRoute, edge.id)} aria-label={'#' + edge.id}><Meta kind="id" value={edge.id} /></a>
+                  <a class="issue-label" href={issueLink(boardRoute, edge.id)}>
+                    <Meta kind="id" value={edge.id} />
+                    <span>{edge.title}</span>
+                  </a>
                 {/each}
               </div>
             {/if}
