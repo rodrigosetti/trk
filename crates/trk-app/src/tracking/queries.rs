@@ -38,6 +38,8 @@ pub enum Read {
     },
     Whoami {
         checkout: Option<Checkout>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        compact: bool,
     },
     Fields {
         checkout: Option<Checkout>,

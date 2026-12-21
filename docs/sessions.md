@@ -302,11 +302,11 @@ when switching tools and after every wake or resume, run these through the
 actual execution path before writing files or mutating tracker state:
 
 ```sh
-trk whoami --json
+trk whoami --compact --json
 trk show 04kq7 --with notes,runs,claims --json
 ```
 
-Check `home` and `actor` in `whoami`. Its default `repository: null` describes
+Check `home`, `db` and `actor` in `whoami`. Its default `repository: null` describes
 catalog selection, not the assignment. In `show`, verify the issue, notes,
 blockers, saved repository, run workspace and your exact active claim. Match
 `claim.run_id` to `TRK_RUN_ID` and `claim.authority_generation` to the current
@@ -321,7 +321,7 @@ Unmanaged agents must establish a stable `agent:<harness>:<session-id>` identity
 when it is absent, using
 `export TRK_ACTOR='agent:<harness>:<session-id>'` or the same `--as` value on every
 command. Use the real harness and a unique session ID (generate a UUID once if
-needed), then verify with `trk whoami --json`. Do not silently use the configured
+needed), then verify with `trk whoami --compact --json`. Do not silently use the configured
 human fallback, substitute a human actor, or rotate identities to bypass refusals.
 
 `trk wait ID --reason "pending work" --json` ends the claim, not the terminal.

@@ -131,6 +131,59 @@ fn change(cmd: &mut Command, repo: &str, title: &str) {
 }
 
 #[test]
+fn compact_whoami_matches_full_identity_with_and_without_a_checkout() {
+    let e = Fixture::new();
+    let repo = e.init("repo", "main");
+    let compare = |cwd: &Path, selection: &[&str]| {
+        let full = e.cli(cwd).arg("whoami").args(selection).output().unwrap();
+        let compact = e
+            .cli(cwd)
+            .args(["whoami", "--compact"])
+            .args(selection)
+            .output()
+            .unwrap();
+        let diagnostic = data(&full);
+        let identity = data(&compact);
+        assert_eq!(
+            envelope(&full)["schema_version"],
+            envelope(&compact)["schema_version"]
+        );
+        assert!(diagnostic["context"]["settings"].is_object());
+        assert!(diagnostic["queue"].is_object());
+        assert_eq!(
+            identity,
+            json!({
+                "version": diagnostic["version"],
+                "actor": diagnostic["actor"],
+                "home": diagnostic["home"],
+                "repository": diagnostic["repository"],
+                "db": diagnostic["db"],
+                "skill": diagnostic["skill"],
+            })
+        );
+        identity
+    };
+
+    let global = compare(&e.root, &[]);
+    assert_eq!(global, compare(&repo, &[]));
+    assert_eq!(global["home"], json!(e.root.join("tracker")));
+    assert_eq!(global["db"], json!(e.root.join("tracker/trk.db")));
+    assert_eq!(global["actor"], "human:fixture@example.com");
+    assert_eq!(global["skill"], "current");
+    assert_eq!(global["repository"], Value::Null);
+
+    let selected = compare(&e.root, &["--repo", "repo"]);
+    assert_eq!(selected["repository"]["primary_root"], json!(repo));
+    assert_eq!(selected["repository"]["id"], Value::Null);
+    assert_eq!(e.inventory(), json!([]));
+
+    let issue = e.create(&repo, ".", "Record checkout", &[]);
+    let selected = compare(&repo, &["--repo", "."]);
+    assert_eq!(selected["repository"], issue["repository"]);
+    assert_eq!(compare(&repo, &[]), global);
+}
+
+#[test]
 fn selected_primary_overlays_only_its_own_catalog_and_never_probes() {
     let e = Fixture::new();
     let api = e.init("api", "main");

@@ -294,18 +294,6 @@ impl Service {
         self.call(move |reader| reader.read(op)).await
     }
 
-    pub(super) async fn generation(
-        &self,
-        id: trk_core::identity::RunId,
-    ) -> Result<trk_core::identity::AuthorityGeneration, Failure> {
-        self.call(move |reader| {
-            reader
-                .store
-                .read(None, |c| Ok(c.run_record(&id)?.authority_generation))
-        })
-        .await
-    }
-
     pub(super) async fn validate(&self, session: &Arc<Session>) -> Result<(), StatusCode> {
         if matches!(session.principal, Principal::Managed(_)) {
             let session = session.clone();

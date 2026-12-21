@@ -762,11 +762,28 @@ fn watcher_runs_retry_at_earliest_deadline_without_replaying_it_early() {
 fn idle_watcher_does_not_churn_queue_ownership() {
     let e = Env::new();
     let mut watcher = due_watcher(&e);
-    check_watch::snapshot(&e, watcher.child.id(), false);
+    check_wait_until("the initial idle pass and its due-driven schedule", || {
+        let dashboard = e.ok(&["dashboard"]);
+        let runner = &dashboard["queue_runner"];
+        if runner["pid"] != watcher.child.id() || runner["busy"] != false {
+            return false;
+        }
+        let (Some(finished), Some(next), Some(pause)) = (
+            runner["last_pass_finished_at"].as_str(),
+            runner["next_pass_at"].as_str(),
+            runner["pause_seconds"].as_i64(),
+        ) else {
+            return false;
+        };
+        let finished: jiff::Timestamp = finished.parse().unwrap();
+        let next: jiff::Timestamp = next.parse().unwrap();
+        // Finishing a pass publishes finished + pause provisionally. Wait for
+        // the due-driven watcher to replace it before sampling data_version.
+        next != finished + jiff::SignedDuration::from_secs(pause)
+    });
     let store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
-    // Let the initial empty pass settle; observe before the five-second heartbeat.
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // Observe several idle polls before the five-second heartbeat.
     let version = || {
         store
             .conn()

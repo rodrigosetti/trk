@@ -1947,45 +1947,66 @@ fn external_launch_failure_retains_uncertain_slot_and_retry_across_supervisor_re
     e.ok(&["worker", "start", "broken", "healthy"]);
     await_launches(&e, 2);
     check_wait_until("external launch failure persisted", || {
-        worker_status(&e, "broken")["last_failure"]["next_retry_at"].is_string()
+        worker_status(&e, "broken")["last_failure"].is_object()
     });
     assert_eq!(e.ok(&["show", &healthy])["state"], "claimed");
+    let recorded_launches = launches(&e);
     let before = worker_status(&e, "broken");
-    assert!(
-        before["last_failure"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("launcher start failed")
-    );
+    let mut failure: trk_core::queue::QueueFailure =
+        serde_json::from_value(before["last_failure"].clone()).unwrap();
+    assert!(failure.message.contains("launcher start failed"));
     assert_eq!(before["occupied"], 1);
     assert_eq!(before["attempts"][0]["issue"], broken);
     assert_eq!(before["attempts"][0]["phase"], "launching");
-    kill_worker_supervisor(&e);
+    let old_pid = kill_worker_supervisor(&e);
     check_wait_until("failed-launch supervisor down", || {
         worker_status(&e, "broken")["status"] == "down"
     });
+
+    // Set only the deadline in the disposable store so restart can exercise
+    // pending and elapsed backoff without relying on a 10-second wall-clock window.
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let mut set_retry_deadline = |failure: &mut trk_core::queue::QueueFailure,
+                                  at: jiff::Timestamp| {
+        failure.next_retry_at = Some(at.to_string());
+        store
+            .write("human:alice@example.com", false, |c| {
+                c.record_worker_failure("broken", failure)
+            })
+            .unwrap();
+    };
+    set_retry_deadline(&mut failure, jiff::Timestamp::MAX);
     e.ok(&["server", "start"]);
     let after = worker_status(&e, "broken");
     assert_eq!(after["enabled"], true);
-    assert_eq!(after["last_failure"], before["last_failure"]);
+    assert_ne!(after["supervisor"]["pid"], old_pid);
+    assert_eq!(after["status"], "backoff");
+    assert_eq!(after["last_failure"], json!(failure));
     assert_eq!(after["attempts"], before["attempts"]);
-    // The healthy worker may hold dispatch serialization here. Both busy and
-    // backoff leave the uncertain attempt and failure unchanged; assert those
-    // consumer-visible invariants below rather than supervisor scheduling.
-    e.ok(&["worker", "admit", "broken"]);
-    std::thread::sleep(Duration::from_millis(150));
-    assert_eq!(
-        worker_status(&e, "broken")["last_failure"],
-        before["last_failure"]
-    );
-    assert_eq!(worker_status(&e, "broken")["attempts"], before["attempts"]);
-    assert_eq!(
-        launches(&e)
-            .iter()
-            .filter(|name| **name == broken_terminal)
-            .count(),
-        1
-    );
+
+    let queued = e.create(&["Still needs the broken worker slot", "--type", "bug"]);
+    check_wait_until("admission to observe pending backoff", || {
+        let admission = e.ok(&["worker", "admit", "broken"]);
+        if admission["busy"] == true {
+            return false;
+        }
+        assert_eq!(admission["skipped"], true, "{admission:#}");
+        true
+    });
+    assert_eq!(worker_status(&e, "broken")["last_failure"], json!(failure));
+
+    set_retry_deadline(&mut failure, jiff::Timestamp::MIN);
+    check_wait_until("supervisor to consume elapsed backoff", || {
+        worker_status(&e, "broken")["last_failure"]["next_retry_at"].is_null()
+    });
+    failure.next_retry_at = None;
+    let retried = worker_status(&e, "broken");
+    assert_eq!(retried["last_failure"], json!(failure));
+    assert_eq!(retried["occupied"], 1);
+    assert_eq!(retried["attempts"], before["attempts"]);
+    assert_eq!(e.ok(&["show", &queued])["state"], "open");
+    assert_eq!(launches(&e), recorded_launches);
 }
 
 #[test]

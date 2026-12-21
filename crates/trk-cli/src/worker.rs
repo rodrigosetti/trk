@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use trk_core::config_v2::settings::{LauncherDriver, WorkerRexRouting};
+use trk_core::dashboard::CheckSchedule;
 use trk_core::error::{Code, Error, Result};
 use trk_core::system::{hostname, process_started_before};
 use trk_core::worker::{WorkerAttempt, WorkerSelection, WorkerStatus};
@@ -111,6 +112,7 @@ fn describe(
     c: &trk_core::Ctx<'_>,
     attempt: WorkerAttempt,
     probe: bool,
+    schedule: Option<&CheckSchedule>,
 ) -> Result<Value> {
     let diagnostic = match attempt.phase.as_str() {
         "reserved" => {
@@ -138,8 +140,13 @@ fn describe(
         _ => "owned session occupies a slot, including while waiting".to_string(),
     };
     let state = c.issue(&attempt.issue)?.state;
-    let status =
-        crate::run_status::inspect_with_probes(env, c, c.run_record(&attempt.run_id)?, probe)?;
+    let status = crate::run_status::inspect_with_probes(
+        env,
+        c,
+        c.run_record(&attempt.run_id)?,
+        probe,
+        schedule,
+    )?;
     let diagnostic = format!(
         "{diagnostic}; claim {}; terminal {}; harness {}{}",
         status.claim_authority,
@@ -298,7 +305,7 @@ fn tick_inner(
     let attempts = store.read(Some(actor), |c| {
         c.worker_attempts(name)?
             .into_iter()
-            .map(|attempt| describe(env, c, attempt, !dry_run))
+            .map(|attempt| describe(env, c, attempt, !dry_run, None))
             .collect::<Result<Vec<_>>>()
     })?;
     let occupied_after = attempts.len();
@@ -691,11 +698,20 @@ fn states(
     ("enabled", status)
 }
 
-pub(crate) fn snapshot(env: &Env, c: &trk_core::Ctx<'_>) -> Result<Vec<WorkerStatus>> {
-    fleet(env, c, &Scope::default())
+pub(crate) fn snapshot(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    schedule: &CheckSchedule,
+) -> Result<Vec<WorkerStatus>> {
+    fleet(env, c, &Scope::default(), Some(schedule))
 }
 
-fn fleet(env: &Env, c: &trk_core::Ctx<'_>, scope: &Scope) -> Result<Vec<WorkerStatus>> {
+fn fleet(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    scope: &Scope,
+    schedule: Option<&CheckSchedule>,
+) -> Result<Vec<WorkerStatus>> {
     let selected = scope
         .checkout
         .as_ref()
@@ -736,7 +752,7 @@ fn fleet(env: &Env, c: &trk_core::Ctx<'_>, scope: &Scope) -> Result<Vec<WorkerSt
         let setting = c.worker_setting(&name)?;
         let worker = context.ok().and_then(|(_, selected)| selected.user.workers.get(local));
         let attempts = c.worker_attempts(&name)?.into_iter()
-            .map(|attempt| describe(env, c, attempt, true)).collect::<Result<Vec<_>>>()?;
+            .map(|attempt| describe(env, c, attempt, true, schedule)).collect::<Result<Vec<_>>>()?;
         let occupied = attempts.len();
         let slots = worker.map(|worker| worker.slots.get());
         let available = slots.unwrap_or(0).saturating_sub(occupied).min(remaining);
@@ -903,7 +919,7 @@ fn list(env: &Env, scope: &Scope) -> Result<Out> {
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
-        Ok((fleet(env, c, scope)?, queue))
+        Ok((fleet(env, c, scope, None)?, queue))
     })?;
     let mut text = if workers.is_empty() {
         "No workers configured or retained; define [workers.NAME] with query and slots.".into()
@@ -922,7 +938,7 @@ fn status(env: &Env, scope: &Scope, name: &str) -> Result<Out> {
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
-        Ok((fleet(env, c, scope)?, queue))
+        Ok((fleet(env, c, scope, None)?, queue))
     })?;
     let worker = workers
         .into_iter()

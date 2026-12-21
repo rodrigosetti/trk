@@ -112,6 +112,13 @@ path. `data.repository` is null without `--repo`, even when invoked inside Git.
 object shape, but its `id` is null if the checkout is not recorded. This is
 distinct from an issue with `repository: null`.
 
+Use `trk whoami --compact --json` for routine identity checks. It uses the
+same JSON envelope and returns only `version`, `actor`, `home`, `repository`,
+`db`, and `skill` in `data`. `--repo PATH` has the same meaning in both forms.
+Omit `--compact` for configuration provenance and queue diagnostics; the
+default response is unchanged. For assigned work, still use `trk show` to
+verify the current claim, run, and authority generation.
+
 `create` without `--repo PATH` files unassociated work. For associated work
 the `create` event includes `payload.repository_id`. `edit` preserves the
 association unless given `--repo PATH` or `--clear-repo`. A change produces

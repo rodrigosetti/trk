@@ -144,7 +144,7 @@ pub(super) fn dispatch(
         Cmd::Create { repo, .. }
         | Cmd::Edit { repo, .. }
         | Cmd::Fields { repo, .. }
-        | Cmd::Whoami { repo }
+        | Cmd::Whoami { repo, .. }
         | Cmd::Agent { repo, .. } => repo.as_deref().map(Checkout::discover).transpose()?,
         _ => None,
     };
@@ -162,6 +162,10 @@ pub(super) fn dispatch(
             | Cmd::Attach { .. }
             | Cmd::Send { .. }
             | Cmd::Reap
+            | Cmd::Whoami {
+                compact: true,
+                repo: None,
+            }
     ) {
         Env::installation(g)?
     } else if readonly {
@@ -326,7 +330,7 @@ fn execute(
         Cmd::Reap => action(Action::Reap {}),
         Cmd::Session { .. } => unreachable!(),
         Cmd::Agent { cmd, .. } => agents::agent_cmd(&env, cmd, checkout),
-        Cmd::Whoami { .. } => project::whoami(&env, checkout),
+        Cmd::Whoami { compact, .. } => project::whoami(&env, checkout, compact),
         Cmd::Backup { path } => {
             show_snapshot::check_upgrade(&env.loc.home.db)?;
             project::backup(&env, &path)

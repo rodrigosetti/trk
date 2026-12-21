@@ -6,9 +6,9 @@ During offline maintenance leave the home stopped. `trk server status --json`
 does not start it. Once safe, ordinary reads can start the local server and
 resume enabled workers and queue gates, including automatic merges.
 
-First run `trk whoami --json` and `trk show <ID> --with notes,runs,claims --json`
+First run `trk whoami --compact --json` and `trk show <ID> --with notes,runs,claims --json`
 in the original managed environment. Match `home`, `db`, the exact run,
-actor, current claim and generation. Bare `whoami` reports the user catalog;
+actor, current claim and generation. Without `--repo`, `whoami` reports user context;
 use the issue and run records for the assigned repository or none. Compare
 the recorded checkout, workspace, branch if any and launcher with
 `trk show <ID> --verbose --json` and the actual session. A fresh preview

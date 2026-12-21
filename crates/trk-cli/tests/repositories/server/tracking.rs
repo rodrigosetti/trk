@@ -9,9 +9,11 @@ fn cold_and_running_clients_preserve_identity_input_history_and_exclusive_claims
     let e = writes::setup();
     let cold = e.trk(&e.root, &["show", "00001"]);
     assert_eq!(cold["title"], "Assigned");
+    let identity = e.trk(&e.root, &["whoami", "--compact"]);
     assert!(!e.root.join("tracker/server/api.sock").exists());
     let (_server, _) = serve(&e);
     assert_eq!(e.trk(&e.root, &["show", "00001"]), cold);
+    assert_eq!(e.trk(&e.root, &["whoami", "--compact"]), identity);
     let mut note = e
         .cli(&e.root)
         .args(["note", "00001", "-"])
@@ -137,6 +139,94 @@ fn managed_cli_follows_a_wake_but_rejects_stale_and_reused_grants() {
 }
 
 #[test]
+fn managed_tracking_does_not_wait_for_dashboard_probes() {
+    let e = writes::setup();
+    managed_fixture(&e, "exit 0");
+    let home = e.root.join("tracker");
+    let config = home.join("config.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("exists = [\"true\"]", "exists = [\"sh\", \"hold-probe\"]"),
+    )
+    .unwrap();
+    fs::write(
+        home.join("hold-probe"),
+        "touch probe-entered\nfor i in $(seq 300); do\n  test ! -f probe-released || exit 0\n  sleep 0.025\ndone\nexit 1\n",
+    )
+    .unwrap();
+    e.create(
+        &e.root.join("one"),
+        ".",
+        "Slow terminal probe",
+        &["--id", "00003"],
+    );
+    let (mut store, run) = writes::managed(&e);
+    store
+        .write("agent:omp:slow-probe", false, |c| {
+            c.claim(
+                "00003",
+                trk_core::ops::ClaimOpts {
+                    host: trk_core::system::hostname().map(str::to_owned),
+                    terminal: Some("slow".into()),
+                    launcher: Some("shell".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let (_server, _) = serve(&e);
+    let mut dashboard = curl(&e, "http://localhost", "dashboard")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !home.join("probe-entered").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "dashboard did not start its terminal probe"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let commands: [&[&str]; 4] = [
+        &["show", "00001"],
+        &["note", "00001", "Only once under Reader contention"],
+        &["run", "00002", "--dry-run", "--full"],
+        &["renew", "00001", "--lease", "45m"],
+    ];
+    let children = commands.map(|args| {
+        let mut cmd = e.cli(&e.root);
+        cmd.env("TRK_ACTOR", "agent:omp:managed")
+            .env("TRK_RUN_ID", &run);
+        if args[0] == "renew" {
+            cmd.env("TRK_AUTHORITY_GENERATION", "99");
+        }
+        cmd.args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let [read, write, preview, stale] = children.map(|cmd| cmd.wait_with_output().unwrap());
+    assert!(
+        dashboard.try_wait().unwrap().is_none(),
+        "Reader probe ended early"
+    );
+    fs::write(home.join("probe-released"), "").unwrap();
+    assert!(dashboard.wait().unwrap().success());
+    assert_eq!(data(&read)["claim"]["authority_generation"], 1);
+    assert!(data(&write)["seq"].is_number());
+    assert_eq!(data(&preview)["issue"]["id"], "00002");
+    assert_eq!(stale.status.code(), Some(5));
+    assert_eq!(envelope(&stale)["error"]["code"], "not_permitted");
+    let issue = e.trk(&e.root, &["show", "00001", "--with", "notes"]);
+    assert_eq!(issue["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(issue["notes"][0]["seq"], data(&write)["seq"]);
+    assert_eq!(e.trk(&e.root, &["runs", "00002"]), json!([]));
+}
+
+#[test]
 fn client_recovers_a_lost_commit_response_without_a_second_note() {
     let e = writes::setup();
     let (_server, _) = serve(&e);
@@ -146,7 +236,108 @@ fn client_recovers_a_lost_commit_response_without_a_second_note() {
     assert_eq!(notes["notes"][0]["seq"], receipt["seq"]);
 }
 
-fn lose_first_reply(e: &Fixture, command: &mut Command) -> Value {
+#[test]
+fn private_transport_diagnostics_distinguish_timeout_and_disconnect() {
+    let e = writes::setup();
+    let (_store, run) = writes::managed(&e);
+    let (_server, _) = serve(&e);
+    let (_alias, listener, original) = intercept(&e);
+    let start = || {
+        e.cli(&e.root)
+            .env("TRK_ACTOR", "agent:omp:managed")
+            .env("TRK_RUN_ID", &run)
+            .args(["note", "00001", "Private request body"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let accept = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((client, _)) => break read_request(client),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "expected a private API request");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    };
+    let relay = |route: &str| {
+        let (mut client, headers, body) = accept();
+        assert!(
+            headers
+                .lines()
+                .next()
+                .unwrap()
+                .contains(&format!(" /api/v1/{route} "))
+        );
+        client
+            .write_all(&forward(&original, &headers, &body))
+            .unwrap();
+    };
+    let timeout = start();
+    relay("server");
+    let (held, headers, _) = accept();
+    assert!(headers.starts_with("POST /api/v1/tracking/session "));
+    let timed_out = timeout.wait_with_output().unwrap();
+    drop(held);
+    let error = &envelope(&timed_out)["error"];
+    assert_eq!(timed_out.status.code(), Some(5));
+    assert_eq!(error["code"], "busy");
+    assert_eq!(error["route"], "tracking/session");
+    assert_eq!(error["operation"], "read");
+    assert!(matches!(
+        error["io_kind"].as_str(),
+        Some("WouldBlock" | "TimedOut")
+    ));
+    assert!(error["message"].as_str().unwrap().contains("timed out"));
+
+    let disconnect = start();
+    relay("server");
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        relay("tracking/session");
+        let (client, headers, _) = accept();
+        assert!(headers.starts_with("POST /api/v1/tracking/write "));
+        tokens.push(
+            header(&headers, "Authorization: Bearer ")
+                .unwrap()
+                .to_owned(),
+        );
+        drop(client);
+    }
+    let disconnected = disconnect.wait_with_output().unwrap();
+    assert_eq!(disconnected.status.code(), Some(5));
+    let error = &envelope(&disconnected)["error"];
+    assert_eq!(error["code"], "busy");
+    assert_eq!(error["route"], "tracking/write");
+    assert_eq!(error["operation"], "read");
+    assert_eq!(error["io_kind"], "UnexpectedEof");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("lost connection")
+    );
+
+    for output in [&timed_out, &disconnected] {
+        for channel in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(channel);
+            for secret in tokens.iter().map(String::as_str).chain([
+                run.as_str(),
+                "agent:omp:managed",
+                "Private request body",
+            ]) {
+                assert!(!text.contains(secret), "credential or request data leaked");
+            }
+        }
+    }
+}
+
+fn intercept(e: &Fixture) -> (tempfile::TempDir, UnixListener, PathBuf) {
     let dir = e.root.join("tracker/server");
     let alias = tempfile::tempdir_in(".").unwrap();
     symlink(&dir, alias.path().join("s")).unwrap();
@@ -161,6 +352,48 @@ fn lose_first_reply(e: &Fixture, command: &mut Command) -> Value {
     let listener = UnixListener::bind(&socket).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     listener.set_nonblocking(true).unwrap();
+    (alias, listener, original)
+}
+
+fn header<'a>(headers: &'a str, prefix: &str) -> Option<&'a str> {
+    headers.lines().find_map(|line| line.strip_prefix(prefix))
+}
+
+fn read_request(client: UnixStream) -> (UnixStream, String, Vec<u8>) {
+    client.set_nonblocking(false).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(client);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+    }
+    let mut body = vec![
+        0;
+        header(&headers, "Content-Length: ")
+            .unwrap()
+            .parse()
+            .unwrap()
+    ];
+    reader.read_exact(&mut body).unwrap();
+    (reader.into_inner(), headers, body)
+}
+
+fn forward(original: &Path, headers: &str, body: &[u8]) -> Vec<u8> {
+    let mut upstream = UnixStream::connect(original).unwrap();
+    upstream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    upstream.write_all(headers.as_bytes()).unwrap();
+    upstream.write_all(body).unwrap();
+    let mut response = Vec::new();
+    upstream.read_to_end(&mut response).unwrap();
+    response
+}
+
+fn lose_first_reply(e: &Fixture, command: &mut Command) -> Value {
+    let (_alias, listener, original) = intercept(e);
     let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
     let timeout = Duration::from_secs(5);
     let deadline = Instant::now() + timeout;
@@ -175,35 +408,21 @@ fn lose_first_reply(e: &Fixture, command: &mut Command) -> Value {
             }
             Err(e) => panic!("{e}"),
         };
-        client.set_nonblocking(false).unwrap();
-        client.set_read_timeout(Some(timeout)).unwrap();
-        let mut reader = BufReader::new(client);
-        let mut headers = String::new();
-        while !headers.ends_with("\r\n\r\n") {
-            assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
-        }
-        let header = |name| headers.lines().find_map(|line| line.strip_prefix(name));
-        let mut body = vec![0; header("Content-Length: ").unwrap().parse().unwrap()];
-        reader.read_exact(&mut body).unwrap();
-        let mut upstream = UnixStream::connect(&original).unwrap();
-        upstream.set_read_timeout(Some(timeout)).unwrap();
-        upstream.write_all(headers.as_bytes()).unwrap();
-        upstream.write_all(&body).unwrap();
-        let mut response = Vec::new();
-        upstream.read_to_end(&mut response).unwrap();
-        if let Some(key) = header("Idempotency-Key: ") {
+        let (mut client, headers, body) = read_request(client);
+        let response = forward(&original, &headers, &body);
+        if let Some(key) = header(&headers, "Idempotency-Key: ") {
             keys.push(key.to_owned());
             if keys.len() == 1 {
                 assert!(response.starts_with(b"HTTP/1.0 200"));
                 continue;
             }
         }
-        reader.get_mut().write_all(&response).unwrap();
+        client.write_all(&response).unwrap();
     }
     let receipt = data(&child.wait_with_output().unwrap());
     assert_eq!(keys.len(), 2);
     assert_eq!(keys[0], keys[1]);
-    fs::rename(original, socket).unwrap();
+    fs::rename(&original, original.with_file_name("api.sock")).unwrap();
     receipt
 }
 

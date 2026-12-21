@@ -84,6 +84,21 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
 }
 
 impl Ctx<'_> {
+    /// Read just the committed generation used to pin a private CLI grant.
+    ///
+    /// # Errors
+    /// Fails for an unknown run or unreadable generation.
+    pub fn run_authority_generation(&self, id: &str) -> Result<AuthorityGeneration> {
+        self.conn
+            .query_row(
+                "SELECT authority_generation FROM run WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| not_found("run", id))
+    }
+
     ///
     /// # Errors
     /// Fails for an unknown run or malformed stored run or launcher data.

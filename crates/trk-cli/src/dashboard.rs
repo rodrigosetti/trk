@@ -7,7 +7,7 @@ use serde_json::Value;
 use trk_app::tracking::runtime::Query;
 use trk_app::{POLL, snapshot};
 use trk_core::Store;
-use trk_core::dashboard::Dashboard;
+use trk_core::dashboard::{CheckSchedule, Dashboard};
 use trk_core::error::Result;
 use trk_core::repository::Checkout;
 
@@ -31,16 +31,28 @@ pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::Child> {
 }
 
 impl trk_app::Observations for Env {
-    fn workers(&self, c: &trk_core::Ctx<'_>) -> Result<Vec<trk_core::worker::WorkerStatus>> {
-        crate::worker::snapshot(self, c)
+    fn workers(
+        &self,
+        c: &trk_core::Ctx<'_>,
+        schedule: &CheckSchedule,
+    ) -> Result<Vec<trk_core::worker::WorkerStatus>> {
+        crate::worker::snapshot(self, c, schedule)
     }
 
-    fn diagnostics(&self, c: &trk_core::Ctx<'_>, id: &str) -> Result<Value> {
-        Ok(serde_json::to_value(crate::run_status::inspect(
+    fn diagnostics(
+        &self,
+        c: &trk_core::Ctx<'_>,
+        id: &str,
+        schedule: &CheckSchedule,
+    ) -> Result<Value> {
+        let status = crate::run_status::inspect_with_probes(
             self,
             c,
             c.run_record(id)?,
-        )?)?)
+            true,
+            Some(schedule),
+        )?;
+        Ok(serde_json::to_value(status)?)
     }
 
     fn alive(

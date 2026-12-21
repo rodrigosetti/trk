@@ -3,7 +3,7 @@
 ## Configuration
 
 The installation (`TRK_HOME`, default `~/.trk`) owns `config.toml`, `trk.db`,
-the issue graph, dashboard and queue. Check `trk whoami --json` for `home`,
+the issue graph, dashboard and queue. Check `trk whoami --compact --json` for `home`,
 `db` and `actor`. No checkout is inferred, even inside Git. No registration
 is needed: `--repo PATH` for catalog discovery or filing automatically trusts
 the primary checkout's optional `.trk/config.toml`, including ignored files
@@ -177,7 +177,8 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable managed issue branches |
 | `trk agent list [--repo PATH]`, `trk agent preview <agent> [--issue ID or --repo PATH]`, `trk agent check [--repo PATH]` | Inspect the selected catalog; an issue preview uses the stored association and includes rendered instructions and briefing |
 | `trk install`, `trk install --list-bundles` | Initialize a user tracker and shared skill. Choose one of `--guided`, `--bundle local` (default), `--bundle github`, `--from FILE.toml` or `--minimal`. Directory imports are unsupported. |
-| `trk whoami [--repo PATH]`, `trk backup <PATH>` | Identity (`home`, `db`, nullable selected `repository`) and consistent database-only backup to a new file |
+| `trk whoami [--compact] [--repo PATH]` | Identity (`home`, `db`, `actor`, `version`, `skill`, nullable selected `repository`); omit `--compact` for catalog and queue diagnostics |
+| `trk backup <PATH>` | Consistent database-only backup to a new file |
 | `trk upgrade --json` | Preview a compatible per-user upgrade. Not a substitute for offline import. See [installation](installation.md). |
 
 `-d` takes text, `@file`, or `@-` for stdin. Named field values are literal.

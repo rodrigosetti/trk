@@ -8,10 +8,10 @@ use crate::env::Env;
 use crate::render::Out;
 use crate::{install_source, skill};
 
-pub(super) fn whoami(env: &Env, checkout: Option<Checkout>) -> Result<Out> {
+pub(super) fn whoami(env: &Env, checkout: Option<Checkout>, compact: bool) -> Result<Out> {
     Ok(Out::Data(crate::server::read(
         env,
-        trk_app::tracking::queries::Read::Whoami { checkout },
+        trk_app::tracking::queries::Read::Whoami { checkout, compact },
     )?))
 }
 
@@ -19,8 +19,9 @@ pub(super) fn identity(
     env: &Env,
     store: &trk_core::Store,
     checkout: Option<&Checkout>,
+    compact: bool,
 ) -> Result<serde_json::Value> {
-    let (counts, lock, queue, repository, executions) = store.read(None, |c| {
+    store.read(None, |c| {
         let repository = match checkout {
             None => serde_json::Value::Null,
             Some(checkout) => {
@@ -35,32 +36,39 @@ pub(super) fn identity(
                 }
             }
         };
-        Ok((
-            c.counts()?,
-            c.check_lock()?,
-            c.queue()?,
-            repository,
-            c.executions()?,
-        ))
-    })?;
-    let data = json!({
-        "version": env!("TRK_VERSION"),
-        "actor": env.actor,
-        "home": env.loc.home.dir,
-        "repository": repository,
-        "db": env.loc.home.db,
-        "worktrees": env.worktrees_dir()?,
-        "skill": skill::configured_state(&crate::env::user_home()?, &env.user.skill),
-        "default_type": env.user.issues.default_type,
-        "context": env.catalog_context(&env.user.issues.default_type),
-        "default_type_without_repository": env.schema2.catalog.default_for(false).map(|field| &field.value),
-        "install_source": install_source::status(&env.loc.home.dir),
-        "issues": counts,
-        "queue_running": lock.map(|(pid, host, started, pgid)| json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})),
-        "queue_executions": executions,
-        "queue": queue,
-    });
-    Ok(data)
+        let mut data = json!({
+            "version": env!("TRK_VERSION"),
+            "actor": env.actor,
+            "home": env.loc.home.dir,
+            "repository": repository,
+            "db": env.loc.home.db,
+        });
+        if !compact {
+            data["worktrees"] = json!(env.worktrees_dir()?);
+        }
+        data["skill"] = json!(skill::configured_state(
+            &crate::env::user_home()?,
+            &env.user.skill
+        ));
+        if !compact {
+            data["default_type"] = json!(env.user.issues.default_type);
+            data["context"] = env.catalog_context(&env.user.issues.default_type);
+            data["default_type_without_repository"] = json!(
+                env.schema2
+                    .catalog
+                    .default_for(false)
+                    .map(|field| &field.value)
+            );
+            data["install_source"] = json!(install_source::status(&env.loc.home.dir));
+            data["issues"] = json!(c.counts()?);
+            data["queue_running"] = json!(c.check_lock()?.map(|(pid, host, started, pgid)| {
+                json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})
+            }));
+            data["queue_executions"] = json!(c.executions()?);
+            data["queue"] = json!(c.queue()?);
+        }
+        Ok(data)
+    })
 }
 
 pub(super) fn backup(env: &Env, path: &Path) -> Result<Out> {
