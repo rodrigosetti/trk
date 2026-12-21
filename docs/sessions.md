@@ -696,6 +696,14 @@ doubling to a five-minute cap; a five-minute gap between failures resets the str
 Failure diagnostics and `next_retry_at` survive server restart; stop clears
 pending retry timing without erasing the last failure. Other workers continue
 during backoff.
+
+An explicit release by a worker's agent frees the slot immediately but defers
+automatic launches of that issue across all workers for five minutes. Other ready
+matches can use the slot. Worker status and the Automation console show the
+deferred issue and when it becomes eligible again, including after a restart.
+Once it is safe to continue, `trk run ID` can start that ready issue sooner.
+An explicit `trk worker tick` and its preview also bypass this automatic cooldown.
+
 After server loss or reboot, check `trk server status` and `trk worker list`
 before `trk server start`. Retained attempts prevent duplicate launches.
 

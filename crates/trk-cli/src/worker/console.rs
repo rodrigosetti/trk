@@ -114,6 +114,7 @@ fn inspect(
             decision: "unavailable".into(),
             issues: vec![],
             error: None,
+            release_backoff: None,
         },
     };
     let (intent, status) = states(definition.is_some(), &setting, coordinator);

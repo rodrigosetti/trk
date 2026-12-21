@@ -177,6 +177,10 @@
           </Help>
             {#each worker.selection.issues as issue} <a href={issueLink(route, issue)}><Meta kind="id" value={issue} /></a>{/each}
           </p>
+          {#if worker.selection.release_backoff}
+            {@const deferred = worker.selection.release_backoff}
+            <p class="warning"><a href={issueLink(route, deferred.issue)}><Meta kind="id" value={deferred.issue} /></a> was released by its worker agent. Eligible for automatic retry at <time datetime={deferred.retry_at}>{timestamp(deferred.retry_at)}</time>. To start sooner when safe, use <code>trk run {deferred.issue}</code>.</p>
+          {/if}
           {#if worker.selection.error}<p class="warning">Fix the query or saved view: {worker.selection.error.message}</p>{/if}
           {#if !worker.slots}<p class="warning">Restore the checkout or worker definition, or pause admissions.</p>{/if}
           {#if worker.status === 'down'}<p class="warning">No live local coordinator. Start the local server to restore enabled workers.</p>

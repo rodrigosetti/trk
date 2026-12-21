@@ -500,6 +500,36 @@ fn seed_worker_attempts(store: &mut Store) {
 }
 
 #[test]
+fn automation_reports_worker_release_backoff() {
+    let e = setup();
+    configure(&e, "\n[workers.cooldown]\nquery='id=00001'\nslots=1\n");
+    let mut store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    store
+        .write(AGENT, false, |c| {
+            let attempt = c
+                .reserve_worker("cooldown", 1, "00001", ClaimOpts::default())?
+                .unwrap();
+            c.worker_phase(&attempt.id, "launching")?;
+            c.worker_phase(&attempt.id, "started")?;
+            c.release_claim("00001", false, Some("External dependency unavailable"))
+        })
+        .unwrap();
+    let (_server, origin) = serve(&e);
+    let owner = human(&e, &origin);
+    let state = read(&e, &owner);
+    let cooldown = &state["workers"][0];
+    assert_eq!(cooldown["worker"], "cooldown");
+    assert_eq!(cooldown["available"], 1);
+    assert_eq!(cooldown["selection"]["decision"], "release_backoff");
+    assert_eq!(cooldown["selection"]["release_backoff"]["issue"], "00001");
+    browser(&e, &origin, "release-backoff");
+}
+
+#[test]
 fn automation_reports_execution_backoff_and_waiting_ownership() {
     let e = setup();
     configure(

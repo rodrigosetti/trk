@@ -20,6 +20,18 @@ trial: try {
   const queue = panel('Waiting queue');
   const workers = panel('Workers');
   await tab('Issues').waitFor();
+  if (state === 'release-backoff') {
+    await tab('Workers').click();
+    const deferred = workers.locator('p.warning').filter({ hasText: 'was released by its worker agent' });
+    const issue = deferred.getByRole('link', { name: '#00001' });
+    await issue.waitFor();
+    await deferred.getByText('trk run 00001').waitFor();
+    assert(Number.isFinite(Date.parse(await deferred.locator('time').getAttribute('datetime'))));
+    await issue.click();
+    await page.getByRole('link', { name: /Back to work/ }).waitFor();
+    assert.deepEqual(errors, []);
+    break trial;
+  }
   if (state === 'routing') {
     await tab('Workers').click();
     await workers.getByText('Rex routes by checkout folder.', { exact: false }).waitFor();

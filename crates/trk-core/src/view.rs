@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::model::{Claim, Edge, Event, Issue, State};
 use crate::query;
 use crate::store::{CLAIM_COLS, Ctx, ISSUE_COLS, SESSION_CLAIM_FILTER, row_to_claim, row_to_issue};
+use crate::worker::{ReleaseBackoff, WORKER_RELEASED_AT};
 
 mod types;
 pub use types::*;
@@ -294,13 +295,53 @@ impl Ctx<'_> {
             .query_map(rusqlite::params_from_iter(params.iter()), row_to_issue)?
             .collect::<std::result::Result<_, _>>()?;
         drop(st);
+        self.issue_list_views(&issues)
+    }
+
+    /// Select ready work for automatic worker admission. A cooling issue
+    /// does not consume a slot or count against the selection limit. Return
+    /// the first deferred match encountered in the worker's selection order.
+    ///
+    /// # Errors
+    /// Propagates selection, release history and issue view errors.
+    pub fn list_supervised_worker_issues(
+        &self,
+        q: &str,
+        sort: Option<&str>,
+        limit: usize,
+        checkout: Option<&crate::repository::Checkout>,
+    ) -> Result<(Vec<IssueView>, Option<ReleaseBackoff>)> {
+        let columns = format!("{ISSUE_COLS}, {WORKER_RELEASED_AT} AS worker_released_at");
+        let (sql, params) =
+            self.issue_selection(&columns, q, sort, (limit == 0).then_some(0), checkout)?;
+        let mut stmt = self.conn.prepare(&sql)?;
+        let cutoff = ReleaseBackoff::cutoff(self.now).into();
+        let mut rows = stmt.query(rusqlite::params_from_iter(
+            std::iter::once(&cutoff).chain(&params),
+        ))?;
+        let mut issues = Vec::new();
+        let mut deferred = None;
+        while issues.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            if let Some(at) = row.get::<_, Option<String>>("worker_released_at")? {
+                if deferred.is_none() {
+                    deferred = Some(ReleaseBackoff::new(row.get("id")?, &at)?);
+                }
+            } else {
+                issues.push(row_to_issue(row)?);
+            }
+        }
+        Ok((self.issue_list_views(&issues)?, deferred))
+    }
+
+    fn issue_list_views(&self, issues: &[Issue]) -> Result<Vec<IssueView>> {
         let mut waiting = if issues.iter().any(|i| i.state == State::Waiting) {
             self.check_schedule()?.waiting
         } else {
             std::collections::HashMap::new()
         };
-        let mut out = vec![];
-        for i in &issues {
+        let mut out = Vec::with_capacity(issues.len());
+        for i in issues {
             out.push(self.issue_view_with_waiting(
                 i,
                 With {

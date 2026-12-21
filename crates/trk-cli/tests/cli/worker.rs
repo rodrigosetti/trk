@@ -1899,6 +1899,110 @@ fn worker_admission_distinguishes_lock_contention_from_io_errors() {
 }
 
 #[test]
+fn supervised_release_defers_only_that_issue_across_admissions() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[tags]\nauto-run = 'Dispatch when ready'\n[workers.bugs]\nquery = '@auto'\nslots = 1\n[workers.overlap]\nquery = '@auto'\nslots = 1\n[views.auto]\nquery = 'tag=auto-run'\nlimit = 1\n",
+    );
+    let first = e.create(&["Persistent blocker", "--tag", "auto-run", "-p", "P0"]);
+    let second = e.create(&["Other work", "--tag", "auto-run", "-p", "P1"]);
+    // Drive exactly one real scheduler admission per subprocess, without a
+    // background coordinator competing for the slot or a wall-clock sleep.
+    e.ok(&["server", "stop"]);
+    let mut store = trk_core::Store::open(
+        &e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts {
+            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let operator = "human:alice@example.com";
+    let enable = |store: &mut trk_core::Store, enabled| {
+        store
+            .write(operator, false, |c| {
+                c.set_worker_enabled("bugs", enabled)?;
+                c.set_worker_enabled("overlap", enabled)
+            })
+            .unwrap();
+    };
+    enable(&mut store, true);
+    let admit = |at| e.at(at, &["worker", "admit", "bugs"]);
+    let release = |store: &mut trk_core::Store, admission: &Value, at: &str| {
+        store.opts.now = Some(at.parse().unwrap());
+        let actor = admission["results"][0]["data"]["actor"].as_str().unwrap();
+        store
+            .write(actor, false, |c| {
+                c.note(&first, "The external problem is still unresolved.", None)?;
+                c.release_claim(&first, false, Some("Not safe to retry yet"))
+            })
+            .unwrap();
+    };
+
+    let initial = admit("2026-11-20T10:00:00Z");
+    assert_results(&initial, &[(&first, "started")]);
+    release(&mut store, &initial, "2026-11-20T10:00:01Z");
+
+    let other = admit("2026-11-20T10:00:02Z");
+    assert_results(&other, &[(&second, "started")]);
+    assert_eq!(other["release_backoff"]["issue"], first);
+    let second_actor = other["results"][0]["data"]["actor"].as_str().unwrap();
+    store
+        .write(second_actor, false, |c| {
+            c.close(&second, "done", None, false)
+        })
+        .unwrap();
+    let overlap = e.at("2026-11-20T10:00:03Z", &["worker", "admit", "overlap"]);
+    assert_results(&overlap, &[]);
+    assert_eq!(overlap["release_backoff"]["issue"], first);
+    for at in ["2026-11-20T10:00:03Z", "2026-11-20T10:05:00Z"] {
+        let deferred = admit(at);
+        assert_results(&deferred, &[]);
+        assert_eq!(deferred["decision"], "release_backoff");
+        assert_eq!(deferred["release_backoff"]["issue"], first);
+        assert_eq!(
+            deferred["release_backoff"]["retry_at"],
+            "2026-11-20T10:05:01Z"
+        );
+    }
+
+    let retried = admit("2026-11-20T10:05:01Z");
+    assert_results(&retried, &[(&first, "started")]);
+    release(&mut store, &retried, "2026-11-20T10:05:02Z");
+    assert_results(&admit("2026-11-20T10:05:03Z"), &[]);
+    assert_eq!(launches(&e).len(), 3);
+
+    enable(&mut store, false);
+    e.ok(&["server", "start"]);
+    let status = e.at("2026-11-20T10:05:04Z", &["worker", "status", "bugs"]);
+    assert_eq!(status["selection"]["decision"], "release_backoff");
+    assert_eq!(status["selection"]["release_backoff"]["issue"], first);
+    assert!(status["last_failure"].is_null());
+    let manual = e.at("2026-11-20T10:05:04Z", &["run", &first]);
+    assert_eq!(manual["status"], "started");
+    let manual_actor = manual["actor"].as_str().unwrap();
+    store.opts.now = Some("2026-11-20T10:05:05Z".parse().unwrap());
+    store
+        .write(manual_actor, false, |c| {
+            c.release_claim(&first, false, None)
+        })
+        .unwrap();
+    e.at(
+        "2026-11-20T10:05:06Z",
+        &["edit", &first, "--remove-tag", "auto-run"],
+    );
+    e.ok(&["server", "stop"]);
+    enable(&mut store, true);
+    for at in ["2026-11-20T10:05:07Z", "2026-11-20T10:11:00Z"] {
+        let unmatched = admit(at);
+        assert_results(&unmatched, &[]);
+        assert_eq!(unmatched["decision"], "no_match");
+    }
+    assert_eq!(launches(&e).len(), 4);
+}
+
+#[test]
 fn stopped_worker_rejects_hidden_admission_without_launching() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
