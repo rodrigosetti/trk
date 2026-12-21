@@ -12,9 +12,11 @@ use std::process::Command;
 use trk_core::ops::ClaimOpts;
 use trk_core::{Store, StoreOpts};
 
+mod support;
+
 const ACTOR: &str = "human:branch-fixture@example.invalid";
 struct Fixture {
-    dir: tempfile::TempDir,
+    dir: support::FixtureDir,
     home: tempfile::TempDir,
     id: String,
     worktree: PathBuf,
@@ -24,7 +26,7 @@ impl Fixture {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         std::fs::create_dir_all(&root).unwrap();
         let mut f = Self {
-            dir: tempfile::tempdir_in(&root).unwrap(),
+            dir: support::FixtureDir::new(tempfile::tempdir_in(&root).unwrap()),
             home: tempfile::tempdir_in(&root).unwrap(),
             id: String::new(),
             worktree: PathBuf::new(),
@@ -118,7 +120,8 @@ impl Fixture {
     }
     fn command(&self) -> Command {
         let mut command = Command::new(assert_cmd::cargo::cargo_bin("trk"));
-        command
+        self.dir
+            .bind(&mut command)
             .current_dir(self.dir.path())
             .env_remove("TRK_DIR")
             .env("HOME", self.home.path())
@@ -791,19 +794,11 @@ impl Fixture {
     }
 }
 
-struct Shutdown<'a>(&'a Fixture);
-impl Drop for Shutdown<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.command().args(["server", "stop"]).output();
-    }
-}
-
 #[test]
 fn server_admits_later_pr_and_timer_while_a_provider_is_blocked() {
     use std::io::Write;
     use std::time::{Duration, Instant};
     let f = Fixture::new("github", "");
-    let _shutdown = Shutdown(&f);
     writeln!(
         std::fs::OpenOptions::new()
             .append(true)
@@ -907,7 +902,6 @@ fn server_restart_recovers_publication_without_repeating_verification_or_merge()
     use std::time::{Duration, Instant};
 
     let f = Fixture::new("local", "echo verify >> \"$HOME/verified\"");
-    let _shutdown = Shutdown(&f);
     let head = f.git(&f.worktree, &["rev-parse", "HEAD"]);
     f.accept();
     let wait = f

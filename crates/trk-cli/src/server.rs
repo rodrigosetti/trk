@@ -311,6 +311,7 @@ fn serve(
                             _ = interrupt.recv() => (),
                             _ = hangup.recv() => (),
                             () = stop.notified() => (),
+                            () = crate::fixture_lifetime::until_ended() => (),
                         }
                     };
                     tokio::pin!(shutdown);

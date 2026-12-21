@@ -445,6 +445,12 @@ impl Interrupt {
     }
 
     fn check(&self) -> std::io::Result<()> {
+        if crate::fixture_lifetime::ended() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "queue runner's integration fixture ended",
+            ));
+        }
         match self.signal.load(Ordering::Relaxed) {
             0 => Ok(()),
             signal => Err(std::io::Error::new(

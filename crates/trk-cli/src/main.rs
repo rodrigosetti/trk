@@ -6,6 +6,7 @@ mod completion;
 mod dashboard;
 mod editor;
 mod env;
+mod fixture_lifetime;
 mod gate_view;
 mod gates;
 mod gc;
@@ -994,6 +995,10 @@ fn main() {
             .with_hint("Remove --dir and unset TRK_DIR outside legacy sessions. Select a user installation with TRK_HOME (default ~/.trk); migrate project databases offline, never point TRK_HOME at them.");
         r.error(&error);
         std::process::exit(error.exit_code());
+    }
+    if let Err(error) = fixture_lifetime::join() {
+        r.error(&error.into());
+        std::process::exit(1);
     }
     let _maintenance = commands::import::guard(&cli.cmd).unwrap_or_else(|error| {
         r.error(&error);

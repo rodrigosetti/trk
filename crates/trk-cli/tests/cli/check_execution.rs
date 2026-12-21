@@ -63,7 +63,7 @@ fn a_check_that_runs_too_long_is_killed() {
     e.configure(|config| {
         config["queue"]["timeout"] = "1s".into();
     });
-    let id = e.waiting("hangs", "echo started; sleep 30; exit 0");
+    let id = e.waiting("hangs", STUBBORN_CHECK);
     let t = std::time::Instant::now();
     let r = e.ok(&["queue", "run"]);
     assert!(t.elapsed().as_secs() < 15, "the check was not killed");
@@ -73,6 +73,18 @@ fn a_check_that_runs_too_long_is_killed() {
     assert_eq!(v["state"], "open");
     assert_eq!(v["gate_result"]["evidence"]["kind"], "runner_error");
     assert_eq!(v["gate_result"]["evidence"]["error"]["code"], "timeout");
+    let group = std::fs::read_to_string(e.repo().join("check-shell"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let descendant = std::fs::read_to_string(e.repo().join("check-child"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!check_group_alive(group), "a check survived timeout");
+    assert!(trk_core::system::process_identity(descendant).is_none());
 }
 
 #[test]
@@ -113,16 +125,14 @@ fn check_interruption(signal: &str) {
     let before = e.ok(&["show", &id]);
     let mut runner = CheckRunner::spawn(&e);
     let pgid = runner.ready();
-    check_wait_until("the TERM-resistant descendant to start", || {
-        std::fs::read_to_string(e.repo().join("check-child"))
-            .is_ok_and(|s| s.trim().parse::<i64>().is_ok())
-    });
+    let owned = fixture_process::capture(&[pgid, runner.descendant_ready()]);
     runner.signal(signal);
     runner.wait();
     assert!(
         !check_group_alive(pgid),
         "a check descendant survived {signal}"
     );
+    fixture_process::assert_exited(&owned);
     let after = e.ok(&["show", &id]);
     assert_eq!(after["state"], "waiting");
     assert_eq!(after["waiting"], before["waiting"]);
@@ -163,10 +173,7 @@ fn check_sigkill_keeps_ownership_until_the_old_group_is_gone() {
     let mut before = e.ok(&["show", &id]);
     let mut runner = CheckRunner::spawn(&e);
     let pgid = runner.ready();
-    check_wait_until("the crash survivor to start", || {
-        std::fs::read_to_string(e.repo().join("check-child"))
-            .is_ok_and(|s| s.trim().parse::<i64>().is_ok())
-    });
+    runner.descendant_ready();
     runner.signal("-KILL");
     assert!(!runner.wait().success());
     assert!(check_group_alive(pgid));
@@ -204,6 +211,27 @@ fn check_sigkill_keeps_ownership_until_the_old_group_is_gone() {
 }
 
 #[test]
+fn check_survives_a_crashed_runner_but_not_its_fixture() {
+    let e = Env::new();
+    e.waiting("runner crash without a release write", STUBBORN_CHECK);
+    let mut runner = CheckRunner::spawn(&e);
+    let group = runner.ready();
+    let owned = fixture_process::capture(&[group, runner.descendant_ready()]);
+    runner.signal("-KILL");
+    assert!(!runner.wait().success());
+    assert!(
+        check_group_alive(group),
+        "check did not survive runner crash"
+    );
+
+    // No runner remains to signal the check or reap its direct shell.
+    // Closing the fixture still lets the shell reap the stubborn child.
+    drop(runner);
+    drop(e);
+    fixture_process::assert_exited(&owned);
+}
+
+#[test]
 fn check_shell_exit_cleans_up_surviving_descendants_before_release() {
     let e = Env::new();
     let check = STUBBORN_CHECK.replace(
@@ -213,10 +241,7 @@ fn check_shell_exit_cleans_up_surviving_descendants_before_release() {
     let id = e.waiting("background check", &check);
     let mut runner = CheckRunner::spawn(&e);
     let pgid = runner.ready();
-    check_wait_until("the background descendant to start", || {
-        std::fs::read_to_string(e.repo().join("check-child"))
-            .is_ok_and(|s| s.trim().parse::<i64>().is_ok())
-    });
+    runner.descendant_ready();
     e.wait_gate(
         &id,
         "echo second > \"$TRK_REPO/check-second\"; exit 75",

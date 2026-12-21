@@ -113,9 +113,7 @@ fn active_restart(exit: i32, targeted: bool) {
     ];
     let mut runner = install.spawn(&e, &args);
     let pgid = runner.ready();
-    check_wait_until("the TERM-resistant descendant", || {
-        e.repo().join("check-child").exists()
-    });
+    runner.descendant_ready();
     install.replace();
     assert_check_busy(&e, runner.child.id(), pgid);
     assert_eq!(std::fs::read(&install.stderr).unwrap(), b"");

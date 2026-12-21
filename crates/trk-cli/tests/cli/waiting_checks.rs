@@ -577,15 +577,9 @@ fn headless_gate_is_rejected_without_waking_an_older_session() {
 
 fn due_watcher(e: &Env) -> CheckRunner {
     // Unlike Env's usual frozen clock, retries must become due as time passes.
-    let child = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"))
-        .current_dir(e.repo())
-        .env("HOME", e.dir.path().join("home"))
-        .env("TRK_USER_DIR", e.user_dir())
-        .env("TRK_HOME", e.trk_dir())
-        .env("TRK_ACTOR", "human:alice@example.com")
+    let child = e
+        .std_cmd()
         .env_remove("TRK_NOW")
-        .env_remove("TRK_FORMAT")
-        .env_remove("TRK_DIR")
         .args(["queue", "run", "--watch", "1h", "--no-gc"])
         .stdout(std::fs::File::create(e.repo().join("watch-output")).unwrap())
         .stderr(std::fs::File::create(e.repo().join("watch-error")).unwrap())

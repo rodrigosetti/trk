@@ -68,7 +68,7 @@ impl Terminal {
 
 fn isolated() -> Env {
     let e = Env {
-        dir: tempfile::tempdir().unwrap(),
+        dir: support::FixtureDir::new(tempfile::tempdir().unwrap()),
     };
     std::fs::create_dir(e.repo()).unwrap();
     let bin = e.dir.path().join("bin");

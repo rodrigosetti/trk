@@ -44,6 +44,9 @@ impl Signals {
     }
 
     fn pending(&self) -> Option<Signal> {
+        if crate::fixture_lifetime::ended() {
+            return Some(Signal::TERM);
+        }
         Self::WATCHED
             .get(self.latest.load(Ordering::Relaxed))
             .copied()
