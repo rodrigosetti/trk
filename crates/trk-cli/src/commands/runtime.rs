@@ -87,12 +87,21 @@ fn automation(env: &Env) -> Result<Out> {
     })
 }
 
-pub(super) fn query(env: &Env, q: Query) -> Result<Projection> {
+pub(super) fn query(env: &Env, q: Query, standalone: bool) -> Result<Projection> {
     let out = match q {
         Query::Sessions {} => run::sessions(env),
         Query::Preview(spec) => {
-            // A standalone preview must not even create source sidecars.
-            let (_snapshot, store) = env.snapshot_store()?;
+            // Offline previews must not create source sidecars. A running
+            // server already owns the WAL; let SQLite read through its writers.
+            let (_snapshot, store) = if standalone {
+                env.snapshot_store()?
+            } else {
+                let snapshot = tempfile::tempdir()?;
+                let database = snapshot.path().join(crate::env::DB_NAME);
+                super::show_snapshot::backup(&env.loc.home.db, &database)?;
+                let store = Store::open_read_only(&database, env.store_opts()?)?;
+                (snapshot, store)
+            };
             launch(env, &store, spec, true)
         }
         Query::QueueList {} => check::list(env),
