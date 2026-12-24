@@ -77,9 +77,25 @@ fn deps_and_explicit_ids() {
     assert_eq!(e.ok(&["list", "blocked"]).as_array().unwrap().len(), 2);
     e.ok(&["dep", "remove", &a, "--blocks", &b]);
     e.err(&["dep", "remove", &a, "--blocks", &b], 3, "not_found");
-    for invalid in ["other-1", "00AAA", "00ali", "0aaa"] {
+    let prefixed = e.create(&["Prefixed", "--id", "api-00aaa", "--blocked-by", &a]);
+    assert_eq!(prefixed, "api-00aaa");
+    assert_eq!(
+        e.ok(&["show", "api-00aaa"])["deps"]["blocked_by"][0]["id"],
+        a
+    );
+    for invalid in [
+        "other-1",
+        "00AAA",
+        "00ali",
+        "0aaa",
+        "Api-00aaa",
+        "a-b-00aaa",
+        "-00aaa",
+        "abcdefghijklm-00aaa",
+        "api-00ali",
+    ] {
         e.err(
-            &["create", "--repo", ".", "X", "--id", invalid],
+            &["create", "--repo", ".", "X", &format!("--id={invalid}")],
             2,
             "bad_args",
         );

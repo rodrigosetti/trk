@@ -95,8 +95,9 @@ rather than infer success from the data shape.
 
 
 Treat issue IDs as exact, case-sensitive strings, preserving leading zeroes.
-New IDs have no prefix and can be longer than five characters. Do not parse a
-checkout name from an ID or send the `#` used for [prose mentions](#prose-mention-metadata).
+New repository issues have a slug and hyphen before the random part; independent
+issues have just the random part. Do not infer the checkout from the slug or send
+the `#` used for [prose mentions](#prose-mention-metadata).
 The `repository` field on full issue objects and `dashboard.data.issues` rows
 is null for unassociated issues; otherwise it contains `id`, `primary_root`,
 `git_common_dir`, `git_identity`, and nullable `label` and `unavailable_since`.

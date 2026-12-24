@@ -24,8 +24,8 @@ executable policy for later launches and gates. A missing file means inheritance
 an invalid one fails that catalog, never a fallback to an unrelated checkout.
 Global reads do not compile every checkout's catalog.
 
-Existing issue operations resolve the stored association by exact, prefix-free
-ID (`04kq7`, including its leading zero). `--repo PATH` filters lists without
+Existing issue operations resolve the stored association by exact ID
+(`api-04kq7` or `04kq7`, preserving leading zeroes). `--repo PATH` filters lists without
 changing dependency semantics. On edit it requests reassignment; omission
 preserves the association and `--clear-repo` explicitly requests detachment.
 
@@ -623,8 +623,9 @@ Review `trk upgrade` separately from offline `trk import` of historical project
 databases. Neither entering Git nor selecting a repository migrates old data.
 Retain reviewed repository overrides, imports, handlers and prompts at their
 declaring locations; do not discard the whole `.trk/` when retiring an old
-database. Explicitly remove obsolete prefix settings during conversion, not by
-relaxing normal parsing. Preserve unknown-origin or modified resources; filename
+database. Offline import strips the legacy namespace prefix setting from migration
+proposals; a current repository slug is an independent choice for future IDs.
+Preserve unknown-origin or modified resources; filename
 resemblance is not proof that deletion is safe.
 
 ## 8. Delivery sequence and non-goals

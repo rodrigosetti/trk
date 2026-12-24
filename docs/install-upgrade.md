@@ -405,7 +405,7 @@ trk list 'repo=none' --json
 ```
 
 Omitting `--repo` files independent work **even inside Git**. The default
-here is `research`. Use the complete, prefix-free `data.id` as a string:
+here is `research`. Use the complete `data.id` as a string:
 if it is `04kq7`, run `trk show 04kq7`, not `trk show 4kq7`. Keep leading
 zeros and never add a checkout name. Use `#04kq7` for a mention in prose.
 
@@ -894,7 +894,9 @@ not editing JSON. An inspection plan or failed build must never be promoted.
 
 The plan proposes removing the legacy `[issues] prefix` and installation-only
 `user`, `claims`, `wait`, `queue`, `capacity`, `skill` and `run.worktrees`
-settings from Git overlays. Review `configuration.installation_conflicts`
+settings from Git overlays. The current [repository prefix](issues.md#issue-ids)
+is an independent choice for future issues, not an import mapping.
+Review `configuration.installation_conflicts`
 and `configuration.differences`; do not promote one project's settings to all
 checkouts. The standard `research`, `plan`, `ops` and `trk_config` contracts
 now permit no repository. `trk_config` asks for `requested_change` instead

@@ -44,6 +44,7 @@ fn independent_examples_match_the_published_schema_and_typed_model() {
             r#"schema = 2
 [issues]
 default_type_without_repository = "memo"
+prefix = "api2"
 [compositions.sample]
 default_type_without_repository = "memo"
 [types.change]
@@ -187,7 +188,11 @@ fn strict_keys_shapes_kinds_and_enums_are_rejected_by_both_contracts() {
         "unknown = 1",
         "use = 'std.agents.writer'",
         "use = ['std.compositions.local']",
-        "[issues]\nprefix = 'demo'",
+        "[issues]\nprefix = ''",
+        "[issues]\nprefix = 'Upper'",
+        "[issues]\nprefix = 'api-web'",
+        "[issues]\nprefix = '0123456789012'",
+        "[issues]\nprefix = 2",
         "[issues]\ndefault_typo = 'bug'",
         "[issues]\ndefault_type = 2",
         "[queue]\nmax_wakes = -1",

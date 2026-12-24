@@ -36,6 +36,8 @@ pub struct StoreOpts {
     pub worker_capacity: Option<usize>,
     /// Installed launchers usable by automatic wake routing; None skips admission checks.
     pub routable_launchers: Option<Vec<String>>,
+    /// Override from the selected checkout, used only to allocate new repository IDs.
+    pub issue_prefix: Option<crate::config_v2::settings::IssuePrefix>,
     /// Type assigned to issues created without an explicit type.
     pub default_type: String,
     /// Active catalog types accepted on create and type edits, not historical reads.
@@ -62,6 +64,7 @@ impl Default for StoreOpts {
             chat_resume: true,
             worker_capacity: None,
             routable_launchers: None,
+            issue_prefix: None,
             default_type: crate::seed::DEFAULT_TYPE.into(),
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
             tags: BTreeMap::new(),

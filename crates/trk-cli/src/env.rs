@@ -633,6 +633,7 @@ impl Env {
                     .map(|(name, _)| name.as_str().to_owned())
                     .collect(),
             ),
+            issue_prefix: self.schema2.catalog.settings.issues.prefix.clone(),
             default_type: self.user.issues.default_type.clone(),
             tags: self.user.tags.clone(),
             known_types: self.schema2.catalog.types.keys().cloned().collect(),
@@ -962,9 +963,9 @@ kit = "bundle.toml"
     }
 
     #[test]
-    fn legacy_prefix_is_rejected_without_rewriting_configuration() {
+    fn invalid_prefix_is_rejected_without_rewriting_configuration() {
         let f = Fixture::new();
-        let text = "schema = 2\n[issues]\nprefix = 'local'\n";
+        let text = "schema = 2\n[issues]\nprefix = 'Local'\n";
         f.manifest(text);
         let error = f.env().err().unwrap();
         assert_eq!(error.code(), Code::ConfigInvalid);

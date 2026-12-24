@@ -10,13 +10,16 @@
 //! closed  → open               reopen
 //! ```
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use rand::RngExt;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
+use crate::config_v2::settings::IssuePrefix;
 use crate::error::{Code, Error, Result, bad_args, not_found};
 use crate::model::{
     ActorId, BlockerMode, CLOSE_REASONS, Claim, DEFAULT_PRIORITY, Issue, LINK_LABEL_MAX, Link,
@@ -29,7 +32,60 @@ pub(crate) const MIN_ID_LEN: usize = 5;
 const ID_ATTEMPTS_PER_LENGTH: usize = 8;
 
 pub(crate) fn is_canonical_issue_id(id: &str) -> bool {
+    let suffix = match id.split_once('-') {
+        Some((prefix, suffix)) if IssuePrefix::is_valid(prefix) => suffix,
+        Some(_) => return false,
+        None => id,
+    };
+    is_random_issue_id(suffix)
+}
+
+pub(crate) fn is_random_issue_id(id: &str) -> bool {
     id.len() >= MIN_ID_LEN && id.bytes().all(|c| ID_ALPHABET.as_bytes().contains(&c))
+}
+
+fn checkout_issue_prefix(root: &str) -> String {
+    let name = Path::new(root)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let mut initials = String::with_capacity(IssuePrefix::MAX_LEN);
+    let mut first_word = "";
+    for part in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let bytes = part.as_bytes();
+        if bytes.is_empty() {
+            continue;
+        }
+        let breaks = (1..bytes.len()).filter(|&i| {
+            bytes[i].is_ascii_uppercase()
+                && (!bytes[i - 1].is_ascii_uppercase()
+                    || bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase))
+        });
+        let mut starts = std::iter::once(0).chain(breaks).peekable();
+        while let Some(i) = starts.next() {
+            if initials.is_empty() {
+                first_word = &part[..starts.peek().copied().unwrap_or(part.len())];
+            }
+            initials.push(char::from(bytes[i].to_ascii_lowercase()));
+            if initials.len() == IssuePrefix::MAX_LEN {
+                return initials;
+            }
+        }
+    }
+    match initials.len() {
+        0 => initials.push_str("repo"),
+        1 => {
+            initials.clear();
+            initials.extend(
+                first_word
+                    .bytes()
+                    .take(IssuePrefix::MAX_LEN)
+                    .map(|b| char::from(b.to_ascii_lowercase())),
+            );
+        }
+        _ => {}
+    }
+    initials
 }
 
 /// How much of a failed condition's output is kept in the note.
@@ -534,12 +590,23 @@ impl Ctx<'_> {
     // Create / edit
     // ------------------------------------------------------------------
 
-    fn new_id(&self, mut candidate: impl FnMut(usize) -> String) -> Result<String> {
+    fn new_id(
+        &self,
+        prefix: Option<&str>,
+        mut candidate: impl FnMut(usize, &mut String),
+    ) -> Result<String> {
         // Creation holds the IMMEDIATE write transaction from lookup through insert.
+        let mut id = String::with_capacity(prefix.map_or(0, |p| p.len() + 1) + MIN_ID_LEN);
+        if let Some(prefix) = prefix {
+            id.push_str(prefix);
+            id.push('-');
+        }
+        let suffix_start = id.len();
         let mut len = MIN_ID_LEN;
         loop {
             for _ in 0..ID_ATTEMPTS_PER_LENGTH {
-                let id = candidate(len);
+                id.truncate(suffix_start);
+                candidate(len, &mut id);
                 if !self.issue_exists(&id)? {
                     return Ok(id);
                 }
@@ -587,19 +654,17 @@ impl Ctx<'_> {
     /// # Errors
     /// Rejects invalid fields, missing dependencies and ID collisions that cannot be resolved.
     pub fn create(&self, new: NewIssue) -> Result<String> {
-        self.create_with_candidates(new, |len| {
+        self.create_with_candidates(new, |len, id| {
             let mut rng = rand::rng();
             let alphabet = ID_ALPHABET.as_bytes();
-            (0..len)
-                .map(|_| alphabet[rng.random_range(0..alphabet.len())] as char)
-                .collect()
+            id.extend((0..len).map(|_| char::from(alphabet[rng.random_range(0..alphabet.len())])));
         })
     }
 
     fn create_with_candidates(
         &self,
         new: NewIssue,
-        candidate: impl FnMut(usize) -> String,
+        candidate: impl FnMut(usize, &mut String),
     ) -> Result<String> {
         let issue_type = self
             .opts
@@ -650,19 +715,25 @@ impl Ctx<'_> {
             .iter()
             .map(|b| self.resolve_id(b))
             .collect::<Result<Vec<_>>>()?;
-        let id = match &new.id {
-            Some(id) => {
-                if !is_canonical_issue_id(id) {
-                    return Err(bad_args(format!(
-                        "id '{id}' must contain at least {MIN_ID_LEN} lowercase base32 characters ({ID_ALPHABET})"
-                    )));
-                }
-                if self.issue_exists(id)? {
-                    return Err(bad_args(format!("issue '{id}' already exists")));
-                }
-                id.clone()
+        let id = if let Some(id) = new.id {
+            if !is_canonical_issue_id(&id) {
+                return Err(bad_args(format!(
+                    "id '{id}' must have at least {MIN_ID_LEN} lowercase base32 characters ({ID_ALPHABET}), optionally preceded by a prefix of 1–{} ASCII lowercase letters or digits and a hyphen",
+                    IssuePrefix::MAX_LEN
+                )));
             }
-            None => self.new_id(candidate)?,
+            if self.issue_exists(&id)? {
+                return Err(bad_args(format!("issue '{id}' already exists")));
+            }
+            id
+        } else {
+            let prefix = new.repository.as_ref().map(|checkout| {
+                self.opts.issue_prefix.as_ref().map_or_else(
+                    || Cow::Owned(checkout_issue_prefix(&checkout.primary_root)),
+                    |prefix| Cow::Borrowed(prefix.as_str()),
+                )
+            });
+            self.new_id(prefix.as_deref(), candidate)?
         };
         let repository_id = new
             .repository
@@ -3180,6 +3251,43 @@ mod id_tests {
     }
 
     #[test]
+    fn repository_allocation_collides_only_on_the_full_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+        store
+            .write("human:test@example.com", false, |c| {
+                let checkout = |root: &str| crate::repository::Checkout {
+                    primary_root: root.into(),
+                    git_common_dir: format!("{root}/.git"),
+                    git_identity: root.into(),
+                };
+                let create = |repository| {
+                    c.create_with_candidates(
+                        NewIssue {
+                            title: "New work".into(),
+                            repository,
+                            ..Default::default()
+                        },
+                        |len, id| id.extend(std::iter::repeat_n('0', len)),
+                    )
+                };
+                let first = checkout("/a/BackendService");
+                let second = checkout("/b/BackendService");
+                assert_eq!(create(None)?, "00000");
+                assert_eq!(create(Some(first))?, "bs-00000");
+                assert_eq!(create(Some(second))?, "bs-000000");
+                assert_eq!(create(Some(checkout("/c/trk")))?, "trk-00000");
+                assert_eq!(c.issue("bs-00000")?.id, "bs-00000");
+                assert_ne!(
+                    c.issue("bs-00000")?.repository_id,
+                    c.issue("bs-000000")?.repository_id
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn creation_retries_exact_collisions_and_increases_length() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
@@ -3194,15 +3302,15 @@ mod id_tests {
                     ..issue("Original")
                 })?;
                 let mut retry = ["00000", "00001"].into_iter();
-                let second = c.create_with_candidates(issue("Retried"), |len| {
+                let second = c.create_with_candidates(issue("Retried"), |len, id| {
                     assert_eq!(len, 5);
-                    retry.next().unwrap().into()
+                    id.push_str(retry.next().unwrap());
                 })?;
                 assert_eq!(second, "00001");
                 let mut lengths = Vec::new();
-                let third = c.create_with_candidates(issue("Lengthened"), |len| {
+                let third = c.create_with_candidates(issue("Lengthened"), |len, id| {
                     lengths.push(len);
-                    "0".repeat(len)
+                    id.extend(std::iter::repeat_n('0', len));
                 })?;
                 assert_eq!(lengths, [5, 5, 5, 5, 5, 5, 5, 5, 6]);
                 assert_eq!(third, "000000");

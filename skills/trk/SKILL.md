@@ -21,8 +21,9 @@ Use the CLI, never direct database writes. One user installation (`~/.trk` by de
 
 Pass `--json` for structured commands. Check exit status and keep stdout/stderr separate before parsing. The envelope has `schema_version` and either `ok: true` with `data` or `ok: false` with `error` (`code`, `message`, optional `hint` and details). Follow errors/hints, never bypass them. Syntax errors may be stderr usage with empty stdout. Help/version, raw SVG, queue logs and watch progress are not JSON envelopes.
 
-Use each issue's exact, prefix-free, case-sensitive ID as a string, preserving
-leading zeroes. Use `04kq7`, not `04kq`, `#04kq7` (prose) or `trk/04kq7` (Git).
+Use each issue's complete, case-sensitive ID as a string, preserving any prefix
+and leading zeroes. Use `api-04kq7`, not `04kq7` (its suffix), `#api-04kq7`
+(prose) or `trk/api-04kq7` (Git). Bare IDs also remain valid when stored as such.
 After a project import, use `trk import lookup OLD_ID --source TOKEN --json`
 with the exact source token from the review, then use the returned `id`.
 Historical text stays unchanged. A legacy selector, mismatched installation
@@ -67,7 +68,10 @@ Never infer it from the parent, actor, epic or dependency.
 Selecting a repository automatically trusts its primary checkout's optional
 `.trk/config.toml`, even if ignored, including executable verification, launcher
 and gate settings for later runs and automation. Linked worktrees use the
-primary's settings. Review the source and preview the plan before launching.
+primary's settings. New repository IDs prepend a slug derived from that checkout's
+folder or its `[issues] prefix` override; independent IDs are bare.
+The slug does not identify repository ownership or change after filing.
+Review the source and preview the plan before launching.
 Standard defaults: `research` without a selection, `change` with one. Never invent
 missing answers or substitute a different type to get past validation.
 

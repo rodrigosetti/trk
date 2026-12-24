@@ -2245,9 +2245,23 @@
               "type": "null"
             }
           ]
+        },
+        "prefix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssuePrefix"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
+    },
+    "IssuePrefix": {
+      "type": "string",
+      "pattern": "^[a-z0-9]{1,12}$"
     },
     "Claims": {
       "type": "object",

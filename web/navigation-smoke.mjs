@@ -16,7 +16,8 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   const right = scoped('Harbor branch', 'harbor', '--type', typeName, '--difficulty', 'hard',
     '--epic', epic, '--tag', 'boarding', '--blocked-by', shared).id;
   const root = scoped('Navigation root', 'harbor', '--id', '00002', '--epic', epic, '--tag', 'timetable', '--tag', 'boarding', '--blocked-by', left, '--blocked-by', right).id;
-  cli('note', root, `Review #${shared} before departure.`);
+  assert.match(right, /^harbor-[0123456789abcdefghjkmnpqrstvwxyz]{5,}$/);
+  cli('note', root, `Review #${right} and #${shared} before departure.`);
   const done = create('Closed navigation work', '--id', '00003', '--epic', epic);
   close(done);
   const abandoned = create('Abandoned navigation work', '--epic', epic);
@@ -58,7 +59,8 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   assert.equal(await longLabel.textContent(), typeName);
   assert.equal(await longLabel.evaluate(el => getComputedStyle(el).textTransform), 'uppercase');
   await row(right).locator('.meta-state').getByText('Open', { exact: true }).waitFor();
-  await row(right).locator('..').getByRole('link', { name: '#' + shared, exact: true }).waitFor();
+  await row(root).locator('..').getByRole('link', { name: `#${right} Harbor branch`, exact: true }).waitFor();
+  await row(right).locator('..').getByRole('link', { name: `#${shared} Independent shared blocker`, exact: true }).waitFor();
   await key('t');
   await page.waitForFunction(() => document.activeElement?.id === 'work-tag');
   await key('Enter');
@@ -108,7 +110,7 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   }
   assert.deepEqual(await row(right).locator('.metadata > span').evaluateAll(badges =>
     badges.map(badge => badge.textContent.trim())), [typeName, 'boarding', 'harbor']);
-  await row(right).locator('..').getByRole('link', { name: '#' + shared, exact: true }).waitFor();
+  await row(right).locator('..').getByRole('link', { name: `#${shared} Independent shared blocker`, exact: true }).waitFor();
   await bucket.press('Enter');
   await row(root).waitFor({ state: 'hidden' });
   await row(left).waitFor();
@@ -215,6 +217,12 @@ export async function exerciseNavigation({ page, context, target, cli, create, s
   await key('#');
   await heading('Issue mentions').waitFor();
   assert(await heading('Issue mentions').evaluate(el => el === document.activeElement));
+  await pressControl(aside.getByRole('link', { name: '#' + right, exact: true }));
+  await heading('Harbor branch').waitFor();
+  assert.equal(new URLSearchParams(params()).get('issue'), right);
+  await page.goBack();
+  await heading('Navigation root').waitFor();
+  await key('#');
   await pressControl(aside.getByRole('link', { name: '#' + shared, exact: true }));
   await heading('Independent shared blocker').waitFor();
   assert.equal(new URLSearchParams(params()).get('repo'), repository.id);

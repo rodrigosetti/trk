@@ -137,6 +137,102 @@ fn change(cmd: &mut Command, repo: &str, title: &str) {
     ]);
 }
 
+fn assert_id_format(id: &str, prefix: Option<&str>) {
+    let suffix = if let Some(prefix) = prefix {
+        let (actual, suffix) = id.split_once('-').expect("prefixed issue ID");
+        assert_eq!(actual, prefix);
+        suffix
+    } else {
+        id
+    };
+    assert!(
+        suffix.len() >= 5
+            && suffix
+                .bytes()
+                .all(|c| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&c)),
+        "invalid random suffix in {id}"
+    );
+}
+
+#[test]
+fn new_ids_use_only_the_selected_primary_slug_or_its_override() {
+    let e = Fixture::new();
+    let user = e.root.join("tracker/config.toml");
+    let config = fs::read_to_string(&user).unwrap();
+    fs::write(&user, format!("{config}\n[issues]\nprefix = 'global'\n")).unwrap();
+    for (name, prefix) in [
+        ("trk", "trk"),
+        ("my-awesome-app", "maa"),
+        ("BackendService", "bs"),
+        ("._HTTPServer_v2", "hsv"),
+        ("2026", "2026"),
+        ("abcdefghijklmnop", "abcdefghijkl"),
+        ("a-b-c-d-e-f-g-h-i-j-k-l-m", "abcdefghijkl"),
+        ("工具", "repo"),
+    ] {
+        let repo = e.init(name, "main");
+        let subdir = repo.join("otherName");
+        fs::create_dir(&subdir).unwrap();
+        let issue = e.create(&subdir, ".", name, &[]);
+        assert_eq!(issue["repository"]["primary_root"], json!(repo));
+        assert_id_format(issue["id"].as_str().unwrap(), Some(prefix));
+    }
+    let repo = e.root.join("my-awesome-app");
+    let linked = e.root.join("UnrelatedWorktree");
+    e.git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", "../UnrelatedWorktree"],
+    );
+    for root in [&repo, &linked] {
+        fs::create_dir(root.join(".trk")).unwrap();
+    }
+    fs::write(
+        linked.join(".trk/config.toml"),
+        "schema = 2\n[issues]\nprefix = 'wrong'\n",
+    )
+    .unwrap();
+    let from_link = e.create(&linked, ".", "Linked checkout", &[]);
+    let id = from_link["id"].as_str().unwrap();
+    assert_id_format(id, Some("maa"));
+
+    let manifest = repo.join(".trk/config.toml");
+    for invalid in [
+        "''",
+        "'UP'",
+        "'a-b'",
+        "'a_b'",
+        "' api '",
+        "'é'",
+        "'abcdefghijklm'",
+        "3",
+    ] {
+        fs::write(
+            &manifest,
+            format!("schema = 2\n[issues]\nprefix = {invalid}\n"),
+        )
+        .unwrap();
+        let error = e.fail(
+            &["create", "Invalid", "--repo", "UnrelatedWorktree"],
+            "config_invalid",
+        );
+        assert!(error["message"].as_str().unwrap().contains("prefix"));
+    }
+    fs::write(&manifest, "schema = 2\n[issues]\nprefix = 'api'\n").unwrap();
+    let from_override = e.create(&linked, ".", "Override", &["--blocked-by", id]);
+    let new_id = from_override["id"].as_str().unwrap();
+    assert_id_format(new_id, Some("api"));
+    assert_eq!(from_override["deps"]["blocked_by"][0]["id"], id);
+    assert_eq!(e.trk(&linked, &["show", id])["id"], id);
+    let standalone = research(&e, &linked, &["--id", "00001"]);
+    assert_eq!(standalone, "00001");
+    assert_id_format(&research(&e, &linked, &[]), None);
+    e.trk(&linked, &["dep", "add", new_id, "--blocks", &standalone]);
+    assert_eq!(
+        e.trk(&e.root, &["show", &standalone])["deps"]["blocked_by"][0]["id"],
+        new_id
+    );
+}
+
 #[test]
 fn compact_whoami_matches_full_identity_with_and_without_a_checkout() {
     let e = Fixture::new();
@@ -909,6 +1005,7 @@ fn relocation_requires_identity_and_quiescence_without_retargeting_history() {
     let other_issue = e.create(&e.root, "other", "Other checkout", &[]);
     let id = issue["id"].as_str().unwrap();
     let repo_id = &issue["repository"]["id"];
+    assert_id_format(id, Some("original"));
     assert_eq!(
         e.trk(&other, &["run", id, "--dry-run"])["base"],
         "selected-base"
@@ -992,6 +1089,7 @@ fn relocation_requires_identity_and_quiescence_without_retargeting_history() {
     assert_eq!(moved_record["id"], *repo_id);
     assert_eq!(moved_record["primary_root"], json!(moved));
     let after = e.trk(&e.root, &["show", id]);
+    assert_eq!(after["id"], id);
     assert_eq!(after["repository"], moved_record);
     assert_eq!(after["waiting"], before["waiting"]);
     assert_eq!(after["deps"], before["deps"]);
@@ -1002,6 +1100,7 @@ fn relocation_requires_identity_and_quiescence_without_retargeting_history() {
     );
     let filed_again = e.create(&e.root, "moved", "Same repository at new path", &[]);
     assert_eq!(filed_again["repository"], moved_record);
+    assert_id_format(filed_again["id"].as_str().unwrap(), Some("moved"));
     assert_eq!(
         e.trk(
             &other,
@@ -1373,6 +1472,7 @@ trk --json wait "$TRK_ISSUE" --gate local-merged --reason Land > accepted
     );
     let issue = e.create(&linked, ".", "API change", &[]);
     let id = issue["id"].as_str().unwrap();
+    assert_id_format(id, Some("api"));
     let preview = e.trk(
         &linked,
         &["agent", "preview", "std.agents.implementer", "--issue", id],
@@ -1418,8 +1518,10 @@ trk --json wait "$TRK_ISSUE" --gate local-merged --reason Land > accepted
     assert_eq!(read("who")["actor"], actual["actor"]);
     assert_eq!(read("active")["claim"]["run_id"], actual["run_id"]);
     assert_eq!(read("active")["claim"]["authority_generation"], 1);
-    assert!(read("followup")["repository"].is_null());
-    assert_eq!(read("followup")["created_by"], actual["actor"]);
+    let followup = read("followup");
+    assert!(followup["repository"].is_null());
+    assert_id_format(followup["id"].as_str().unwrap(), None);
+    assert_eq!(followup["created_by"], actual["actor"]);
     let context = &read("accepted")["waiting"]["context"];
     assert_eq!(context["primary_worktree"], json!(api));
     assert_eq!(context["worktree"], json!(target));

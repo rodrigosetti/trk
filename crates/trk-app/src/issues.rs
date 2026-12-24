@@ -135,7 +135,13 @@ impl Catalog {
         load: impl FnOnce(Option<&Checkout>) -> Result<StoreOpts>,
     ) -> Result<Self> {
         let opts = load(checkout.as_ref())?;
-        let token = fingerprint(&(&checkout, &opts.default_type, &opts.type_fields, &opts.tags))?;
+        let token = fingerprint(&(
+            &checkout,
+            &opts.default_type,
+            &opts.type_fields,
+            &opts.tags,
+            &opts.issue_prefix,
+        ))?;
         Ok(Self {
             checkout,
             opts,

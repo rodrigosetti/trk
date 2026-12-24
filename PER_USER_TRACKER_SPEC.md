@@ -18,7 +18,7 @@ This is the design baseline, not evidence of a live cutover. See the
 - Preserve the four-state lifecycle, attributed history, claim authority, named gates and evidence requirements. A repository is neither a workflow nor a new state.
 - Migration is explicit. Installing or entering a checkout must never import an old database, start its workers or discard its history.
 
-The standard bundle uses context-specific defaults. New IDs start at five characters. The primary checkout owns repository configuration. Migration is offline.
+The standard bundle uses context-specific defaults. New IDs have a random part starting at five characters; repository issues also have a project slug. The primary checkout owns repository configuration. Migration is offline.
 
 ## 2. The experience
 
@@ -107,15 +107,15 @@ Allow compositions to declare `default_type` and `default_type_without_repositor
 
 Keep the executable installation distinct from tracker initialization. Generate shared agent guidance once in a user-level location supported by the harness; expose the same guidance to managed sessions where necessary. Do not write into every checkout to make tracking work. Report stale project-local skill copies during migration.
 
-### 3.2 Prefix-free issue IDs
+### 3.2 Installation-wide issue IDs
 
-Use the lowercase base32 alphabet `0123456789abcdefghjkmnpqrstvwxyz`, generate five random characters and check uniqueness in the installation's write transaction. On collision retry with fresh randomness; lengthen after repeated collisions. Preserve leading zeroes. Store and transmit strings, never numbers. No separate numeric sequence, namespace or repository counter.
+New repository issues use `<prefix>-<random>`; new independent issues use `<random>`, including when filed from inside Git. Generate the random part from `0123456789abcdefghjkmnpqrstvwxyz`, starting at five characters. Check the **complete ID** for uniqueness in the installation's write transaction. Retry with fresh randomness on collision and lengthen the random part after repeated collisions. Preserve leading zeroes; store and transmit strings, never numbers.
 
-- Resolve canonical IDs exactly. Five characters are short enough to type. Do not offer partial matching initially: a later import must not change the meaning of yesterday's shorthand.
-- Remove `[issues] prefix`, prefix derivation, `install --prefix`, prefix output and suffix-specific lookup. Strip obsolete settings during explicit configuration migration with a report, not during ordinary parsing.
-- Show the repository in a distinct column or label. Do not encode it in links, dependencies or branch identity. A branch may use a fixed Git namespace such as `trk/8md2x`; the namespace is not an issue prefix.
-- Plain five-letter words now resemble IDs. For clickable references in prose use an explicit form such as `#8md2x`, validate it against the database and avoid linking arbitrary words. CLI arguments and JSON still use `8md2x`.
-- Preserve IDs across reassignment, repository moves, renames, archival and configuration changes. Import translation is described in §8.
+- Derive the slug from the primary checkout folder, not the selected subdirectory or linked worktree. Split at non-ASCII-alphanumeric characters, lowercase/digit to uppercase boundaries, and before the last uppercase letter in an acronym followed by lowercase. Lowercase one word or take the initials of multiple words, then keep the first 12 characters. Use `repo` if there are no words. For example, `trk` → `trk`, `my-awesome-app` → `maa`, and `BackendService` → `bs`.
+- A primary `.trk/config.toml` can override the slug with `[issues] prefix = "api"` (a string of 1–12 ASCII lowercase letters or digits). This is repository-local, never inherited from the installation or imported manifests. There is no `install --prefix`.
+- Prefixes may be shared: they do not imply ownership or create namespaces. Resolve complete IDs exactly; never match by suffix. Show the stored repository separately. Git branches can use a fixed namespace such as `trk/api-04kq7` around the complete ID.
+- Use `#api-04kq7` or `#04kq7` for explicit references in prose. Resolve them only by exact database match; CLI arguments and JSON omit `#`.
+- Preserve issued IDs across reassignment, detachment, repository moves, renames, archival and configuration changes. Import translation and allocation are unchanged (§8).
 
 
 ### 3.3 How trk knows a repository
@@ -423,11 +423,11 @@ These are observable requirements, not verification results.
 ## 10. Delivery sequence
 
 1. **Separate contexts.** Untangle storage, configuration, checkout and workspace. Inventory every use of prefixes, project-local locks, launcher identity, `TRK_DIR` and prompt assumptions. Design migration fixtures and identity mappings here.
-2. **Change the core.** Introduce prefix-free IDs, repository association, graph queries, typed policies and transactional validation. Exercise fresh and imported identities together.
+2. **Change the core.** Introduce installation-wide IDs, repository association, graph queries, typed policies and transactional validation. Exercise fresh and imported identities together.
 3. **Make unassociated work real.** Ship user initialization, explicit selectors, trusted configuration overlays, standard workflows, role revisions and context-aware previews together. No hidden fake project.
 4. **Move operational ownership.** Update queue, workers, launcher bindings, recovery, cleanup, dashboards and integrations against one installation. Preserve serial landing safety.
 5. **Prove migration before changing the default.** Rehearse multiple real-world shapes on copies, including populated destinations, non-Git projects, conflicts and interrupted cutovers. Publish the migration and rollback procedure with the release.
-6. **Cut over cleanly.** Remove legacy runtime discovery, prefix settings, cross-database query paths and obsolete generated guidance. Retain only explicit offline import and historical translation tools.
+6. **Cut over cleanly.** Remove legacy runtime discovery, legacy namespace settings, cross-database query paths and obsolete generated guidance. Retain only explicit offline import and historical translation tools.
 
 ### Current design references
 

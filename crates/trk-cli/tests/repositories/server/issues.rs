@@ -86,17 +86,29 @@ fn checkout_binding_moves_type_changes_and_replay_after_catalog_loss() {
     let key1 = key();
     let saved = operation(&e, &actor, &key1, &create, 200);
     let id = saved["id"].as_str().unwrap();
+    crate::assert_id_format(id, Some("elsewhere"));
     let show = || e.trk(&e.root, &["show", id]);
     assert_eq!(show()["repository"]["primary_root"], json!(repo));
     fs::create_dir(repo.join(".trk")).unwrap();
     let manifest = repo.join(".trk/config.toml");
-    fs::write(&manifest, "schema = 2\n[tags]\nspecial = 'Checkout tag'\n").unwrap();
+    fs::write(&manifest, "schema = 2\n[issues]\nprefix = 'api'\n").unwrap();
     assert_eq!(
         operation(&e, &actor, &key(), &create, 409)["error"]["code"],
         "stale_catalog"
     );
     let next = select(json!({"checkout":repo}));
-    let mut edit = json!({"edit":{"issue":id,"revision":revision(&e,id),"catalog":next["catalog"],"type":"bug","tags":["special"]}});
+    let mut overridden = create.clone();
+    overridden["create"]["catalog"] = next["catalog"].clone();
+    let overridden = operation(&e, &actor, &key(), &overridden, 200);
+    crate::assert_id_format(overridden["id"].as_str().unwrap(), Some("api"));
+    assert_eq!(show()["id"], id);
+    fs::write(
+        &manifest,
+        "schema = 2\n[issues]\nprefix = 'api'\n[tags]\nspecial = 'Checkout tag'\n",
+    )
+    .unwrap();
+    let tagged = select(json!({"checkout":repo}));
+    let mut edit = json!({"edit":{"issue":id,"revision":revision(&e,id),"catalog":tagged["catalog"],"type":"bug","tags":["special"]}});
     operation(&e, &actor, &key(), &edit, 422);
     assert_eq!(show()["type"], "change");
     edit["edit"]["answers"] = json!({"how_to_reproduce":"@literal", "testing_criteria":"works"});
@@ -112,6 +124,7 @@ fn checkout_binding_moves_type_changes_and_replay_after_catalog_loss() {
     let detach = json!({"edit":{"issue":id,"revision":revision(&e,id),"checkout":"","catalog":independent["catalog"],"type":"research","answers":{"question":"Why?","scope":"Inspect"},"tags":[]}});
     operation(&e, &actor, &key(), &detach, 200);
     assert!(show()["repository"].is_null());
+    assert_eq!(show()["id"], id);
     assert_eq!(show()["type"], "research");
 }
 
@@ -124,6 +137,7 @@ fn incoming_policy_cycles_and_claimant_guards_survive_preview() {
     let create = json!({"create":{"title":"Blocked","catalog":catalog["catalog"],"answers":{"question":"Which?","scope":"Both"},"blocked_by":["00001","00002"]}});
     let saved = operation(&e, &actor, &key(), &create, 200);
     let id = saved["id"].as_str().unwrap();
+    crate::assert_id_format(id, None);
     let ready = || e.trk(&e.root, &["show", id])["derived"]["ready"] == true;
     let cycle = json!({"dependency":{"issue":"00001","revision":revision(&e,"00001"),"blocker":id,"remove":false}});
     assert_eq!(

@@ -193,9 +193,10 @@ trk create "Trim surrounding whitespace in slugify" --repo . --type change \
   --field acceptance_criteria="slugify('  Hello World  ') equals slugify('Hello World'); tabs and newlines at the edges behave the same way; existing slug tests still pass." --json
 ```
 
-Use the returned `data.id` instead of `04kq7` below. It is the **complete
-prefix-free string**, including the leading zero. `trk list` and `trk ready`
-span one graph. `trk ready --repo .` filters that view, not its dependencies.
+Use the returned `data.id` in place of `04kq7` throughout this guide. Keep
+the **complete string**, including its project slug and any leading zeroes.
+`trk list` and `trk ready` span one graph. `trk ready --repo .` filters that
+view, not its dependencies.
 Check readiness and the stored repository before launch:
 
 ```sh

@@ -19,8 +19,8 @@ There is no upward search. Running from a Git checkout is not a selector:
 `trk create` files independent work there too. Pass `--repo PATH` for each
 associated issue, including follow-ups. `trk edit ID` keeps the association;
 use `--repo PATH` to request a move or `--clear-repo` to detach eligible work.
-Issues share one dependency graph. Use the exact ID as text (`0a2cd`, not
-`a2cd`); there is no configurable issue prefix or repository namespace.
+Issues share one dependency graph. Use the exact ID as text (`api-0a2cd`
+or `0a2cd`, preserving leading zeroes). Issue prefixes are not namespaces.
 
 Settings resolve **built-in defaults → user manifest → optional repository
 manifest**. Select a checkout with `--repo .` or `--repo PATH` when filing
@@ -89,6 +89,12 @@ the latter reuses the former only if the type allows filing without a checkout.
 Otherwise select a type explicitly. `trk fields`, CLI and editor creation, and
 `trk whoami` use the same context default. See [type policies and workspace
 compatibility](config-schema-2.md#effective-catalog-and-layered-activation).
+
+`[issues] prefix = "api"` overrides the [derived project slug](issues.md#issue-ids)
+for new issues only. Set it in the primary checkout's `.trk/config.toml`: use
+1–12 ASCII lowercase letters or digits. The installation manifest and imported
+manifests do not supply a prefix. Independent issues have none.
+
 Agents, types, prompts and workflows resolve through explicit manifests and imports.
 Includes are bundle-local, not searched across manifests. Managed launches
 retain an absolute `TRK_HOME`, actor and run identity even after changing directories.

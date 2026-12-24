@@ -301,7 +301,7 @@ impl<'a> Target<'a> {
                 || keys.get("issue").is_some_and(|issues| {
                     issues
                         .iter()
-                        .any(|(old, new)| old == new || !crate::ops::is_canonical_issue_id(new))
+                        .any(|(old, new)| old == new || !crate::ops::is_random_issue_id(new))
                 })
             {
                 return Err(invalid(format!("{token}: invalid source or issue mapping")));

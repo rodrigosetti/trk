@@ -166,7 +166,7 @@ fn prose_mentions_are_explicit_and_do_not_change_links_or_graph() {
             answer,
         ]);
     };
-    let answer = "scope=先 (#004kq). Known but bare: 004kq stand. Unknown: #000zz. https://example.test/#004kq [anchor](#004kq) #004KQ #004kq/path #004kq-extra";
+    let answer = "scope=先 (#004kq). Known but bare: 004kq stand. Unknown: #000zz. https://example.test/#004kq [anchor](#004kq) #004KQ #004kq/path #004kq-extra-more";
     create("00001", answer);
     create("004kq", "scope=target");
     create("stand", "scope=word-shaped ID");

@@ -49,8 +49,8 @@ trk observe 04kq7 --timeout 20m --observer 7abx4 --json
 ```
 
 `--timeout` is required: a positive integer with unit `ms`, `s`, `m`, `h`, `d`
-or `w` (not bare seconds). Both issue arguments require exact, case-sensitive,
-prefix-free IDs. Keep leading zeros; do not pass `#`, a path or an old ID.
+or `w` (not bare seconds). Both issue arguments require complete, case-sensitive
+IDs. Keep any prefix and leading zeroes; do not pass `#`, a path or an old ID.
 `:` qualification is rejected. The installation's canonical database path
 and file identity are pinned; removal or replacement is
 an error, not permission to follow a different tracker.

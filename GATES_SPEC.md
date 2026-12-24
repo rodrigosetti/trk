@@ -34,7 +34,7 @@ Filing with `--repo PATH` needs no registration and automatically trusts the
 primary checkout's optional `.trk/config.toml`, including when the path is a
 linked worktree. Without that selector, new work is independent even inside Git.
 Discovery, waiting, execution and recovery use the issue's stored association,
-not the invoker's or queue starter's checkout. Use exact prefix-free issue IDs
+not the invoker's or queue starter's checkout. Use complete, exact issue IDs
 including leading zeroes. Dependencies share one graph; another issue's
 completion, in any checkout or none, belongs on an edge, not in a polling gate.
 

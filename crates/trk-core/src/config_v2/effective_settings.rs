@@ -70,6 +70,11 @@ impl EffectiveSettings {
         let mut effective = Self::builtins();
         if let Some(user) = user {
             effective.apply(user);
+            // Issue prefixes are checkout-local, never inherited from the installation.
+            if let Some(prefix) = &project.manifest(&project.root).issues.prefix {
+                effective.issues.prefix = Some(prefix.clone());
+                effective.record(project, &["issues", "prefix"]);
+            }
         }
         effective.apply(project);
         // A standalone root is the installation; with a checkout, the user

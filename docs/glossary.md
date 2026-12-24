@@ -17,7 +17,7 @@ Use these terms consistently in commands, prompts and discussion:
 | **Manual wait** | An accepted wait for human action, with no handler, schedule or automatic execution. |
 | **Terminal** | A session's recorded launcher address. A Herdr **space** contains terminals and tabs; a **pane** is a genuine Herdr layout region, not a synonym for a session. |
 | **Blocker** | An issue whose completion can make another issue ready. Only `closed` as `done` satisfies a blocker; `abandoned` never does. The blocked issue's mode requires every blocker (`all`, the default) or at least one (`any`); no blockers satisfies either mode. Say “B is **blocked by** A.” `trk dep` and JSON keys such as `deps` retain their command/API spelling. |
-| **Issue ID** | Exact, case-sensitive string identifying an issue within one installation. New IDs have no repository prefix. Keep leading zeroes: `04kq7` is the whole ID, not a suffix. |
+| **Issue ID** | Exact, case-sensitive string identifying an issue within one installation. New repository issues use a project slug, e.g. `api-04kq7`; independent issues have bare IDs. Keep the whole ID, including leading zeroes. |
 | **Issue mention** | A standalone `#ID` in prose that names an existing issue. A mention is read-only, not a blocker or a `trk link` URL. |
 | **Import source token** | Exact, opaque label from an import report used to disambiguate historical IDs. It is not a filesystem path or checkout basename. |
 | **Cleanup** | Resource removal through `trk gc` or automatic waiting-queue cleanup. **Reap** ends claims of confirmed-gone local sessions; **lease expiry** ends expired claims. These are different operations. |

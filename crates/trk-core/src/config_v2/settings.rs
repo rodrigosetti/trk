@@ -14,6 +14,41 @@ pub struct User {
     pub email: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct IssuePrefix(#[schemars(regex(pattern = "^[a-z0-9]{1,12}$"))] String);
+
+impl IssuePrefix {
+    pub(crate) const MAX_LEN: usize = 12;
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn is_valid(prefix: &str) -> bool {
+        !prefix.is_empty()
+            && prefix.len() <= Self::MAX_LEN
+            && prefix
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    }
+}
+
+impl<'de> Deserialize<'de> for IssuePrefix {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let prefix = String::deserialize(d)?;
+        if Self::is_valid(&prefix) {
+            Ok(Self(prefix))
+        } else {
+            Err(serde::de::Error::custom(
+                "issues.prefix must be 1–12 ASCII lowercase letters or digits",
+            ))
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Issues {
@@ -21,6 +56,8 @@ pub struct Issues {
     pub default_type: Option<Name>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_type_without_repository: Option<Name>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<IssuePrefix>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]

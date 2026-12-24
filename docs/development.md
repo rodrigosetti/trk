@@ -409,8 +409,8 @@ python3 scripts/exercise_upgrade.py \
 The trial requires Python 3.12+, Git, and tar. It backs up a disposable project
 created with the previous binary, then checks that the current binary refuses
 the obsolete selector and cannot adopt the project as an installation. A fresh
-user home starts empty, creates a prefix-free issue, and retains it on repeat
-setup without changing the old project. The trial checks rollback and uninstall
+user home starts empty, creates an independent issue with a bare ID, and retains
+it on repeat setup without changing the old project. The trial checks rollback and uninstall
 with the matching old binary, then real offline import, lookup, clean rollback
 and refusal to lose a post-activation write followed by `keep`.
 

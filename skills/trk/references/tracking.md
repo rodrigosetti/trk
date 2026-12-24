@@ -16,7 +16,7 @@ trk log <ID> --json                       # every change and note, attributed
 
 `trk ready` lists open issues whose blocker mode is satisfied, ordered by priority (P0 urgent, P1 high, P2 normal, P3 low), then oldest first, then ID. `all` (default) requires every incoming blocker to finish as done; `any` requires one. Only `closed` with `close_reason: "done"` counts, never abandoned or waiting. No blockers satisfies either mode. Reopening a done blocker recomputes readiness; satisfying `any` does not mutate sibling blockers.
 
-Use exact prefix-free IDs as strings, preserving leading zeroes. Changing directories
+Use complete, exact IDs as strings, preserving any prefix and leading zeroes. Changing directories
 does not select another tracker. `trk show path:ID` is unsupported; for imported IDs only,
 use `trk import lookup OLD_ID --source TOKEN --json`, then pass the returned
 `id` to `show`. Use the exact token from the import report, not a path or basename.

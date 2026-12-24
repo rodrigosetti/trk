@@ -50,9 +50,9 @@
       "description": "Exact, case-sensitive issue ID within one installation. Preserve leading zeroes. Existing installations may still contain an exact legacy ID."
     },
     "canonicalId": {
-      "description": "New and imported issue IDs have no repository prefix. The # in prose is not part of the ID.",
+      "description": "Repository issues can have a project slug before the random suffix. The complete ID is exact; the # in prose is not part of it.",
       "type": "string",
-      "pattern": "^[0123456789abcdefghjkmnpqrstvwxyz]{5,}$"
+      "pattern": "^([a-z0-9]{1,12}-)?[0123456789abcdefghjkmnpqrstvwxyz]{5,}$"
     },
     "checkoutIdentity": {
       "description": "Physical checkout identity, also recorded on repository-bound runs.",

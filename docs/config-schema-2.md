@@ -952,9 +952,11 @@ For example, use `std.compute.normal`, not the nonexistent
 binding when migrating to schema 2. Update named-content templates from
 `issue.description` to the tagged content inputs above. Guard checkout-only
 inputs and declare `repository = "optional"` only with a compatible workflow.
-Remove obsolete `[issues] prefix` during explicit migration. IDs are exact
-installation-wide strings, not suffixes, and never change with repository
-selection. Use `trk import lookup` for historical imported identifiers.
+Offline import removes legacy namespace settings from proposed configuration.
+A current repository can [override its slug](issues.md#issue-ids) for future IDs
+with `[issues] prefix`. IDs are exact installation-wide strings, not suffixes,
+and never change with repository selection. Use `trk import lookup` for
+historical imported identifiers.
 
 Do not repair missing resources by silently routing to `change`/implementer,
 switching notes or operations to repository work, broadening tools, selecting a

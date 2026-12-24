@@ -280,21 +280,38 @@ issue unchanged. Both user and repository configuration require `schema = 2`.
 
 ## Issue IDs
 
-Issue IDs are exact, case-sensitive strings: `04kq7` matches neither `4kq7`
-nor `04KQ7`. New IDs are prefix-free, normally five random lowercase base32
-characters, sometimes longer after collisions. Keep even an all-digit ID
-such as `00001` as a string. Supply the complete ID without a repository name
-or `#`. `trk/04kq7` is a Git branch name, not an issue ID.
-Moving an issue or relocating a checkout does not change the ID.
+New repository issues have IDs such as `trk-4km2x`, `maa-8pq3z`, or `bs-7nw2k`.
+Independent issues (filed without `--repo`) have bare IDs such as `04kq7`, even
+inside Git. The random part starts at five lowercase base32 characters and can
+grow on repeated collisions. Keep leading zeroes, even in an all-digit ID.
 
-`trk show ID` looks up only the supplied string in the selected installation,
-without consulting import mappings. A legacy spelling works only if it is the
-exact stored ID. Offline import assigns **fresh IDs** to imported issues.
+The default prefix comes from the primary checkout's folder, even when filing
+from a subdirectory or linked worktree. Split the name at punctuation, whitespace
+and other non-ASCII-alphanumeric characters, at a lowercase letter or digit
+followed by uppercase, and between an acronym and a capitalized word
+(`HTTPServer` → `hs`). Lowercase a single word or use the initials of multiple
+words, then keep at most 12 characters. A name with no ASCII letters or digits
+uses `repo`. For example, `my-awesome-app` gives `maa` and `BackendService` gives `bs`.
 
-The `install --prefix` option is gone. Remove the obsolete `prefix` key from
-`[issues]` when [upgrading a compatible home](install-upgrade.md); this does not
-rename stored issues. For imported issues, use their recorded ID mappings
-rather than stripping an old prefix.
+Override the slug for future issues in the primary checkout's `.trk/config.toml`:
+
+```toml
+schema = 2
+
+[issues]
+prefix = "api"
+```
+
+Use 1–12 ASCII lowercase letters or digits, with no spaces or hyphens. Prefixes
+can be shared and do not identify the repository; use the stored association.
+Renaming or moving a checkout, changing its config, or reassigning or detaching
+an issue never changes an existing ID.
+
+Supply the full, case-sensitive ID without `#`: `api-04kq7` is neither `04kq7`
+nor `api-04KQ7`. `trk/api-04kq7` is a branch name, not an issue ID.
+`trk show ID` looks up only the supplied string, without consulting import
+mappings. Offline import assigns fresh IDs; use the recorded mapping, not
+the suffix of an old ID.
 
 For dynamic shell completions, run `eval "$(COMPLETE=bash trk)"` in Bash,
 `eval "$(COMPLETE=zsh trk)"` in Zsh, or `COMPLETE=fish trk | source` in Fish.
@@ -322,12 +339,12 @@ the returned `id` with `trk show`.
 
 ## Mentions in issue text
 
-A canonical prose mention uses a standalone `#ID`, for example `See #04kq7.`
-It must contain at least five characters from the exact lowercase base32 alphabet
-`0123456789abcdefghjkmnpqrstvwxyz` after the `#`. Bare words, tokens embedded in
-other words and URL fragments are not mentions. A mention resolves only if its
-ID exists in the local database; unknown references stay ordinary text. CLI
-arguments and JSON IDs omit the `#`.
+A canonical prose mention uses a standalone `#ID`, for example `See #api-04kq7.`
+or `See #04kq7.` The random part must contain at least five characters from
+`0123456789abcdefghjkmnpqrstvwxyz`, optionally preceded by a valid prefix and a hyphen.
+Bare words, tokens embedded in other words and URL fragments are not mentions.
+A mention resolves only if the full ID exists in the local database.
+CLI arguments and JSON IDs omit the `#`.
 
 Use `trk show ID --mentions --json` to inspect [mention metadata](json.md#prose-mention-metadata).
 This reports locations and whether each candidate resolves. In the dashboard,

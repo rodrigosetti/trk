@@ -7,8 +7,8 @@ Tracking issues alone requires none of this setup.
 
 Use `trk ready` to choose from one graph across all checkouts and independent
 work. The commands below are alternatives. Substitute your **exact issue ID**
-for `04kq7`, including any leading zeros. There is no repository prefix, `#`
-or abbreviated form. For `--run`, set `run_id` to a full run ID from `trk runs`.
+for `04kq7`, keeping any prefix and leading zeroes. Do not pass `#` or an
+abbreviation. For `--run`, set `run_id` to a full run ID from `trk runs`.
 
 ```sh
 trk run                               # start the first ready issue

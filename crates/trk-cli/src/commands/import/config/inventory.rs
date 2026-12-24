@@ -147,7 +147,7 @@ pub(super) fn load(
             blockers.push(format!("{}: unsupported or unversioned configuration; convert to schema = 2 with a compatible trk", path.display()));
             return None;
         }
-        // The retired prefix is the only exception to the current strict grammar.
+        // Do not carry a legacy namespace into new issue allocation.
         if let Some(prefix) = doc
             .get_mut("issues")
             .and_then(|item| item.as_table_like_mut())

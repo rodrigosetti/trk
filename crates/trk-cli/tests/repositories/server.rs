@@ -144,12 +144,12 @@ fn exact_detail_filtered_edges_and_cli_content_tokens() {
     let e = Fixture::new();
     let left = e.init("web", "main");
     let right = e.init("api", "main");
-    e.create(&right, ".", "External", &["--id", "004kq"]);
+    e.create(&right, ".", "External", &["--id", "api-004kq"]);
     let item = e.create(
         &left,
         ".",
         "Dependent",
-        &["--id", "00001", "--blocked-by", "004kq"],
+        &["--id", "00001", "--blocked-by", "api-004kq"],
     );
     let (_server, _) = serve(&e);
     let route = format!(
@@ -159,14 +159,14 @@ fn exact_detail_filtered_edges_and_cli_content_tokens() {
     let before = local(&e, &route);
     assert_eq!(before["issues"].as_array().unwrap().len(), 1);
     assert_eq!(before["issues"][0]["group"], "blocked");
-    assert_eq!(before["issues"][0]["blocked_by"][0]["id"], "004kq");
+    assert_eq!(before["issues"][0]["blocked_by"][0]["id"], "api-004kq");
     assert_eq!(
         before["etag"],
         e.trk(&left, &["dashboard", "--repo", "."])["etag"]
     );
     let tag = format!("If-None-Match: W/\"{}\"", before["etag"].as_str().unwrap());
     response(curl(&e, "http://localhost", &route).args(["-H", &tag]), 304);
-    e.trk(&right, &["close", "004kq", "-m", "done"]);
+    e.trk(&right, &["close", "api-004kq", "-m", "done"]);
     let after = response(curl(&e, "http://localhost", &route).args(["-H", &tag]), 200);
     assert_eq!(after["issues"][0]["group"], "ready");
     assert_ne!(before["etag"], after["etag"]);
@@ -179,14 +179,33 @@ fn exact_detail_filtered_edges_and_cli_content_tokens() {
     );
     assert_eq!(detail["events"], local(&e, "activity?issue=00001"));
     assert_eq!(detail["events"], e.trk(&left, &["log", "00001"]));
+    e.trk(&left, &["note", "api-004kq", "See (#00001)."]);
+    e.trk(
+        &left,
+        &["note", "00001", "π (#api-004kq); #004kq #Api-004kq"],
+    );
+    let external = local(&e, "issues/api-004kq");
+    assert_eq!(external["id"], "api-004kq");
+    assert_eq!(external["references"][0]["id"], "00001");
+    assert_eq!(external["references"][0]["resolved"], true);
+    let resolved = json!({"start": 4, "end": 14, "id": "api-004kq", "resolved": true});
+    assert_eq!(local(&e, "issues/00001")["references"], json!([resolved]));
+    let cli = e.trk(&left, &["show", "00001", "--mentions"]);
+    assert_eq!(
+        cli["mentions"]["notes"].as_array().unwrap().last().unwrap()["mentions"],
+        json!([resolved, {"start": 17, "end": 23, "id": "004kq", "resolved": false}])
+    );
+    e.fail(&["show", "004kq"], "not_found");
+    e.fail(&["dep", "add", "004kq", "--blocks", "00001"], "not_found");
     assert_eq!(
         local(&e, "activity"),
         e.trk(&right, &["dashboard"])["activity"]
     );
     for path in [
         "issues/1",
-        "issues/004KQ",
-        "issues/004k",
+        "issues/api-004KQ",
+        "issues/api-004k",
+        "issues/004kq",
         "activity?issue=0001",
         "dashboard?repo=missing",
     ] {

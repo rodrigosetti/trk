@@ -25,7 +25,10 @@ a composition. Check `origin` and `context` in verbose fields output rather
 than guessing which manifest owns a route or setting. `[issues] default_type`
 selects the associated default; `default_type_without_repository` selects the
 independent one. A fallback to `default_type` must be valid without Git;
-if no default fits, choose a suitable active type explicitly. `[user]`,
+if no default fits, choose a suitable active type explicitly. The primary checkout's
+`[issues] prefix` overrides the folder-derived slug for new repository IDs; use
+1–12 ASCII lowercase letters or digits. The user root and imported manifests do
+not supply a prefix. `[user]`,
 `[claims]`, `[queue]`, `[wait]`, `[capacity]`, `[skill]` and `[run] worktrees`
 belong to the installation, not the overlay. Worker definitions are scoped;
 see [sessions](sessions.md).

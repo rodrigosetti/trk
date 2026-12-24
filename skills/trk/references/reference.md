@@ -13,9 +13,10 @@ Only explicit schema-2 configuration is supported. Resources resolve through the
 compiled catalog; imports alone activate nothing. Unsupported versions refuse without writes.
 See the [configuration reference](https://rodrigosetti.github.io/trk/configuration.html).
 
-IDs are prefix-free, case-sensitive strings of at least five lowercase base32
-characters. Preserve `04kq7` exactly; `#04kq7` is for prose and `trk/04kq7` is a
-branch, not an ID. There is no abbreviated or `path:ID` lookup for live issues.
+IDs are exact, case-sensitive strings. New IDs have at least five random lowercase
+base32 characters; repository IDs also have a project slug and hyphen.
+Preserve `api-04kq7` or `04kq7` exactly. Use `#ID` only in prose and `trk/ID`
+only as a branch name. There is no suffix, abbreviated or `path:ID` lookup.
 See [tracking](tracking.md#repository-selection-and-relocation) for repository
 identity, relocation and the distinction between an issue edit and a move.
 

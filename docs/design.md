@@ -69,13 +69,14 @@ description), priority (`P0` urgent through `P3` low; default `P2`), and require
 routing type. Notes are history events, not a mutable description extension.
 The system owns state, close reason, waiting metadata, authorship and timestamps.
 
-IDs are prefix-free random strings, initially five characters from
-`0123456789abcdefghjkmnpqrstvwxyz`. Repeated collisions cause allocation to try
-longer IDs. Use the complete, case-sensitive string, including leading zeroes:
-`trk show 04kq7`, JSON `"04kq7"`, and `#04kq7` for a reference in prose.
-Neither repository nor path is part of the ID. Offline import assigns fresh
-IDs and retains source-qualified mappings; translate an old ID with
-`trk import lookup OLD_ID --source TOKEN`, not by stripping its prefix.
+IDs have a random part, initially five characters from
+`0123456789abcdefghjkmnpqrstvwxyz`. New repository issues prepend the primary
+checkout's [project slug](issues.md#issue-ids); independent issues do not.
+Uniqueness applies to the full ID; repeated collisions lengthen the random
+part. Use the exact ID, including leading zeroes: `trk show api-04kq7`, JSON
+`"api-04kq7"`, and `#api-04kq7` in prose. The stored repository association,
+not the slug, determines ownership. Offline import assigns fresh IDs and
+records source-qualified mappings; use `trk import lookup OLD_ID --source TOKEN`.
 
 Creation, including follow-ups, starts **without a repository**, even in Git
 or a managed session. `--repo .` or `--repo PATH` explicitly associates a checkout.
