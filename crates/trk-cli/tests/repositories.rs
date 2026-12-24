@@ -139,7 +139,9 @@ fn change(cmd: &mut Command, repo: &str, title: &str) {
 
 fn assert_id_format(id: &str, prefix: Option<&str>) {
     let suffix = if let Some(prefix) = prefix {
-        let (actual, suffix) = id.split_once('-').expect("prefixed issue ID");
+        let Some((actual, suffix)) = id.split_once('-') else {
+            panic!("expected a prefixed issue ID, got {id}");
+        };
         assert_eq!(actual, prefix);
         suffix
     } else {
