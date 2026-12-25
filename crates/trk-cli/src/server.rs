@@ -433,7 +433,12 @@ fn assets() -> Router {
     Router::new()
         .route(
             "/",
-            get(async || Html(include_str!("../../../web/index.html"))),
+            get(async || {
+                Html(
+                    include_str!("../../../web/index.html")
+                        .replace("__TRK_VERSION__", env!("TRK_VERSION")),
+                )
+            }),
         )
         .route(
             "/console.css",

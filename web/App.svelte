@@ -19,6 +19,7 @@
   import { readFilters, writeFilters, type SavedFilters } from './saved-filters';
   import Meta from './Meta.svelte';
 
+  const version = document.querySelector<HTMLMetaElement>('meta[name="trk-version"]')?.content;
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
   const sessionKey = 'trk.dashboard.bearer';
@@ -568,6 +569,7 @@
 <header>
   <div class="bar">
     <b>trk</b> <span class="subtitle">Dashboard</span>
+    {#if version}<span class="build-version">{version}</span>{/if}
     <span class="status" class:live={token && status === 'Live'} role="status">{token ? status : 'Not paired'}</span>
   </div>
 </header>

@@ -42,6 +42,7 @@ const navigationOnly = process.argv.includes('--navigation');
 const attentionOnly = process.argv.includes('--attention');
 const rexOnly = process.argv.includes('--rex-launch');
 const activityOnly = process.argv.includes('--activity');
+const headerOnly = process.argv.includes('--header');
 const longType = 'harbor_crossing_readiness_and_navigation_equipment_inspection';
 
 async function chooseRepository(page, ...values) {
@@ -260,7 +261,28 @@ limit = 1
     await page.getByText(/authorize code execution on the tracker host/).waitFor();
     await page.getByText('trk dashboard --tailscale --no-open', { exact: true }).waitFor();
   }
+  const version = execFileSync(binary, ['--version'], options).trim().replace(/^trk /, '');
+  assert.match(version, /^\d+\.\d+\.\d+/);
+  const header = page.getByRole('banner');
+  const build = header.getByText(version, { exact: true });
+  await build.waitFor({ state: 'visible' });
+  if (headerOnly) await page.setViewportSize({ width: 320, height: 840 });
   const bearer = await pair(secret);
+  if (headerOnly) {
+    const tabs = page.getByRole('navigation', { name: 'Dashboard' });
+    for (const [width, tab] of [[320, 'Epics'], [1200, 'Issues']]) {
+      await page.setViewportSize({ width, height: 840 });
+      await build.waitFor({ state: 'visible' });
+      await header.getByText('Live', { exact: true }).waitFor();
+      assert(await header.evaluate(node => node.scrollWidth <= node.clientWidth));
+      const link = tabs.getByRole('link', { name: tab });
+      await link.click();
+      await tabs.getByRole('link', { name: tab, current: 'page' }).waitFor();
+    }
+    assert.deepEqual(errors, []);
+    console.log(`PASS ${engine.name()} ${browser.version()}: ${version} visible at 320px and 1200px; pairing, status and tabs usable`);
+    break smoke;
+  }
   if (activityOnly) {
     await exerciseActivity(page, context, () => renewals, () => pair(bootstrap().code));
     assert.deepEqual(errors, []);
