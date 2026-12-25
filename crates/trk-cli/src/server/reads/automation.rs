@@ -15,7 +15,6 @@ use super::{
     StatusCode, encode, get, human, json, request_id,
 };
 use crate::check::lifecycle;
-use crate::render::Out;
 use crate::worker::console as workers;
 
 pub(super) fn router() -> Router<Service> {
@@ -285,7 +284,10 @@ async fn log(
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Control {
     StartQueue {},
-    StopQueue {},
+    StopQueue {
+        #[serde(default)]
+        force: bool,
+    },
     StartWorker {
         worker: String,
     },
@@ -310,7 +312,7 @@ struct Action {
 impl Action {
     fn validate(&self, env: &Env, c: &Ctx) -> Result<()> {
         match &self.control {
-            Control::StartQueue {} | Control::StopQueue {} => {
+            Control::StartQueue {} | Control::StopQueue { .. } => {
                 if self.revision != queue_revision(env, c, &c.queue()?)? {
                     return Err(Error::new(Code::StaleIssue, "review queue again"));
                 }
@@ -373,8 +375,11 @@ async fn action(
             op.validate(&env, c)?;
             human(&session)?;
             match &op.control {
-                Control::StartQueue {} => { c.set_queue_enabled(true)?; }
-                Control::StopQueue {} => { c.set_queue_enabled(false)?; }
+                Control::StartQueue {} => {
+                    lifecycle::ensure_startable(&env, c)?;
+                    c.set_queue_enabled(true)?;
+                }
+                Control::StopQueue { .. } => { c.request_queue_stop()?; }
                 Control::StartWorker { worker } => {
                     c.set_worker_enabled(worker, true)?;
                     if local {
@@ -417,9 +422,11 @@ async fn action(
                         }
                         json!({"outcome":"enabled"})
                     }
-                    Control::StopQueue {} => {
-                        let Ok(Out::Text(_, data)) = lifecycle::stop_disabled(&env, store, actor) else { return Ok(Err(unknown())); };
-                        json!({"outcome":data["outcome"]})
+                    Control::StopQueue { force } => {
+                        let observed = lifecycle::stop_disabled(&env, store, actor, force)
+                            .and_then(|targets| targets.observe(&env, store, false));
+                        let Ok(observation) = observed else { return Ok(Err(unknown())); };
+                        observation.receipt(force, false)
                     }
                     _ => unreachable!("only start and queue stop require dispatch"),
                 };

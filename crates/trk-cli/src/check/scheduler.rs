@@ -245,7 +245,7 @@ fn coordinate(
                 .name("queue-watch".into())
                 .spawn_scoped(scope, move || run(actor, pause, no_gc, signal))?;
             // Poll independently of a slow handler, launcher or GC. A disabled
-            // flag alone drains at a pass boundary; explicit stop revokes the
+            // flag drains reserved work; only force stop revokes the
             // registration and interrupts the verified process group.
             while !runner.is_finished() {
                 thread::sleep(POLL);
@@ -261,7 +261,7 @@ fn coordinate(
                 .unwrap_or_else(|_| Err(Error::new(Code::Internal, "queue watch panicked"))))
         })?;
         let Err(error) = result else { break };
-        if !current() || !store.read(None, active)? {
+        if !current() || !store.read(None, |c| Ok(active(c)? && c.queue_setting()?.enabled))? {
             break;
         }
         let delay = backoff.failed(started.elapsed());

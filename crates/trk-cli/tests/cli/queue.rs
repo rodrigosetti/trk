@@ -297,12 +297,12 @@ fn legacy_config_table_is_an_actionable_error() {
 }
 
 /// The local server outlives queue stop, even during test unwinding.
-struct DetachedQueue<'a> {
+pub(super) struct DetachedQueue<'a> {
     env: &'a Env,
 }
 
 impl<'a> DetachedQueue<'a> {
-    fn new(env: &'a Env) -> Self {
+    pub(super) fn new(env: &'a Env) -> Self {
         Self { env }
     }
 
@@ -316,7 +316,9 @@ impl Drop for DetachedQueue<'_> {
         // Use the instance-checked shutdown command, never signal PIDs
         // obtained from possibly stale or remote queue observations.
         let _ = queue_output(
-            self.env.std_cmd().args(["--json", "queue", "stop"]),
+            self.env
+                .std_cmd()
+                .args(["--json", "queue", "stop", "--force"]),
             QUEUE_CLEANUP_TIMEOUT,
         );
         let _ = queue_output(
@@ -936,7 +938,8 @@ fn lifecycle_stop_interrupts_condition_without_publishing_partial_outcome() {
     let id = e.waiting(
         "interrupt detached condition",
         "echo $$ > \"$TRK_REPO/check-shell\"; \
-         while :; do sleep 0.02; done; touch \"$TRK_REPO/must-not-complete\"",
+             while [ ! -f \"$TRK_REPO/allow-restart\" ]; do sleep 0.02; done; \
+             touch \"$TRK_REPO/must-not-complete\"; exit 75",
     );
     let before = e.ok(&["show", &id]);
     cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
@@ -955,7 +958,24 @@ fn lifecycle_stop_interrupts_condition_without_publishing_partial_outcome() {
         pgid.unwrap(),
     );
     assert_eq!(e.ok(&["server", "status"])["running"], true);
-    let stopped = e.ok(&["queue", "stop"]);
+    let mut graceful = e
+        .std_cmd()
+        .args(["--json", "queue", "stop"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    queue_state(&e, "draining");
+    assert!(graceful.try_wait().unwrap().is_none());
+    let stopped = e.ok(&["queue", "stop", "--force"]);
+    assert_eq!(stopped["force_requested"], true);
+    let finished = graceful.wait_with_output().unwrap();
+    assert!(finished.status.success(), "{finished:?}");
+    assert!(finished.stderr.is_empty(), "{finished:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&finished.stdout).unwrap()["data"]["outcome"],
+        "stopped"
+    );
     assert_eq!(stopped["enabled"], false);
     assert_eq!(stopped["stopped"], true);
     queue_state(&e, "stopped");
@@ -975,6 +995,168 @@ fn lifecycle_stop_interrupts_condition_without_publishing_partial_outcome() {
     assert!(!e.repo().join("must-not-complete").exists());
     assert_eq!(e.ok(&["queue", "list"])["lock"], Value::Null);
     assert_eq!(e.ok(&["queue", "stop"])["stopped"], true);
+    std::fs::write(e.repo().join("allow-restart"), "").unwrap();
+    cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    check_wait_until("safe restart to report the interrupted attempt", || {
+        e.ok(&["show", &id])["state"] == "open"
+    });
+    let interrupted = e.ok(&["show", &id, "--with", "notes"]);
+    assert!(
+        interrupted["notes"]
+            .to_string()
+            .contains("interrupted_attempt"),
+        "{interrupted}"
+    );
+    assert!(
+        !e.repo().join("must-not-complete").exists(),
+        "interrupted handler was replayed"
+    );
+}
+
+#[test]
+fn lifecycle_graceful_stop_shows_live_terminal_progress_and_never_refills() {
+    use std::io::{ErrorKind, Read};
+
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let concurrent = |name: &str| {
+        let id = e.create(&[name]);
+        e.claim_gate(&id);
+        let gate = e.gate(
+            &id,
+            &format!(
+                "touch \"$TRK_REPO/{name}-active\"; \
+             while [ ! -f \"$TRK_REPO/{name}-release\" ]; do sleep 0.02; done; \
+             echo once >> \"$TRK_REPO/{name}-done\"; exit 75"
+            ),
+        );
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(e.trk_dir().join("config.toml"))
+            .unwrap();
+        writeln!(config, "locks = []").unwrap();
+        e.wait_named(&id, &gate, &[]);
+        id
+    };
+    let first = concurrent("first");
+    let second = concurrent("second");
+    cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    check_wait_until("both compatible gates to start", || {
+        ["first-active", "second-active"]
+            .iter()
+            .all(|name| e.repo().join(name).exists())
+    });
+    // The two active gates fence the default exclusive third gate.
+    let pending = e.waiting(
+        "only on restart",
+        "echo once >> \"$TRK_REPO/backlog\"; exit 75",
+    );
+    let (mut terminal, slave) = pty::pair();
+    pty::nonblocking(&terminal);
+    let summary = e.dir.path().join("stop-summary");
+    let mut command = e.std_cmd();
+    command
+        .args(["--format", "pretty", "queue", "stop"])
+        .stdout(std::fs::File::create(&summary).unwrap())
+        .stderr(Stdio::from(slave));
+    let mut stopping = CheckRunner::spawn_command(&e, command);
+    let mut text = String::new();
+    let mut seen = |needle: &str| {
+        let mut bytes = [0; 4096];
+        loop {
+            match terminal.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(n) => text.push_str(&String::from_utf8_lossy(&bytes[..n])),
+                Err(error)
+                    if error.kind() == ErrorKind::WouldBlock
+                        || error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) =>
+                {
+                    break;
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+        text.contains(needle)
+    };
+    let start = Instant::now();
+    check_wait_until("live terminal count, issue IDs and escalation hint", || {
+        seen("2 active gate(s)")
+            && seen(&format!("{first} (running)"))
+            && seen(&format!("{second} (running)"))
+            && seen("trk queue stop --force")
+    });
+    assert_eq!(queue_state(&e, "draining")["enabled"], false);
+    let (code, error) = e.run(&["queue", "start", "--no-gc"]);
+    assert_ne!(code, 0);
+    assert_eq!(error["error"]["code"], "busy");
+    std::fs::write(e.repo().join("first-release"), "").unwrap();
+    check_wait_until("one remaining active gate in terminal output", || {
+        seen("1 active gate(s)")
+    });
+    check_wait_until(
+        "a periodic terminal heartbeat during the unchanged drain",
+        || seen("Still waiting for queue drain"),
+    );
+    std::thread::sleep(Duration::from_millis(8250).saturating_sub(start.elapsed()));
+    assert!(stopping.child.try_wait().unwrap().is_none());
+    assert!(!e.repo().join("backlog").exists());
+
+    std::fs::write(e.repo().join("second-release"), "").unwrap();
+    assert!(stopping.wait().success());
+    let summary = std::fs::read_to_string(summary).unwrap();
+    assert!(summary.contains("local runner stopped"), "{summary:?}");
+    queue_state(&e, "stopped");
+    for (id, name) in [(&first, "first"), (&second, "second")] {
+        assert_eq!(
+            std::fs::read_to_string(e.repo().join(format!("{name}-done"))).unwrap(),
+            "once\n"
+        );
+        assert_eq!(
+            e.ok(&["show", id])["waiting"]["result"]["evidence"]["observation"]["outcome"],
+            "pending"
+        );
+    }
+    e.ok(&["server", "stop"]);
+    e.ok(&["server", "start"]);
+    assert_eq!(queue_state(&e, "stopped")["enabled"], false);
+    assert!(e.ok(&["show", &pending])["waiting"]["result"].is_null());
+    cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    check_wait_until("explicit restart to pick up pending work", || {
+        e.ok(&["show", &pending])["waiting"]["result"]["evidence"]["observation"]["outcome"]
+            == "pending"
+    });
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("backlog")).unwrap(),
+        "once\n"
+    );
+}
+
+#[test]
+fn lifecycle_graceful_stop_targets_idle_unmanaged_watch_but_not_manual_pass() {
+    let e = Env::new();
+    let mut watch = manual_queue(&e);
+    queue_state(&e, "unmanaged");
+    assert_eq!(e.ok(&["queue", "stop"])["outcome"], "stopped");
+    assert!(watch.wait().success());
+    assert_eq!(e.ok(&["queue", "stop"])["outcome"], "stopped");
+
+    let id = e.waiting(
+        "independent pass",
+        "touch \"$TRK_REPO/manual-active\"; \
+        while [ ! -f \"$TRK_REPO/manual-release\" ]; do sleep 0.02; done; exit 75",
+    );
+    let mut pass = CheckRunner::spawn(&e);
+    check_wait_until("one-shot check to start", || {
+        e.repo().join("manual-active").exists()
+    });
+    assert_eq!(e.ok(&["queue", "stop"])["outcome"], "stopped");
+    assert!(pass.child.try_wait().unwrap().is_none());
+    std::fs::write(e.repo().join("manual-release"), "").unwrap();
+    assert!(pass.wait().success());
+    assert_eq!(
+        e.ok(&["show", &id])["waiting"]["result"]["evidence"]["observation"]["outcome"],
+        "pending"
+    );
 }
 
 #[test]
@@ -1022,7 +1204,7 @@ fn lifecycle_flag_off_finishes_current_condition_then_exits_at_boundary() {
         queue_state(&e, "working");
         e.waiting("must remain queued", "touch \"$TRK_REPO/must-not-run\"");
         queue_enabled(&e, false);
-        assert_eq!(queue_state(&e, "working")["enabled"], false);
+        assert_eq!(queue_state(&e, "draining")["enabled"], false);
         std::fs::write(e.repo().join("release"), "").unwrap();
         queue_state(&e, "stopped");
         if let Some(watcher) = watcher.as_mut() {
@@ -1084,7 +1266,10 @@ fn lifecycle_remote_stop_clears_intent_without_signalling_remote_pid() {
             .any(|row| row["host"] == "remote.invalid" && row["pid"] == innocent.child.id())
     }));
     assert!(innocent.child.try_wait().unwrap().is_none());
-    assert_eq!(queue_state(&e, "unmanaged")["runner"], remote["runner"]);
+    let forced = e.ok(&["queue", "stop", "--force"]);
+    assert_eq!(forced["outcome"], "remote");
+    assert!(innocent.child.try_wait().unwrap().is_none());
+    assert_eq!(queue_state(&e, "draining")["runner"], remote["runner"]);
 }
 
 #[test]

@@ -19,6 +19,7 @@ pub(super) struct Watch<'a> {
     env: &'a Env,
     actor: String,
     managed: Cell<bool>,
+    started_at: String,
     stop: Option<mpsc::Sender<()>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -29,30 +30,31 @@ impl<'a> Watch<'a> {
         let pid = i64::from(std::process::id());
         let host = hostname();
         let mut store = env.store()?;
-        let managed = scheduled
-            || store
-                .read(None, |c: &trk_core::Ctx<'_>| c.queue_setting())?
-                .enabled
+        let inherited = scheduled
             || std::env::var(super::lifecycle::MANAGED_PID)
                 .ok()
                 .and_then(|pid| pid.parse::<u32>().ok())
                 == Some(std::process::id());
-        store.write(&actor, false, |c| {
+        let (started_at, managed) = store.write(&actor, false, |c| {
+            let setting = c.queue_setting()?;
             if scheduled {
-                if !c.queue_setting()?.enabled
-                    || c.queue_registration()?.is_none_or(|s| s.pid != pid)
-                {
+                if !setting.enabled || c.queue_registration()?.is_none_or(|s| s.pid != pid) {
                     return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
                 }
                 c.clear_queue_retry()?;
             }
             c.check_watch_register(pid, host)?;
-            c.check_watch_pause(pid, host, pause_seconds)
+            c.check_watch_pause(pid, host, pause_seconds)?;
+            Ok((
+                c.check_watch_started(pid, host)?,
+                setting.enabled || inherited,
+            ))
         })?;
         let mut watch = Self {
             env,
             actor: actor.clone(),
             managed: Cell::new(managed),
+            started_at,
             stop: None,
             worker: None,
         };
@@ -91,15 +93,18 @@ impl<'a> Watch<'a> {
         self.managed.get()
     }
 
-    /// Disabled manual watches retain their old behavior until first enabled.
     pub(super) fn enabled(&self, store: &trk_core::Store) -> Result<bool> {
-        let enabled = store
-            .read(None, |c: &trk_core::Ctx<'_>| c.queue_setting())?
-            .enabled;
-        if enabled {
+        store.read(None, |c| self.admits(c))
+    }
+
+    /// Admission also uses this predicate inside the reservation transaction,
+    /// ordered against the stop write rather than just an outer poll.
+    pub(super) fn admits(&self, c: &trk_core::Ctx<'_>) -> Result<bool> {
+        let setting = c.queue_setting()?;
+        if setting.enabled {
             self.managed.set(true);
         }
-        Ok(enabled || !self.managed.get())
+        Ok(setting.enabled || (!self.managed.get() && !setting.drains_watch(&self.started_at)))
     }
 
     pub(super) fn pass(&self, finished: bool) -> Result<()> {

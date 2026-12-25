@@ -690,13 +690,25 @@ fn pass(
             }));
         };
         interrupt.check()?;
-        let result = dispatch::run(owner, &mut store, queue, interrupt, executable, progress)?;
+        let mut progress = progress;
+        let result = dispatch::run(
+            owner,
+            &mut store,
+            queue,
+            interrupt,
+            executable,
+            progress.as_deref_mut(),
+        )?;
         let mut pass = match result {
             Ok(pass) => pass,
             Err(holder) => return Ok(Err(holder)),
         };
         interrupt.check()?;
-        if collect_gc {
+        if collect_gc
+            && progress
+                .as_ref()
+                .map_or(Ok(true), |p| p.watch.enabled(&store))?
+        {
             pass.gc = sweep(env, a);
         }
         Ok(Ok(pass))
@@ -1611,7 +1623,7 @@ fn watch_loop(
                 {
                     return Err(e);
                 }
-                if interrupt.check().is_ok() {
+                if interrupt.check().is_ok() && watch.enabled(&store)? {
                     lifecycle::failure(env, &e.message())?;
                 }
                 failed = true;

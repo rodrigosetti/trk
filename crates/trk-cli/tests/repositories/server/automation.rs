@@ -115,8 +115,111 @@ fn confirmed_queue_control_uses_the_local_listener_and_does_not_stop_it() {
     let queue = &read(&e, &owner)["queue"];
     assert_eq!(queue["runner"]["pid"], server.0.id());
     assert_eq!(queue["supervisor"]["pid"], server.0.id());
-    assert_eq!(control("stop_queue")["outcome"], "stopped");
-    assert_eq!(read(&e, &owner)["queue"]["status"], "stopped");
+    assert!(matches!(
+        control("stop_queue")["outcome"].as_str(),
+        Some("draining" | "stopped")
+    ));
+    wait_for_queue_status(&e, &owner, "stopped");
+}
+
+fn wait_for_queue_status(e: &Fixture, token: &str, status: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let queue = read(e, token)["queue"].clone();
+        if queue["status"] == status {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{queue}");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn queue_dashboard_returns_while_draining_and_can_force_stop_a_landing() {
+    let e = setup();
+    let repo = e.root.join("one");
+    let worktree = e.root.join("issue-worktree");
+    let started = e.root.join("verify-started");
+    fs::create_dir(repo.join(".trk")).unwrap();
+    fs::write(repo.join(".git/info/exclude"), "/.trk/\n").unwrap();
+    fs::write(repo.join(".trk/config.toml"), format!(
+        "schema = 2\n[run]\nbase = 'main'\nverify = \"touch '{}'; while :; do sleep 0.02; done\"\n",
+        started.display(),
+    )).unwrap();
+    e.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "trk/00001",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    e.git(
+        &worktree,
+        &["commit", "-q", "--allow-empty", "-m", "never publish"],
+    );
+    let mut store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    store
+        .write(AGENT, false, |c| {
+            c.claim(
+                "00001",
+                ClaimOpts {
+                    worktree: Some(worktree.to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    data(
+        &e.cli(&worktree)
+            .env("TRK_ACTOR", AGENT)
+            .args([
+                "wait",
+                "00001",
+                "--gate",
+                "local-merged",
+                "--reason",
+                "verify asynchronously",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let (_server, origin) = serve(&e);
+    let owner = human(&e, &origin);
+    let control = |control: Value| {
+        let body =
+            json!({"confirmed":true,"revision":read(&e,&owner)["revision"],"control":control});
+        action(&e, &owner, &key(), &body, 200)
+    };
+    assert_eq!(control(json!({"start_queue":{}}))["outcome"], "enabled");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "landing verify never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    if std::env::var_os("TRK_TEST_BROWSER").is_some() {
+        browser(&e, &origin, "drain-control");
+    } else {
+        assert_eq!(control(json!({"stop_queue":{}}))["outcome"], "draining");
+        wait_for_queue_status(&e, &owner, "draining");
+        assert!(matches!(
+            control(json!({"stop_queue":{"force":true}}))["outcome"].as_str(),
+            Some("interrupting" | "stopped")
+        ));
+    }
+    wait_for_queue_status(&e, &owner, "stopped");
+    let issue = e.trk(&repo, &["show", "00001"]);
+    assert_eq!(issue["state"], "waiting");
+    assert!(issue["waiting"]["result"].is_null(), "{issue}");
 }
 
 #[test]

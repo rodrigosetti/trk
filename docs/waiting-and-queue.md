@@ -751,17 +751,21 @@ Pause defaults to `30s`; `--no-gc` disables that runner's automatic cleanup. Sta
 normally returns after watcher registration, but can succeed with only a live
 supervisor during startup or retry; success does not guarantee a ready runner
 or completed conditions. It adopts an existing live coordinator or watcher
-instead of launching a duplicate. Concurrent start/stop operations serialize
-through `$TRK_HOME/queue-control.lock`, held until the operation returns, including
-coordinator startup. Scheduled progress goes to `$TRK_HOME/queue.log`;
+instead of launching a duplicate. Lifecycle changes serialize, but stop does not
+hold the control lock while it waits. Start refuses while a stop is still
+draining. Scheduled progress goes to `$TRK_HOME/queue.log`;
 no spare terminal is required.
 Adoption keeps that watcher's existing pause, cleanup options and output destination;
 it cannot redirect an already running foreground watcher into the queue log or
 add supervision to it.
 
-`trk queue stop` disables waiting-queue intent and stops verified local watchers,
-cancelling queue retries. Enabled workers continue under the local server,
-but disabled waiting checks never run implicitly.
+`trk queue stop` disables automatic admission and retries immediately and persists
+that decision across restarts. It waits for active gates to finish and record
+their results, including any landing already in progress. It does not process
+the backlog or escalate on a timer. The terminal shows active gates and elapsed
+time; `queue status` and the dashboard show `draining`. Use `trk queue stop --force`
+from another terminal or **Force stop** in the dashboard to interrupt verified local
+watchers. Enabled workers and existing sessions continue independently.
 It reports remote runners rather than signaling remote PIDs; a remote watcher that
 has observed enablement exits when it next observes disabled intent at a safe boundary.
 Stop does not bypass the queue lock or stale-lock recovery. Both queue controls
@@ -774,9 +778,8 @@ exits at a disabled boundary; idle polling can observe this without another pass
 The server restarts a failed queue loop after 10 seconds, doubling
 the delay for consecutive failures up to five minutes. Five minutes of stable
 running resets the failure streak. Disabling queue intent stops queue restarts;
-worker scheduling continues independently. An active condition can
-finish at the watcher's safe boundary.
-Stop interrupts local work instead. Neither stop nor disable counts as a failure.
+worker scheduling continues independently. Neither graceful nor forced stop
+counts as a queue failure.
 An enabled queue without a live runner or supervisor is **down**.
 `trk server stop` interrupts the server's watch without disabling checks,
 pausing workers or ending sessions. **Every local server start resumes enabled

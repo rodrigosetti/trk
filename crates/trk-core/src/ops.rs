@@ -2441,6 +2441,18 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// Read a watch's original registration time, including across exec.
+    ///
+    /// # Errors
+    /// Fails if the exact registration is absent or unreadable.
+    pub fn check_watch_started(&self, pid: i64, host: Option<&str>) -> Result<String> {
+        Ok(self.conn.query_row(
+            "SELECT started_at FROM check_watch WHERE pid = ?1 AND host = ?2",
+            params![pid, host.unwrap_or("")],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Refresh only this registered watcher, using physical rather than issue time.
     ///
     /// # Errors

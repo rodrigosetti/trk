@@ -72,6 +72,49 @@ fn wait(e: &Env, id: &str, worktree: &Path, actor: &str) {
     );
 }
 
+#[test]
+fn queue_drain_finishes_and_records_an_active_landing() {
+    let e = Env::new();
+    let _cleanup = queue::DetachedQueue::new(&e);
+    let marker = e.dir.path().join("verify-started");
+    let release = e.dir.path().join("verify-release");
+    configure(
+        &e,
+        Some(&format!(
+            "echo once >> '{}'; while [ ! -f '{}' ]; do sleep 0.02; done",
+            marker.display(),
+            release.display()
+        )),
+    );
+    let (id, worktree, actor) = issue(&e, "drain landing");
+    commit_file(&worktree, "landed-during-drain", "verified");
+    let revision = git(&worktree, &["rev-parse", "HEAD"]);
+    wait(&e, &id, &worktree, &actor);
+    e.ok(&["queue", "start", "--no-gc"]);
+    check_wait_until("landing verification", || marker.exists());
+    let mut stop = e
+        .std_cmd()
+        .args(["--json", "queue", "stop"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    check_wait_until("draining landing", || {
+        e.ok(&["queue", "status"])["status"] == "draining"
+    });
+    assert!(stop.try_wait().unwrap().is_none());
+    assert!(!e.repo().join("landed-during-drain").exists());
+    std::fs::write(release, "").unwrap();
+    let result = stop.wait_with_output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["data"]["outcome"],
+        "stopped"
+    );
+    assert_eq!(git(&e.repo(), &["rev-parse", "HEAD"]), revision);
+    assert_eq!(e.ok(&["show", &id])["close_reason"], "done");
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "once\n");
+}
+
 fn assert_open_with_output(e: &Env, id: &str, evidence: &str) {
     let issue = e.ok(&["show", id]);
     assert_eq!(issue["state"], "open", "{issue:#}");

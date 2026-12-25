@@ -191,6 +191,7 @@ pub enum QueueStatus {
     Running,
     Restarting,
     Working,
+    Draining,
     Stopped,
     Down,
     Unmanaged,
@@ -508,7 +509,15 @@ impl Ctx<'_> {
         } else {
             false
         };
-        let status = if working {
+        let draining = !setting.enabled
+            && (supervisor.is_some()
+                || self
+                    .check_watch_live()?
+                    .iter()
+                    .any(|watch| setting.drains_watch(&watch.started_at)));
+        let status = if draining {
+            QueueStatus::Draining
+        } else if working {
             QueueStatus::Working
         } else {
             match (setting.enabled, runner.is_some()) {

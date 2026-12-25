@@ -15,8 +15,23 @@ pub struct QueueSetting {
     pub set_at: Option<String>,
 }
 
+impl QueueSetting {
+    /// Whether this watch predates the last disable. Watches explicitly
+    /// started while disabled remain unmanaged until a later stop.
+    #[must_use]
+    pub fn drains_watch(&self, started_at: &str) -> bool {
+        !self.enabled
+            && self.set_at.as_deref().is_some_and(|at| {
+                at.parse::<jiff::Timestamp>()
+                    .ok()
+                    .zip(started_at.parse::<jiff::Timestamp>().ok())
+                    .is_some_and(|(at, started)| at >= started)
+            })
+    }
+}
+
 /// Live watch identity used by local lifecycle controls (never a one-shot lock).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QueueWatcher {
     pub pid: i64,
     pub host: String,
@@ -198,6 +213,30 @@ impl Ctx<'_> {
                 })
             },
         )?)
+    }
+
+    /// Disable automatic checks and include existing unmanaged watches in the stop.
+    ///
+    /// # Errors
+    /// Fails without a human actor or if the intent cannot be saved.
+    pub fn request_queue_stop(&self) -> Result<()> {
+        let previous = self.queue_setting()?;
+        let setting = self.set_queue_enabled(false)?;
+        if previous.enabled
+            || self
+                .queue_watchers()?
+                .iter()
+                .any(|watch| !setting.drains_watch(&watch.started_at))
+        {
+            self.conn.execute(
+                "UPDATE queue_setting SET set_at = ?1, set_by = ?2 WHERE id = 1",
+                params![
+                    jiff::Timestamp::now().to_string(),
+                    self.actor.as_ref().map(ToString::to_string)
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     /// Change desired queue enablement, attributing actual changes to a human.

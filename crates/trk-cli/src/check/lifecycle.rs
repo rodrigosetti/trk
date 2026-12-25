@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use trk_core::config::parse_duration;
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::ActorId;
+use trk_core::queue::{QueueSupervisor, QueueWatcher};
 use trk_core::system::{hostname, process_started_before};
 
 use crate::env::Env;
@@ -19,6 +20,8 @@ pub(super) const MANAGED_PID: &str = "_TRK_QUEUE_MANAGED_PID";
 const LOG_CAP: u64 = 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
+const STOP_POLL: Duration = Duration::from_millis(250);
+const STOP_UPDATE: Duration = Duration::from_secs(5);
 
 pub(crate) fn human(env: &Env) -> Result<&str> {
     let actor = env.actor()?;
@@ -243,6 +246,7 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     let _control = control(env)?;
     let mut store = env.store()?;
     store.write(actor, false, |c| {
+        ensure_startable(env, c)?;
         c.set_queue_watch_options(pause, no_gc)?;
         c.set_queue_enabled(true)
     })?;
@@ -380,97 +384,280 @@ fn started(
     )
 }
 
-pub(crate) fn stop(env: &Env) -> Result<Out> {
-    let actor = human(env)?;
-    let _control = control(env)?;
-    let mut store = env.store()?;
-    store.write(actor, false, |c| c.set_queue_enabled(false))?;
-    stop_disabled(env, &mut store, actor)
+/// Start cannot re-enable admission while an earlier stop still owns a watch.
+pub(crate) fn ensure_startable(env: &Env, c: &trk_core::Ctx<'_>) -> Result<()> {
+    let setting = c.queue_setting()?;
+    if !setting.enabled
+        && (c.queue_supervisor()?.is_some()
+            || c.queue_watchers()?
+                .iter()
+                .any(|w| setting.drains_watch(&w.started_at))
+            || runner_lock(&env.loc.home.dir)?.is_none())
+    {
+        return Err(Error::new(Code::Busy, "queue is still stopping").with_hint(
+            "check `trk queue status`; use `trk queue stop --force` to interrupt local checks",
+        ));
+    }
+    Ok(())
 }
 
-/// Caller holds the lifecycle lock and has committed disabled queue intent.
-pub(crate) fn stop_disabled(env: &Env, store: &mut trk_core::Store, actor: &str) -> Result<Out> {
-    let watches = store.read(None, |c: &trk_core::Ctx<'_>| c.queue_watchers())?;
-    let (local, remote): (Vec<_>, Vec<_>) = watches
-        .into_iter()
-        .partition(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()));
-    // Never signal the shared server. Revocation interrupts only its watch;
-    // foreground watchers have their own process and signal handlers.
-    let server = crate::server::workers::health(&env.loc.home.dir)?;
-    let server_pid = server.identity().map(|s| s.pid);
-    let supervisor = store
-        .read(None, |c: &trk_core::Ctx<'_>| c.queue_registration())?
-        .filter(|s| hostname() == Some(s.host.as_str()));
-    if let Some(owner) = &supervisor
-        && !owner.host.is_empty()
-        && (server_pid == Some(owner.pid) || local.iter().any(|w| w.pid == owner.pid))
-    {
-        store.write(actor, false, |c| c.set_queue_supervisor(None))?;
-    }
-    for watch in &local {
-        if Some(watch.pid) == server_pid || supervisor.as_ref().is_some_and(|s| s.pid == watch.pid)
-        {
-            continue;
+pub(crate) fn stop(env: &Env, force: bool, pretty: bool) -> Result<Out> {
+    let actor = human(env)?;
+    let mut store = env.store()?;
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
+    let targets = {
+        let _control = control(env)?;
+        store.write(actor, false, |c| c.request_queue_stop())?;
+        stop_disabled(env, &mut store, actor, force)?
+    };
+
+    let started = Instant::now();
+    let mut previous = None;
+    let mut last_update = started;
+    loop {
+        let observation = targets.observe(env, &store, pretty)?;
+        if !observation.local {
+            return Ok(observation.finish(force, false));
         }
-        signal(watch.pid, &watch.started_at)?;
+        if force && started.elapsed() >= STOP_TIMEOUT {
+            return Ok(observation.finish(force, true));
+        }
+        if pretty {
+            let now = Instant::now();
+            let changed = previous.as_ref() != Some(&observation.active);
+            if changed || now.duration_since(last_update) >= STOP_UPDATE {
+                let mut stderr = std::io::stderr().lock();
+                // Closing the progress sink must not undo or shorten the stop.
+                if previous.is_none() && !force {
+                    let _ = writeln!(
+                        stderr,
+                        "Queue disabled. To interrupt local checks, run `trk queue stop --force` in another terminal."
+                    );
+                }
+                let _ = writeln!(
+                    stderr,
+                    "{} ({}s): {} active gate(s){}",
+                    if force {
+                        "Interrupting queue"
+                    } else if changed {
+                        "Draining queue"
+                    } else {
+                        "Still waiting for queue drain"
+                    },
+                    started.elapsed().as_secs(),
+                    observation.active.len(),
+                    if observation.active.is_empty() {
+                        "; waiting for local watcher shutdown".to_owned()
+                    } else {
+                        format!(": {}", observation.active.join(", "))
+                    }
+                );
+                let _ = stderr.flush();
+                last_update = now;
+                previous = Some(observation.active);
+            }
+        }
+        std::thread::sleep(STOP_POLL);
     }
-    let deadline = Instant::now() + STOP_TIMEOUT;
-    let stopped = loop {
-        let remaining = store.read(None, |c: &trk_core::Ctx<'_>| c.queue_watchers())?;
-        let supervisor_alive = store
-            .read(None, |c: &trk_core::Ctx<'_>| c.queue_supervisor())?
-            .is_some_and(|s| {
-                supervisor
-                    .as_ref()
-                    .is_some_and(|old| old.pid == s.pid && old.started_at == s.started_at)
-            });
-        let releasing = supervisor
-            .as_ref()
-            .is_some_and(|s| Some(s.pid) == server_pid)
-            && runner_lock(&env.loc.home.dir)?.is_none();
-        if !supervisor_alive
-            && !releasing
-            && !remaining.iter().any(|watch| {
-                local.iter().any(|old| {
-                    old.pid == watch.pid
-                        && old.host == watch.host
-                        && old.started_at == watch.started_at
+}
+
+/// Commit intent before dispatch. Only the short interruption request runs
+/// under the lifecycle lock; observers never hold that lock while waiting.
+pub(crate) fn stop_disabled(
+    env: &Env,
+    store: &mut trk_core::Store,
+    actor: &str,
+    force: bool,
+) -> Result<StopTargets> {
+    let is_local = |host: &str| !host.is_empty() && hostname() == Some(host);
+    let (local, remote, supervisor) = store.read(None, |c| {
+        let setting = c.queue_setting()?;
+        let mut local = Vec::new();
+        let mut remote = Vec::new();
+        for watch in c.queue_watchers()? {
+            if !is_local(&watch.host) {
+                remote.push(watch);
+            } else if setting.drains_watch(&watch.started_at) {
+                // A foreground watcher can register after the stop write
+                // without taking the lifecycle lock. It is not this stop's target.
+                local.push(watch);
+            }
+        }
+        Ok((local, remote, c.queue_supervisor()?))
+    })?;
+    let (supervisor, remote_supervisor) = match supervisor {
+        Some(owner) if is_local(&owner.host) => (Some(owner), None),
+        owner => (None, owner),
+    };
+    if force {
+        // Never signal the shared server. Revocation interrupts only its watch.
+        let server = crate::server::workers::health(&env.loc.home.dir)?;
+        let server_pid = server.identity().map(|s| s.pid);
+        if let Some(owner) = &supervisor
+            && (server_pid == Some(owner.pid) || local.iter().any(|w| w.pid == owner.pid))
+        {
+            store.write(actor, false, |c| c.set_queue_supervisor(None))?;
+        }
+        for watch in &local {
+            if Some(watch.pid) != server_pid
+                && supervisor.as_ref().is_none_or(|s| s.pid != watch.pid)
+            {
+                signal(watch.pid, &watch.started_at)?;
+            }
+        }
+    }
+    Ok(StopTargets {
+        local,
+        remote,
+        supervisor,
+        remote_supervisor,
+        releasing: runner_lock(&env.loc.home.dir)?.is_none(),
+    })
+}
+
+pub(crate) struct StopTargets {
+    local: Vec<QueueWatcher>,
+    remote: Vec<QueueWatcher>,
+    supervisor: Option<QueueSupervisor>,
+    remote_supervisor: Option<QueueSupervisor>,
+    releasing: bool,
+}
+
+impl StopTargets {
+    pub(crate) fn observe(
+        &self,
+        env: &Env,
+        store: &trk_core::Store,
+        progress: bool,
+    ) -> Result<StopObservation> {
+        let (local, enabled, unresolved, active) = store.read(None, |c| {
+            let watches = c.queue_watchers()?;
+            let supervisor = c.queue_supervisor()?;
+            let registered = |old: &QueueSupervisor| {
+                supervisor.as_ref().is_some_and(|s| {
+                    s.pid == old.pid && s.host == old.host && s.started_at == old.started_at
                 })
-            })
+            };
+            let local = self.local.iter().any(|w| watches.contains(w))
+                || self.supervisor.as_ref().is_some_and(registered);
+            let targeted = |pid, host: Option<&str>, started: &str| {
+                self.local.iter().any(|w| {
+                    w.pid == pid
+                        && Some(w.host.as_str()) == host
+                        && w.started_at
+                            .parse::<jiff::Timestamp>()
+                            .ok()
+                            .zip(started.parse::<jiff::Timestamp>().ok())
+                            .is_some_and(|(watch, lock)| watch <= lock)
+                })
+            };
+            let unresolved = !local
+                && c.check_lock()?.is_some_and(|(pid, host, started, _)| {
+                    targeted(pid, host.as_deref(), &started)
+                });
+            let mut active = Vec::new();
+            if progress
+                && local
+                && let Some(runner) = c
+                    .queue_runner()?
+                    .filter(|r| targeted(r.pid, r.host.as_deref(), &r.started_at))
+                && !runner.running.is_empty()
+            {
+                let executions = c.executions()?;
+                for running in &runner.running {
+                    let stage = executions
+                        .iter()
+                        .find(|e| {
+                            e.owner.pid == runner.pid
+                                && e.owner.wait_id == running.wait_id
+                                && e.issue_id == running.issue_id
+                        })
+                        .map_or("running", |e| e.phase.as_str());
+                    active.push(format!("{} ({stage})", running.issue_id));
+                }
+                active.sort_unstable();
+            }
+            Ok((local, c.queue_setting()?.enabled, unresolved, active))
+        })?;
+        // Remote expiry isn't proof of shutdown. Report the remote identities
+        // observed when stop was requested, even if the local wait took longer.
+        let mut remote = self.remote.clone();
+        if let Some(s) = &self.remote_supervisor
+            && !remote.iter().any(|w| w.pid == s.pid && w.host == s.host)
         {
-            break true;
+            remote.push(QueueWatcher {
+                pid: s.pid,
+                host: s.host.clone(),
+                started_at: s.started_at.clone(),
+            });
         }
-        if Instant::now() >= deadline {
-            break false;
+        let local =
+            local || (!enabled && self.releasing && runner_lock(&env.loc.home.dir)?.is_none());
+        Ok(StopObservation {
+            local,
+            enabled,
+            unresolved,
+            remote,
+            active,
+        })
+    }
+}
+
+pub(crate) struct StopObservation {
+    local: bool,
+    enabled: bool,
+    unresolved: bool,
+    remote: Vec<QueueWatcher>,
+    active: Vec<String>,
+}
+
+impl StopObservation {
+    pub(crate) fn receipt(&self, force: bool, timed_out: bool) -> Value {
+        let outcome = if timed_out {
+            "timeout"
+        } else if self.local && force {
+            "interrupting"
+        } else if self.local {
+            "draining"
+        } else if self.enabled {
+            "restarted"
+        } else if self.unresolved {
+            "incomplete"
+        } else if !self.remote.is_empty() {
+            "remote"
+        } else {
+            "stopped"
+        };
+        json!({
+            "enabled": self.enabled,
+            "stopped": !self.enabled && !self.local && !self.unresolved && self.remote.is_empty(),
+            "outcome": outcome,
+            "force_requested": force,
+            "remote": self.remote,
+        })
+    }
+
+    fn finish(self, force: bool, timed_out: bool) -> Out {
+        let mut text = if timed_out {
+            "queue disabled; timed out waiting for local runner to stop".to_owned()
+        } else if self.enabled {
+            "queue was enabled again by a concurrent start".to_owned()
+        } else if self.unresolved {
+            "queue disabled; local watcher is gone but its queue lock remains. Inspect `trk queue status` and `trk queue locks`.".to_owned()
+        } else if force {
+            "queue disabled; local runner stopped (force requested)".to_owned()
+        } else {
+            "queue disabled; local runner stopped".to_owned()
+        };
+        for watch in &self.remote {
+            let _ = write!(
+                text,
+                "\nremote runner {} on {} not signalled; shutdown not confirmed",
+                watch.pid, watch.host
+            );
         }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    if stopped {
-        store.write(actor, false, |c| c.clear_queue_retry())?;
+        Out::Text(text, self.receipt(force, timed_out))
     }
-    let outcome = if !stopped {
-        "timeout"
-    } else if !remote.is_empty() {
-        "remote"
-    } else {
-        "stopped"
-    };
-    let mut text = if stopped {
-        "queue disabled; local runner stopped".to_owned()
-    } else {
-        "queue disabled; timed out waiting for local runner to stop".to_owned()
-    };
-    for watch in &remote {
-        let _ = write!(
-            text,
-            "\nremote runner {} on {} not signalled; exits at its next pass boundary",
-            watch.pid, watch.host
-        );
-    }
-    Ok(Out::Text(
-        text,
-        json!({"enabled": false, "stopped": stopped && remote.is_empty(), "outcome": outcome, "remote": remote}),
-    ))
 }
 
 fn signal(pid: i64, started_at: &str) -> Result<()> {

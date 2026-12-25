@@ -61,6 +61,7 @@
 </div>
 {#if !live}<p class="warning" role="status">Showing the last queue snapshot. Waiting to reconnect.</p>{/if}
 {#if queue.status === 'down'}<p class="warning">Enabled but down. The local server resumes checks on startup. Check server status and the supervisor log.</p>{/if}
+{#if queue.status === 'draining'}<p role="status">Draining active gates. No new automatic checks will start.</p>{/if}
 <div class="queue-counts" role="status">
   <span><b>{counts.running}</b> running</span>
   <span><b>{counts.blocked}</b> blocked</span>

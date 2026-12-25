@@ -110,7 +110,7 @@ export async function supervisorLog(token: string): Promise<string> {
 }
 
 export function control(token: string, body: string, key: string) {
-  return post<{ outcome: string }>('automation/actions', token, body, key);
+  return post<{ outcome: string; remote?: unknown[] }>('automation/actions', token, body, key);
 }
 
 export function sessionAction(token: string, request: { body: string; key: string }) {

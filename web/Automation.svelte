@@ -9,7 +9,7 @@
     live: boolean;
     tab: 'queue' | 'workers'; token: string; actor: string; route: URLSearchParams; snapshot: Snapshot; expire: () => void;
   } = $props();
-  const titles = { start_queue: 'Start queue', stop_queue: 'Stop queue', start_worker: 'Start worker', pause_worker: 'Pause worker', bind_worker: 'Bind destination' };
+  const titles = { start_queue: 'Start queue', stop_queue: 'Stop queue', force_queue: 'Force stop queue', start_worker: 'Start worker', pause_worker: 'Pause worker', bind_worker: 'Bind destination' };
   type Kind = keyof typeof titles;
   let data = $state.raw<Automation>();
   let refresh = $state(0);
@@ -64,13 +64,16 @@
     error = '';
     const { kind, revision, worker } = review;
     const args = kind === 'bind_worker' ? { worker: worker!.worker, profile, session_id: session.trim() }
-      : worker ? { worker: worker.worker } : {};
-    pending ??= { body: JSON.stringify({ confirmed: true, revision, control: { [kind]: args } }), key: crypto.randomUUID() };
+      : kind === 'force_queue' ? { force: true } : worker ? { worker: worker.worker } : {};
+    const command = kind === 'force_queue' ? 'stop_queue' : kind;
+    pending ??= { body: JSON.stringify({ confirmed: true, revision, control: { [command]: args } }), key: crypto.randomUUID() };
     try {
       const result = await control(token, pending.body, pending.key);
-      notice = `${worker?.worker ?? 'Queue'}: ${result.outcome}.`;
-      if (result.outcome === 'remote') notice += ' Remote runners were not signalled.';
-      if (result.outcome === 'timeout') notice += ' Intent disabled. Check the runner before restarting.';
+      notice = result.outcome === 'draining' ? 'Queue disabled. Active gates are finishing.'
+        : result.outcome === 'interrupting' ? 'Queue disabled. Interrupting local checks.'
+        : `${worker?.worker ?? 'Queue'}: ${result.outcome}.`;
+      if (result.remote?.length) notice += ' Remote shutdown is not confirmed; remote runners were not signalled.';
+      if (result.outcome === 'incomplete') notice += ' Check queue locks before restarting.';
       dialog.close();
     } catch (e) {
       if (e instanceof Rejection && e.status === 401) return expire();
@@ -123,8 +126,9 @@
       </p>
       {@render failure(q.last_failure, q.status === 'restarting')}
       <div class="actions">
-        {#if !q.enabled || q.status === 'down'}<button aria-label={titles.start_queue} onclick={() => open('start_queue')}>Start</button>{/if}
-        {#if q.enabled || q.runner}<button class="secondary" aria-label={titles.stop_queue} onclick={() => open('stop_queue')}>Stop</button>{/if}
+        {#if q.status !== 'draining' && (!q.enabled || q.status === 'down')}<button aria-label={titles.start_queue} onclick={() => open('start_queue')}>Start</button>{/if}
+        {#if q.status !== 'draining' && (q.enabled || q.runner)}<button class="secondary" aria-label={titles.stop_queue} onclick={() => open('stop_queue')}>Stop</button>{/if}
+        {#if q.runner || q.status === 'draining'}<button class="secondary" aria-label={titles.force_queue} onclick={() => open('force_queue')}>Force stop</button>{/if}
       </div>
       <h2>Recent gate attempts</h2>
       {#each data.attempts as attempt (attempt.attempt_id)}
@@ -211,7 +215,8 @@
           <p>{#if worker.repository}<Meta kind="repo" value={worker.repository} />{:else}Installation{/if} · {#if worker.query}<code>{worker.query}</code>{:else}Missing definition{/if}</p>
         {/if}
         {#if review.kind === 'start_queue'}<p>Enable checks across all repositories now and on every local server start, even from a CLI read or dashboard. Gates may merge work, wake sessions and close issues. Cleanup may remove eligible resources. Worker intent stays unchanged.</p>
-        {:else if review.kind === 'stop_queue'}<p>Disable automatic checks across restarts and stop local watchers. Remote runners stop at their next boundary. Workers and sessions are unaffected.</p>
+        {:else if review.kind === 'stop_queue'}<p>Disable automatic checks across restarts. Active gates finish normally; no new checks or retries start. Workers and sessions are unaffected.</p>
+        {:else if review.kind === 'force_queue'}<p>Disable automatic checks and interrupt active local checks instead of waiting for them to finish. Remote runners are not signalled. Workers and sessions are unaffected.</p>
         {:else if review.kind === 'start_worker'}<p>Allow automatic launches using trusted checkout and launcher settings. Future selections may differ from the preview. Queue intent stays unchanged.</p>
           {#if worker?.destination}<code>{worker.destination.profile} · {worker.destination.session_id}</code>
           {:else if worker?.rex_routing === 'repository' && worker.rex_profiles.length}<p>Rex opens each issue in its checkout folder’s session, or <code>trk-independent</code>.</p>{/if}

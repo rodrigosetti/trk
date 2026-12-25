@@ -346,7 +346,7 @@ fn queue(env: &Env, cmd: QueueCmd, r: &Renderer, completed: &[check::CheckView])
         QueueCmd::Schedule => query(Query::QueueSchedule {}),
         QueueCmd::Locks => query(Query::QueueLocks {}),
         QueueCmd::Start { pause, no_gc } => action(Action::StartQueue { pause, no_gc }),
-        QueueCmd::Stop => action(Action::StopQueue {}),
+        QueueCmd::Stop { force } => action(Action::StopQueue { force }),
         QueueCmd::Status => query(Query::QueueStatus {}),
         QueueCmd::Log { follow, lines } => check::lifecycle::log(env, follow, lines),
         QueueCmd::Run {
