@@ -12,7 +12,7 @@ Use these terms consistently in commands, prompts and discussion:
 | **Claimant** | The actor holding an issue's active claim. A waiting session has no active claim. |
 | **Release** | The claimant returns a claimed issue to `open`. Closing or waiting **ends its claim**, but is not a release action. |
 | **Wake** | The waiting queue restores the original eligible session's claim from an exact gate result so it can repair or finish pending work. |
-| **Resume** | Restoration authorized by a human through `trk resume`, or by the same session reporting a genuine human chat reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` when enabled for a manual wait. |
+| **Resume** | Restoration authorized by a human through `trk resume`, or the original waiting agent reporting a direct human chat reply through `trk resume <ID> --chat-reply --message "verbatim human reply"`. Either can supersede an accepted wait without satisfying a gate. |
 | **Gate** | An eligible named definition with typed inputs and a pinned execution contract. Its observation is `pending`, `satisfied` or `needs_attention`; execution errors are distinct. Standard and custom gates use the same protocol. |
 | **Manual wait** | An accepted wait for human action, with no handler, schedule or automatic execution. |
 | **Terminal** | A session's recorded launcher address. A Herdr **space** contains terminals and tabs; a **pane** is a genuine Herdr layout region, not a synonym for a session. |

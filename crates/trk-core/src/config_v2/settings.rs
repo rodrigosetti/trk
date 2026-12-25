@@ -70,7 +70,9 @@ pub struct Claims {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Wait {
+    /// Deprecated: omit `true` (the default); keep `false` to require human CLI resume.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("deprecated" = true))]
     pub chat_resume: Option<bool>,
 }
 

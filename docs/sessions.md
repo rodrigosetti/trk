@@ -327,12 +327,14 @@ human fallback, substitute a human actor, or rotate identities to bypass refusal
 `trk wait ID --reason "pending work" --json` ends the claim, not the terminal.
 `trk send` and `trk attach` use that waiting terminal when no active claim exists;
 an active claim always takes precedence. Waiting leases are historical and `reap`
-skips them. Restore the assigned claim before continuing its work. With no condition
-and `[wait] chat_resume = true`, the same waiting agent may report a genuine unmarked
-human reply using `trk resume ID --chat-reply --message "verbatim human reply" --json`.
-Continue only after success. This is agent attribution, not human CLI authorization.
-Conditions and disabled chat resume require the separate human `trk resume ID --message
-"decision"` path. Never substitute a human actor or manufacture a reply.
+skips them. For any wait, a human can ask the original waiting agent to continue
+directly in that chat. The agent reports the unmarked reply verbatim using
+`trk resume ID --chat-reply --message "verbatim human reply" --json` and verifies
+the restored claim before working. This is agent attribution, not human CLI
+authorization; it supersedes the wait without satisfying a gate. The deprecated
+`[wait] chat_resume = false` still requires the separate human
+`trk resume ID --message "decision"` path. Never substitute a human actor or
+manufacture a reply.
 
 Session liveness comes from the recorded terminal. A recorded
 launcher profile, a known claim host matching this machine and a nonblank terminal

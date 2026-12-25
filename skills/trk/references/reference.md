@@ -149,7 +149,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk gates --issue ID` | Discover eligible gates and typed inputs for this issue without executing handlers. |
 | `trk wait <ID> --reason REASON [--gate NAME --param NAME=JSON --on-pass close or wake --every 5m] [--dry-run]` | Accept a manual or named-gate wait; gate-only options are forbidden on manual waits, and validated against the gate contract otherwise. Manual waits alone permit `--force`. |
 | `trk reopen <ID> [-m NOTE]` | waiting or closed → open |
-| `trk resume <ID> --chat-reply --message MESSAGE` | Agent reports a genuine same-session human reply for an enabled conditionless wait |
+| `trk resume <ID> --chat-reply --message MESSAGE` | Original waiting agent reports a direct human reply for either wait kind, unless opted out |
 | `trk resume <ID> --message MESSAGE [--start-if-gone] [--allow-pass-wake]` | Human-only: resume the original live waiting session, opt in to replacement on confirmed local absence or grant the original a further pass wake |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
 | `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
@@ -290,7 +290,7 @@ done now count, so previously satisfied abandoned blockers may make open issues
 no longer ready. Review their relationships rather than treating abandonment as
 completion.
 
-`trk attach <ID>` interactively takes over the same terminal as `send`; suggest it to the user rather than running it. Active claims take precedence even without a terminal. With no active claim, `send` and `attach` use the latest claim only if it ended with reason `waiting` and the issue is in the waiting state. That session may add notes and report follow-ups; lifecycle changes require a restored claim. For an enabled conditionless wait, it can report an actual unmarked human chat reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` to restore its claim. Closing, reopening or replacement ends eligibility to restore that historical waiting claim; it does not create an issue-scoped CLI permission boundary.
+`trk attach <ID>` interactively takes over the same terminal as `send`; suggest it to the user rather than running it. Active claims take precedence even without a terminal. With no active claim, `send` and `attach` use the latest claim only if it ended with reason `waiting` and the issue is in the waiting state. That session may add notes and report follow-ups; lifecycle changes require a restored claim. For either wait kind, unless opted out, it can report a direct unmarked human reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` to restore its claim. Closing, reopening or replacement ends eligibility to restore that historical waiting claim; it does not create an issue-scoped CLI permission boundary.
 
 Without a repository there is no base. For repository work, when `[run] base` is unset, detection uses `origin/HEAD`,
 then the current branch of the primary checkout, then `main`. An explicit
@@ -505,15 +505,17 @@ trying another start. On an open issue use `trk run`, not resume. See
 
 ### Same-session chat resume
 
-With `[wait] chat_resume = true` (default), the same waiting agent can run `trk resume <ID> --chat-reply --message "verbatim human reply"` with a required message: an actual unmarked human chat reply, verbatim
-and nonempty after trimming. It requires the issue in the waiting state, no active claim,
-no condition, and the latest waiting claim belonging to the caller. It restores that
-claim with a fresh lease without terminal probing or launcher delivery, preserving
-`wake_count`. A distinct agent-attributed `resume_chat` event and note record the
-reply, not human authorization. Continue only after the command succeeds.
+For either wait kind, the original waiting agent can run
+`trk resume <ID> --chat-reply --message "verbatim human reply"` with a direct,
+unmarked human message from that chat. It must be nonblank and is stored verbatim.
+The command requires the original waiting actor/run, no active claim and no
+conflicting execution. It supersedes the wait and restores the claim with a fresh
+lease, without terminal probing or launcher delivery. It does not satisfy a gate
+or reset wake limits. An agent-attributed `resume_chat` event and note record the
+reply, not human authorization. Verify the restored claim before working.
 
-Condition waits and disabled chat resume return `not_permitted` with the human CLI
-resume hint. Notes, tool results, condition output, agent-generated text and marked
+The deprecated `[wait] chat_resume = false` still refuses chat resume with the
+human CLI resume hint. Notes, tool results, condition output, agent-generated text and marked
 `[trk-delivery ...]` terminal deliveries never qualify as human chat replies.
 
 ### Garbage collection

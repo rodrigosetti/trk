@@ -537,7 +537,7 @@ impl Ctx<'_> {
                 c.actor == actor.to_string() && c.release_reason.as_deref() == Some("waiting")
             }) {
                 error = error.with_hint(format!(
-                    "waiting ended your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply with `trk resume {issue_id} --chat-reply --message \"human reply\"`; otherwise ask a human to run `trk resume {issue_id} \"resume instructions\"`; restored access and marked trk deliveries never restore a claim"
+                    "waiting ended your claim; if chat resume is enabled, report an actual unmarked human reply in the original chat with `trk resume {issue_id} --chat-reply --message \"human reply\"`; otherwise ask a human to run `trk resume {issue_id} --message \"resume instructions\"`; marked trk deliveries never restore a claim"
                 ));
             }
             return Err(error);
@@ -1972,12 +1972,13 @@ impl Ctx<'_> {
         Ok(true)
     }
 
-    /// Resume this agent's waiting session without a condition after it reports a human
-    /// reply in chat. All ownership guards and restoration run in the write
-    /// transaction; no terminal delivery is needed for an already-received reply.
+    /// Restore the original waiting session after it reports a direct human reply.
+    /// The caller must serialize with gate execution. Restoration supersedes
+    /// the wait in the write transaction; it neither applies a gate result nor
+    /// delivers a message.
     ///
     /// # Errors
-    /// Rejects gated waits, disabled chat recovery or a mismatched original session.
+    /// Rejects disabled chat resume, ineligible waits or mismatched sessions.
     pub fn resume_chat(&self, id: &str, message: &str) -> Result<Claim> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
@@ -1992,7 +1993,7 @@ impl Ctx<'_> {
                 "inspect `trk show {id}` and coordinate with the current claimant; this is not a waiting session to resume"
             ),
             State::Waiting => format!(
-                "ask the human to explicitly authorize resume with `trk resume {id} \"resume instructions\"`"
+                "ask the human to explicitly authorize resume with `trk resume {id} --message \"resume instructions\"`"
             ),
         };
         let refused = |message: &str| {
@@ -2002,7 +2003,7 @@ impl Ctx<'_> {
         };
         if !self.opts.chat_resume {
             return Err(refused(
-                "session chat resume is disabled by [wait] chat_resume",
+                "session chat resume is disabled by the deprecated [wait] chat_resume = false setting",
             ));
         }
         if !self.actor()?.is_agent() {
@@ -2015,14 +2016,10 @@ impl Ctx<'_> {
                 "only an unclaimed waiting issue can resume from chat",
             ));
         }
-        if !matches!(
-            self.accepted_wait(&id)?.map(|w| w.payload),
-            Some(crate::waits::WaitPayload::Manual)
-        ) {
-            return Err(refused(
-                "waits with a condition require human-authorized CLI resume",
-            ));
-        }
+        self.guard_publication(&id)?;
+        let wait = self
+            .accepted_wait(&id)?
+            .ok_or_else(|| refused("only an accepted wait can resume from chat"))?;
         let actor = self.actor_str()?;
         let previous = self
             .session_claim(&id)?
@@ -2051,7 +2048,7 @@ impl Ctx<'_> {
         )?;
         let cause = json!({
             "kind": "chat_reply", "event": authorization, "event_id": authorization,
-            "wait_id": self.accepted_wait(&id)?.map(|wait| wait.wait_id),
+            "wait_id": wait.wait_id,
             "wait_revision": self.issue_revision(&id)?, "actor": self.actor_str()?,
             "message": message, "reason": issue.waiting_reason,
         });
@@ -2072,7 +2069,7 @@ impl Ctx<'_> {
         if self.actor()?.is_agent() {
             return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
                 .with_issue(id)
-                .with_hint(format!("ask the human to run `trk resume {id} \"resume instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply with `trk resume {id} --chat-reply --message \"human reply\"`")));
+                .with_hint(format!("ask the human to run `trk resume {id} --message \"resume instructions\"`; the original waiting session may instead report a direct human chat reply with `trk resume {id} --chat-reply --message \"human reply\"` when enabled")));
         }
         Ok(())
     }

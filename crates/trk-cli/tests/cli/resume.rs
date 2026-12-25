@@ -290,7 +290,7 @@ fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
 }
 
 #[test]
-fn human_resume_preserves_a_nonzero_exhausted_automatic_wake_budget() {
+fn human_and_chat_resume_preserve_a_nonzero_exhausted_automatic_wake_budget() {
     let ui = WaitingUi::new();
     ui.e.set_config("max_wakes = 5", "max_wakes = 1");
     let id = ui.waiting("exit 1", true);
@@ -317,6 +317,15 @@ fn human_resume_preserves_a_nonzero_exhausted_automatic_wake_budget() {
         messages.ends_with("\n\nOne more human-authorized attempt\n[/trk-delivery]\n"),
         "{messages}"
     );
+
+    leave_waiting(&ui, &id, Some("exit 1"));
+    let mut command = ui.cmd();
+    command.env("TRK_ACTOR", after["claim"]["actor"].as_str().unwrap());
+    success(command, &["resume", &id, "--chat-reply", "Revise before rechecking"]);
+    let after_chat = ui.e.ok(&["show", &id]);
+    assert_eq!(after_chat["state"], "claimed");
+    assert_eq!(after_chat["wake_count"], 1);
+    assert_eq!(ui.text("messages"), messages);
 }
 
 #[test]
@@ -462,6 +471,10 @@ fn resume_never_falls_back_to_an_older_live_waiting_session() {
 fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
     let ui = WaitingUi::new();
     let id = ui.waiting(STUBBORN_CHECK, true);
+    let actor = ui.e.ok(&["show", &id])["waiting"]["original_claim"]["actor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let mut runner = CheckRunner::spawn(&ui.e);
     let pgid = runner.ready();
     check_wait_until("the check descendant", || {
@@ -483,6 +496,14 @@ fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
         failure(
             ui.cmd(),
             &["resume", &id, "--start-if-gone", "Not while checking"],
+            4,
+            "invalid_state",
+        );
+        let mut command = ui.cmd();
+        command.env("TRK_ACTOR", &actor);
+        failure(
+            command,
+            &["resume", &id, "--chat-reply", "Revise the pending work"],
             4,
             "invalid_state",
         );
@@ -637,39 +658,97 @@ fn original_agent_can_wait_resume_from_chat_and_close_without_human_impersonatio
 }
 
 #[test]
+fn same_chat_resumes_timer_and_named_prerequisite_without_configuration() {
+    for gate in ["timer", "custom"] {
+        let ui = WaitingUi::new();
+        let id = ui.e.create(&["Revise pending work"]);
+        let original = original_claim(&ui, &id, Some("exact-origin"));
+        let waiting = if gate == "timer" {
+            ui.e.wait_named(&id, gate, &["--param", "after=\"1h\""])
+        } else {
+            ui.e.wait_gate(&id, "touch unexpected-gate-run; exit 0", &[])
+        };
+        assert_eq!(waiting["waiting"]["kind"], "gated");
+        assert_eq!(waiting["waiting"]["on_pass"], "wake");
+        ui.e.ok(&["note", &id, "Please continue"]);
+        assert_eq!(ui.e.ok(&["show", &id])["state"], "waiting");
+        let mut command = ui.cmd();
+        command.env("TRK_ACTOR", &original.actor);
+        let reply = "Please revise the work before continuing.";
+        let resumed = success(command, &["resume", &id, "--chat-reply", "--message", reply]);
+        assert_eq!(resumed["message"], reply);
+        assert_eq!(resumed["resumed_from"], original.id);
+        assert_eq!(resumed["delivered"], false);
+        let shown = ui.e.ok(&["show", &id, "--with", "all"]);
+        assert_eq!(shown["state"], "claimed");
+        assert_eq!(shown["claim"]["actor"], original.actor);
+        assert!(shown["waiting"].is_null());
+        assert!(shown["gate_result"].is_null());
+        assert!(!ui.e.repo().join("unexpected-gate-run").exists());
+        assert_eq!(ui.text("messages"), "");
+    }
+}
+
+#[test]
+fn legacy_chat_resume_and_deprecation_guidance() {
+    let ui = WaitingUi::new();
+    let help = ui.cmd().args(["resume", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("[wait] chat_resume is deprecated"));
+    assert!(help.contains("remove an explicit true; keep an explicit false"));
+
+    for enabled in [true, false] {
+        ui.e.configure(|config| {
+            config.insert("wait".into(), toml::from_str::<toml::Table>(&format!("chat_resume = {enabled}")).unwrap().into());
+        });
+        for gate in [None, Some("exit 75")] {
+            let id = ui.e.create(&["Preserve the installation policy"]);
+            let original = original_claim(&ui, &id, Some("exact-origin"));
+            leave_waiting(&ui, &id, gate);
+            let before = ui.e.ok(&["show", &id, "--with", "all"]);
+            let mut command = ui.cmd();
+            command.env("TRK_ACTOR", &original.actor);
+            let args = ["resume", &id, "--chat-reply", "--message", "Please continue"];
+            if enabled {
+                assert_eq!(success(command, &args)["actor"], original.actor);
+            } else {
+                let error = failure(command, &args, 5, "not_permitted");
+                assert!(error["message"].as_str().unwrap().contains("deprecated [wait] chat_resume = false"));
+                assert!(error["hint"].as_str().unwrap().contains(&format!("trk resume {id} --message")));
+                assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
+                assert_eq!(
+                    success(ui.cmd(), &["resume", &id, "--message", "Use the CLI instead"])["delivered"],
+                    true
+                );
+            }
+            assert_eq!(ui.e.ok(&["show", &id])["state"], "claimed");
+        }
+    }
+}
+
+#[test]
 fn chat_reply_resume_refuses_ineligible_reports_without_changing_the_wait() {
     for scenario in [
-        "checked", "disabled", "foreign", "human", "empty", "delivery",
+        "foreign", "human", "empty", "trk-send", "gate-notification", "human-resume",
     ] {
         let ui = WaitingUi::new();
         let id = ui.e.create(&["Human decision"]);
         let original = original_claim(&ui, &id, Some("exact-origin"));
-        leave_waiting(&ui, &id, (scenario == "checked").then_some("exit 75"));
-        if scenario == "disabled" {
-            let path = ui.e.trk_dir().join("config.toml");
-            let mut config: toml::Value =
-                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            config.as_table_mut().unwrap().insert(
-                "wait".into(),
-                toml::Value::Table(toml::map::Map::from_iter([(
-                    "chat_resume".into(),
-                    toml::Value::Boolean(false),
-                )])),
-            );
-            std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-        }
+        leave_waiting(&ui, &id, Some("exit 75"));
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
         let actor = match scenario {
             "foreign" => "agent:omp:someone-else",
             "human" => "human:alice@example.com",
             _ => &original.actor,
         };
+        let delivery = format!(
+            "[trk-delivery source={scenario} actor=\"human:alice@example.com\"]\nContinue\n[/trk-delivery]"
+        );
         let message = match scenario {
             "empty" => " \n\t ",
-            "delivery" => {
-                "[trk-delivery source=trk-send actor=\"human:alice@example.com\"]\nContinue\n[/trk-delivery]"
-            }
-            _ => "Continue",
+            "foreign" | "human" => "Continue",
+            _ => &delivery,
         };
         let mut command = ui.cmd();
         command.env("TRK_ACTOR", actor);

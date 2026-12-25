@@ -428,10 +428,13 @@ enum Cmd {
     },
     /// Continue a waiting issue with human instructions
     #[command(
-        after_help = "A human may authorize a resume from a manual or named-gate wait. An original agent may\n\
-        report a genuine, unmarked human chat reply with --chat-reply, only for a manual\n\
-        wait with [wait] chat_resume enabled. Human resume targets the original session unless\n\
-        --start-if-gone is set and the original is confirmed gone. `trk send` alone never restores a claim."
+        after_help = "For any wait, the original waiting agent can report a direct, unmarked human reply\n\
+        from that chat with --chat-reply. This supersedes the wait without satisfying a gate,\n\
+        authorizing a merge or closing the issue. `trk send` and other tracker deliveries do not qualify.\n\
+        \n\
+        [wait] chat_resume is deprecated: remove an explicit true; keep an explicit false\n\
+        if you still require human CLI resume. Human resume targets the original session unless\n\
+        --start-if-gone is set and the original is confirmed gone."
     )]
     Resume {
         /// Exact waiting issue ID to resume

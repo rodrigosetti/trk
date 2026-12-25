@@ -952,12 +952,13 @@ liveness, launcher, delivery and in-flight-operation checks. Explicit human
 if the original is confirmed gone locally. Unknown liveness, missing launcher
 configuration, an in-flight check and a failed send do not authorize replacement.
 Agents MUST NOT invoke either mode of human resume autonomously.
-For manual waits only, when `[wait] chat_resume`
-permits it, the same original waiting agent may report an actual unmarked human
-reply received in that chat, verbatim. This is an agent-attributed report, not human
-CLI authorization; it retains existing same-agent/no-active-claim safeguards and
-performs no launcher delivery or liveness probe. Gated waits always reject chat
-resume. With chat resume disabled, present the exact human command
+For either wait kind, the original waiting agent may report an unmarked direct
+human instruction to continue received in that chat, verbatim. This agent-attributed
+report is not human CLI authorization. It requires the original actor/run, no active
+claim and no conflicting execution, and performs no launcher delivery or liveness
+probe. The old wait is superseded, not satisfied; late results cannot affect
+resumed work or a new accepted wait. The deprecated `[wait] chat_resume = false`
+still opts out. With chat resume disabled, present the exact human command
 `trk resume 04kq7 --message "<your decision>" --json` (substitute the real ID);
 if the person replies only in chat, repeat that command, do not resume.
 
@@ -1138,8 +1139,8 @@ These are behavioral requirements, not a report of test results.
 | Manual acceptance and JSON | Reason-only CLI atomically releases claim into `waiting.kind = manual` with shared ID/revision/reason; gated CLI emits `kind = gated` and its required payload; absent/unknown kind or mixed payload is rejected |
 | Manual invalid inputs | Each gate-only input (`--param`, `--script-file`, `--every`, `--on-pass close`/`wake`, deadline, interval, timeout, continuation, handler/context) rejects with original claim intact, no file read or execution; no gate defaults leak into manual JSON |
 | Manual inactivity | Advance clock, restart, force queue run and dry-run: no attempts, polling, gate result, automatic wake/close, deadline or next check for manual; unavailable gates/runner cannot disable manual admission |
-| Manual human actions | Authorized human close/reopen and guarded CLI resume work; eligible same-agent unmarked chat reply restores only when enabled; disabled chat reports, different agents, marked deliveries, notes/send/tool/handler text and every gated chat resume are refused without restoration |
-| Manual restoration and landing | Claim references exact human-resume/chat-reply event with verbatim message and distinct attribution, never `result_id`; restoration failure grants no claim; expired restoration names pending human work; required branch landing remains owed |
+| Human continuation | Authorized human CLI resume and eligible same-session chat replies restore either wait kind; disabled chat reports, stale or foreign attempts, marked deliveries, notes/send/tool/handler text never restore a claim |
+| Human-directed restoration and landing | Claim references exact human-resume/chat-reply event with verbatim message and distinct attribution, never `result_id`; restoration failure grants no claim; expired restoration names pending human work; required branch landing remains owed |
 | Manual replacement | Authorized manual→gated and gated→manual replacements get new IDs/revisions and preserve prior snapshots/counters/guard; in-flight mutating attempt blocks replacement until reconciled |
 | Upgrade boundary | Old shell-wait evidence is refused without database writes, conversion or execution; manual/gated payloads are explicit and no compatibility runtime remains |
 | Unchanged-binary extension qualification | Record binary digest; activate a previously unknown gate with new typed inputs and display schema; discover inputs in briefing and JSON, accept wait, run through the queue, persist result, restart/prune transient history, then render its primary/fact links and typed facts in CLI/JSON/dashboard/recovery without handler execution or provider lookup on reads; digest unchanged, no name registration or special validator |

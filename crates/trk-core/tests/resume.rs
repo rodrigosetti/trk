@@ -116,14 +116,16 @@ fn resume_denies_agents_and_rejects_changed_waits_even_with_identical_timestamps
 #[test]
 fn stale_gate_result_cannot_close_retry_or_wake_a_resumed_and_waiting_session() {
     for outcome in ["satisfied", "pending", "needs_attention"] {
-        let (_dir, mut store, id, claim, revision) = waiting();
+        let (_dir, mut store, id, _, _) = waiting();
         let accepted = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
         let restored = store
-            .write(HUMAN, false, |c| {
-                c.resume(&id, claim, revision, "continue", false)
-            })
+            .write(AGENT, false, |c| c.resume_chat(&id, "continue"))
             .unwrap();
         assert_eq!(restored.launcher.as_deref(), Some("original-profile"));
+        let cause = store.read(None, |c| c.restoration_cause(&id, restored.id)).unwrap().unwrap();
+        assert_eq!(cause["wait_id"], accepted.wait_id);
+        assert_eq!(cause["kind"], "chat_reply");
+        assert!(cause.get("result_id").is_none());
         store
             .write(AGENT, false, |c| {
                 c.wait_gated(
@@ -298,10 +300,9 @@ fn chat_reply_restores_original_claim_and_records_agent_report_verbatim() {
 }
 
 #[test]
-fn chat_resume_refuses_gated_disabled_foreign_and_empty_replies_without_mutation() {
-    for scenario in ["gate", "disabled", "foreign", "human", "empty", "delivery"] {
-        let (_dir, mut store, id, _, _) =
-            waiting_on((scenario == "gate").then_some("review-ready"));
+fn chat_resume_refuses_disabled_foreign_and_empty_replies_without_mutation() {
+    for scenario in ["disabled", "foreign", "human", "empty", "delivery"] {
+        let (_dir, mut store, id, _, _) = waiting();
         if scenario == "disabled" {
             store.opts.chat_resume = false;
         }

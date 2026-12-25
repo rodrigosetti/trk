@@ -886,7 +886,7 @@ The optional settings fields are:
 | `user` | `email` string |
 | `issues` | `default_type` and `default_type_without_repository` names |
 | `claims` | `agent_lease` string |
-| `wait` | `chat_resume` boolean |
+| `wait` | `chat_resume` boolean (deprecated; [migration](configuration.md#migration-waiting-settings)) |
 | `queue` | `interval`, `timeout`, `gc_grace` strings; `max_wakes` unsigned 32-bit integer; `start_if_gone` and `gc` booleans |
 | `capacity` | `slots` positive integer, installation-wide limit on outstanding worker attempts |
 | `workers.<name>` | `query` string and `slots` positive integer, both required per worker |

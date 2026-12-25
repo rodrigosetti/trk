@@ -1185,7 +1185,7 @@ pub(crate) fn resume(
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
             .with_issue(id)
-            .with_hint("ask the human to run `trk resume <ID> \"resume instructions\"`; the original agent may report an eligible genuine chat reply with `trk resume <ID> --chat-reply --message \"reply\"`"));
+            .with_hint(format!("ask the human to run `trk resume {id} --message \"resume instructions\"`; when enabled, the original waiting agent may report a direct human reply in that chat with `trk resume {id} --chat-reply --message \"reply\"`")));
     }
     let message = message.trim();
     if message.is_empty() {

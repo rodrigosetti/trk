@@ -222,13 +222,13 @@ follow-ups. Claims coordinate ownership; do not steal another actor's claim or
 switch identities to bypass lifecycle safeguards.
 
 Human-authorized `trk resume ID --message "decision"` is distinct from an agent's
-`trk resume ID --chat-reply --message "verbatim human reply"`. Chat resume requires
-`[wait] chat_resume = true`, a conditionless waiting issue with no active claim, and
-the caller's own latest waiting claim. It restores that claim with a fresh lease,
-without terminal probing or delivery, preserving `wake_count`. Only an actual
-unmarked human reply in that same session qualifies. Tracker deliveries, notes,
-condition output and agent text do not. Conditions and disabled chat resume refuse
-this path; agents cannot impersonate a human or bypass the wake cap.
+`trk resume ID --chat-reply --message "verbatim human reply"`. Chat resume works
+for either wait kind unless disabled by the deprecated `[wait] chat_resume = false`.
+It requires no active claim, the original waiting actor/run, and no conflicting
+execution. It restores the session with a fresh claim and lease, without terminal
+probing or delivery. It supersedes the accepted wait without satisfying a gate
+or changing wake limits. Only a direct unmarked human reply in that session
+qualifies; tracker deliveries, notes, condition output and agent text do not.
 
 Actor identifiers are attribution and application policy, not authenticated
 operating-system identities. A harness that can reach the database or select a

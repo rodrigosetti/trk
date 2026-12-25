@@ -1823,9 +1823,11 @@ configured human default; verify it with `trk whoami --json`.
    must reach the model through launch instructions/briefing, not server instructions.
 3. Human resume is `trk resume ID --message "decision"`; the same waiting agent
    reports an actual unmarked human chat reply with
-   `trk resume ID --chat-reply --message "verbatim human reply"`. Honor
-   `[wait] chat_resume`, conditionless/same-session checks and wake limits. Do not
-   change actor identity to imitate the human or bypass a condition.
+   `trk resume ID --chat-reply --message "verbatim human reply"` for any wait.
+   Preserve same-session checks and wake limits. Remove deprecated explicit
+   `[wait] chat_resume = true`; keep `false` if human CLI resume must remain
+   mandatory. Chat resume supersedes a wait; it does not satisfy a gate or grant
+   merge authority. Do not change actor identity to imitate the human.
 4. Inspect old workspace/session MCP files against retained launch records. Remove
    only confirmed generated trk server entries (`trk mcp --issue … --actor …`);
    a server name alone is not proof. Preserve unrelated servers, other JSON fields,

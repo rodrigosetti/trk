@@ -319,15 +319,19 @@ claims, file preparation or launcher probes. Without `--full`, run output is a
 compact receipt. `--print` instead claims and prepares without launching.
 Keep the original named launcher profiles for retained attempts.
 
-`[wait] chat_resume = true` is the default, including when `[wait]` is omitted.
-Set `chat_resume = false` under `[wait]` in the user manifest to require human
-CLI resume instead of allowing the waiting agent to report an actual human chat
-reply. This applies only to conditionless waits; condition waits always refuse CLI chat
-resume, preserving the automatic `[queue] max_wakes` defense. Restoring the
-original claim through either path preserves `wake_count`. See
-[waiting and queue](waiting-and-queue.md#same-session-chat-resume).
-
 ### Migration: waiting settings
+
+[Direct replies in the original waiting chat](waiting-and-queue.md#same-session-chat-resume)
+can resume any wait by default, including named gates. The installation-only
+`[wait] chat_resume` setting is deprecated:
+
+- Omitted: no configuration change is needed.
+- `true`: remove the line (and the empty `[wait]` table, if any). An explicit `true`
+  still behaves like the default, including for gated waits.
+- `false`: keep the line if you require human CLI resume. The existing opt-out is
+  still honored for every wait. Remove it only to opt into the new default.
+
+Neither resume path resets wake limits or satisfies a gate.
 
 The old `[check]` table is rejected with `config_invalid`; there is no
 fallback. When adapting legacy settings, move `interval`, `timeout`, `max_wakes`,

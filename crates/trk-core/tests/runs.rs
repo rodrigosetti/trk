@@ -94,6 +94,59 @@ fn wait(store: &mut Store, issue: &str, condition: Option<&str>) {
 }
 
 #[test]
+fn gated_chat_resume_rotates_authority_and_refuses_foreign_or_replayed_attempts() {
+    let (_dir, mut store, issue) = setup();
+    let (original, run) = launch(&mut store, &issue, OWNER, false);
+    let other_issue = store
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                title: "Another managed run".into(),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+    let (other_claim, other_run) = launch(&mut store, &other_issue, REPLACEMENT, false);
+    wait(&mut store, &issue, Some("review-ready"));
+    let original_authority = RunAuthority {
+        run_id: run.id.clone(),
+        generation: original.authority_generation,
+    };
+    store.opts.run_authority = Some(RunAuthority {
+        run_id: other_run.id,
+        generation: other_claim.authority_generation,
+    });
+    let reply = "Please revise the implementation.";
+    let report = |store: &mut Store| store.write(OWNER, false, |c| c.resume_chat(&issue, reply));
+    assert_eq!(
+        report(&mut store).unwrap_err().code(),
+        trk_core::Code::NotPermitted
+    );
+
+    store.opts.run_authority = Some(original_authority.clone());
+    let resumed = report(&mut store).unwrap();
+    assert_eq!(resumed.run_id.as_deref(), Some(run.id.as_str()));
+    assert!(resumed.authority_generation > original.authority_generation);
+
+    store.opts.run_authority = Some(RunAuthority {
+        run_id: run.id,
+        generation: resumed.authority_generation,
+    });
+    assert_eq!(
+        report(&mut store).unwrap_err().code(),
+        trk_core::Code::NotPermitted
+    );
+    wait(&mut store, &issue, Some("review-ready"));
+    let show = |store: &Store| store.read(None, |c| c.show(&issue, With::parse("all"))).unwrap();
+    let before = show(&store);
+    store.opts.run_authority = Some(original_authority);
+    assert_eq!(
+        report(&mut store).unwrap_err().code(),
+        trk_core::Code::NotPermitted
+    );
+    assert_eq!(show(&store), before);
+}
+
+#[test]
 fn restart_human_resume_keeps_run_and_worker_but_rotates_claim_authority() {
     let (dir, mut store, issue) = setup();
     let (original, run) = launch(&mut store, &issue, OWNER, true);

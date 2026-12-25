@@ -334,7 +334,7 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Coordinator
 // resume and a scheduled pass share that PID, so exclude them through release.
 static LOCAL_QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Human resume serializes claim restoration and delivery with gate subprocesses.
+/// Human and chat resume serialize claim restoration with gate subprocesses.
 pub(crate) fn with_queue_lock<T>(env: &Env, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let _guard = LOCAL_QUEUE.try_lock().map_err(|_| {
         Error::new(Code::Busy, "waiting queue is busy; resume refused")

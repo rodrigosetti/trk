@@ -1486,6 +1486,103 @@ fn enterprise_observations_still_enforce_repository_branch_and_commit_bindings()
 }
 
 #[test]
+fn direct_chat_supersedes_completion_wait_and_rebinds_the_revised_head() {
+    use trk_core::execution::Kind;
+    use trk_core::waits::WaitPayload;
+
+    let agent = "agent:omp:waiting-for-review";
+    for (composition, gate) in [("github", "pr-merged"), ("local", "local-merged")] {
+        let f = Fixture::new(composition, "touch unexpected-verification");
+        let base = f.git(f.dir.path(), &["rev-parse", "HEAD"]);
+        f.ok(&["release", &f.id]);
+        f.ok(&[
+            "claim",
+            &f.id,
+            "--as",
+            agent,
+            "--worktree",
+            f.worktree.to_str().unwrap(),
+        ]);
+        let mut wait = vec![
+            "wait",
+            f.id.as_str(),
+            "--as",
+            agent,
+            "--gate",
+            gate,
+            "--reason",
+            "Land the review revision",
+        ];
+        if composition == "github" {
+            f.github_snapshot("OPEN", "MERGEABLE", Some("SUCCESS"));
+            wait.extend(["--param", "pr=42"]);
+        }
+        f.ok(&wait);
+        let accepted = || {
+            f.store()
+                .read(None, |c| Ok(c.accepted_wait(&f.id)?.unwrap()))
+                .unwrap()
+        };
+        let old_wait = accepted();
+        let WaitPayload::Gated { gate: old_gate } = &old_wait.payload else {
+            panic!("expected gated wait");
+        };
+        let old_head = f.git(&f.worktree, &["rev-parse", "HEAD"]);
+        assert_eq!(old_gate.context["head_oid"], old_head);
+
+        // Test the durable reservation separately from the live queue lock:
+        // the coordinator may have released the latter before execution ends.
+        let mut store = f.store();
+        let held = store
+            .write(ACTOR, false, |c| {
+                c.reserve_execution(&f.id, Kind::Gate, Some(&old_wait))
+            })
+            .unwrap();
+        let message = "  Please fix the review feedback.\nThen wait again.  ";
+        let reply = [
+            "resume",
+            f.id.as_str(),
+            "--as",
+            agent,
+            "--chat-reply",
+            "--message",
+            message,
+        ];
+        let refused = f.command().arg("--json").args(reply).output().unwrap();
+        let error = serde_json::from_slice::<Value>(&refused.stdout).unwrap();
+        assert_eq!(refused.status.code(), Some(4), "{error}");
+        assert_eq!(error["error"]["code"], "invalid_state");
+        assert_eq!(error["error"]["message"], "waiting queue is busy; resume refused");
+        assert_eq!(accepted().wait_id, old_wait.wait_id);
+        store.write(ACTOR, false, |c| held.release(c)).unwrap();
+
+        let resumed = f.ok(&reply);
+        assert_eq!(resumed["message"], message);
+        assert_eq!(resumed["actor"], agent);
+        assert_eq!(resumed["delivered"], false);
+        let shown = f.ok(&["show", &f.id]);
+        assert_eq!(shown["state"], "claimed");
+        assert!(shown["waiting"].is_null());
+        assert!(shown["gate_result"].is_null());
+        assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), base);
+        assert!(!f.dir.path().join("bin/requests.jsonl").exists());
+        assert!(!f.worktree.join("unexpected-verification").exists());
+
+        f.git(&f.worktree, &["commit", "--allow-empty", "-m", "Address PR feedback"]);
+        let revised = f.git(&f.worktree, &["rev-parse", "HEAD"]);
+        assert_ne!(revised, old_head);
+        f.ok(&wait);
+        let new_wait = accepted();
+        let WaitPayload::Gated { gate: new_gate } = &new_wait.payload else {
+            panic!("expected new gated wait");
+        };
+        assert_ne!(old_wait.wait_id, new_wait.wait_id);
+        assert_eq!(new_gate.context["head_oid"], revised);
+        assert_eq!(new_wait.original_claim.unwrap().id, resumed["claim"]);
+    }
+}
+
+#[test]
 fn github_rebased_pr_completes_only_under_the_accepted_pr_level_policy() {
     for strict in [false, true] {
         let f = Fixture::new("github", "");

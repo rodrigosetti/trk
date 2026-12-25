@@ -478,7 +478,7 @@ and delegated rights remain limited to their own endpoints.
 | `create`, `edit`, `dep add/remove`, `link`, `unlink`, `note` | `issues` editor inputs and changes, `note` | Read inputs / write changes; `create --run` then launches the returned ID |
 | `epic list/create/edit/rename/archive` | `issues.epics`, `issues.epic_*` | Read list / write changes |
 | `claim`, `release`, `renew`, `wait`, `close`, `reopen` | `lifecycle` changes | Write; ownership, gate policy and takeover rules apply |
-| `resume`, `resume --chat-reply` | `resume`, `chat_reply` | Human / original waiting agent for enabled manual chat only |
+| `resume`, `resume --chat-reply` | `resume`, `chat_reply` | Human / original waiting agent reporting a direct human reply in that chat, for either wait kind unless opted out |
 | `sessions`, `run --dry-run`, `run`, `attach`, `send`, `reap` | `runtime.sessions`, `preview`, `launch`, `attach`, `send`, `reap` | Read sessions; attributed preview; write for dispatch (including `--print`); pinned launcher and session checks |
 | `gc --dry-run`, `gc` | `runtime.cleanup_plan`, `cleanup` | Inspect / write; resource ownership and caller terminal protections apply |
 | `queue [list]`, `queue schedule/locks/status/run` | `runtime.queue_list`, `queue_schedule`, `queue_locks`, `queue_status`, `check` | Read status and plans; write one pass; human for `--watch` |

@@ -545,7 +545,7 @@ fn inspection_only_never_builds_even_the_valid_part_of_a_batch() {
             }
             // A valid manifest, but dropping its installation-only policy would
             // silently enable chat resume for a project that had disabled it.
-            "policy" => fs::write(dir.join("config.toml"), config.replace("chat_resume = true", "chat_resume = false")).unwrap(),
+            "policy" => fs::write(dir.join("config.toml"), format!("{config}\n[wait]\nchat_resume = false\n")).unwrap(),
             "unknown" => db.execute_batch(r#"
                 INSERT INTO event VALUES(12,'app-4kq','human:test','2026-01-01','set',
                     '{"future_authority":{"claim":7,"run":"session"}}');

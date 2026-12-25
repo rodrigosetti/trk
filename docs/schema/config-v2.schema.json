@@ -2279,10 +2279,12 @@
       "type": "object",
       "properties": {
         "chat_resume": {
+          "description": "Deprecated: omit `true` (the default); keep `false` to require human CLI resume.",
           "type": [
             "boolean",
             "null"
-          ]
+          ],
+          "deprecated": true
         }
       },
       "additionalProperties": false

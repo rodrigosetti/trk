@@ -150,10 +150,10 @@ Follow the current state, not an older successful wait:
 | Closed | Review the completion evidence; reopen only if work remains, then start a replacement. |
 
 An agent that is waiting has no active claim and cannot resume itself, replace its
-wait or reopen its own launched wait to bypass authorization. The only chat path
-is the original **manual** waiting session reporting a genuine unmarked human
-reply with `trk resume 04kq7 --chat-reply --message "verbatim human reply" --json`,
-when chat resume is enabled. Gate results, notes and tracker deliveries are not
+wait or reopen its own launched wait to bypass authorization. For any wait, the
+original session can report a direct unmarked human reply with
+`trk resume 04kq7 --chat-reply --message "verbatim human reply" --json`, unless
+the installation opted out. Gate results, notes and tracker deliveries are not
 human replies. Only a human may grant another successful pass-wake with
 `trk resume 04kq7 --allow-pass-wake --message "Continue once more" --json`.
 
@@ -718,19 +718,12 @@ Forced passes (`--all` or an explicit ID) and `--dry-run` repeat on that cadence
 not continuously. Selection flags do not bypass isolated script retry schedules
 or authorize replay of completed observations.
 
-Without a condition, the human can close the issue if nothing remains, reopen it for a new
-session, run `trk resume <ID> --message "<your decision>"` to continue the live waiting
-session, or reply in that same session's chat for the agent to report through `trk resume <ID> --chat-reply --message "verbatim human reply"` when chat resume is enabled (the default; see below).
-The conditionless `trk wait` result includes the CLI command with the real issue id.
-When `[wait] chat_resume = false`, the session must say plainly that a chat reply alone
-will not continue the work and end its chat question with that exact command.
-If the human replies only in chat while chat resume is disabled, the session repeats
-the command rather than only recording a note.
-
-Chat-resume refusals follow the current state: an open issue needs a human-started
-tracked replacement (`trk run ID`), not `trk resume`; a closed issue needs review
-and reopening only if work remains. A different claimant requires coordination.
-Waits with conditions still require explicit human CLI authorization to resume early.
+A manual wait has no automatic continuation. The human can close it if nothing
+remains or reopen it for a new session. For any wait, the human can use CLI resume
+or [reply directly in the original waiting chat](#same-session-chat-resume).
+An open issue needs a human-started tracked replacement (`trk run ID`), not
+`trk resume`; a closed issue needs review and reopening only if work remains.
+A different claimant requires coordination.
 
 After each non-ID one-shot pass, `trk queue run` automatically cleans up all eligible
 closed-as-done issues, including manual closes, under the same queue lock and safety
@@ -1038,19 +1031,26 @@ to start another session.
 
 ### Same-session chat resume
 
-For a wait **without a condition**, the same waiting session can run `trk resume <ID> --chat-reply --message "verbatim human reply" --json` after an actual unmarked human replies in that session's chat. It supplies the reply
-verbatim as `message`, then continues only after success. `[wait] chat_resume = true`
-is the default. Set it to `false` in `TRK_HOME/config.toml` to require human
-CLI resume across the installation. A checkout cannot override this policy.
+For any wait, including a timer, prerequisite or `pr-merged`, a human can ask the
+original waiting agent to continue directly in that chat. The agent reports the
+unmarked reply verbatim with
+`trk resume <ID> --chat-reply --message "verbatim human reply" --json`, then
+verifies the restored claim and authority generation before working.
+No separate human CLI command is required by default. A deprecated explicit
+`[wait] chat_resume = false` still opts out; in that case the agent asks the human
+to run `trk resume <ID> --message "<your decision>" --json` and repeats that
+instruction if the human replies only in chat. See [setting migration](configuration.md#migration-waiting-settings).
 
 This records the **agent's report**, not human authorization. The agent-attributed
 `resume_chat` event stores the original message, prior claim and restored claim;
 an agent-attributed note says `Session reported a human reply in chat:` followed by
 the reply. Whitespace-only messages are refused, but accepted text is stored verbatim.
-The transaction requires the latest waiting claim to belong to that same agent,
-the issue still to be waiting with no active claim, and no condition. It restores the
-same session's metadata with a fresh lease, without terminal probing or delivery.
-It preserves `wake_count`.
+The transaction requires the original waiting actor/run, an unclaimed waiting
+issue and no conflicting execution. It restores the session with a fresh claim
+and lease without terminal probing or delivery. It supersedes the old wait
+without satisfying a gate, authorizing a merge or closing the issue. Late results
+cannot affect resumed work, and a new wait can bind a revised branch head. Both
+failure and successful-wake limits are preserved.
 
 Only an actual human chat reply qualifies. Notes, tool results, condition output and
 agent-generated text do not. Tracker terminal deliveries are wrapped as:
@@ -1066,10 +1066,8 @@ Sources include `trk-send`, `gate-wake`, `gate-pass-wake`, `human-resume`,
 Marked text never counts, even when it quotes a human.
 `trk send` cannot authorize or trigger chat resume.
 
-A condition wait always refuses CLI chat resume with `not_permitted` and a hint to ask
-for human `trk resume`, protecting `[queue] max_wakes` from a chat-resume bypass.
-Human CLI resume remains available with or without a condition; it is the distinct
-human-authorized path described above.
+Human CLI resume remains available for either wait kind. Only it can explicitly
+grant another successful pass wake.
 
 List and ready tables show each issue's type after priority. Filter either command with
 `type=change` (or `type=research` / `type=bug`); use `--sort type` to order by type:
