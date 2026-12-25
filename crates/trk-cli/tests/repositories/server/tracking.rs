@@ -85,10 +85,15 @@ fn managed_cli_follows_a_wake_but_rejects_stale_and_reused_grants() {
     let body = json!({"actor": actor, "authority": {"run_id":run}}).to_string();
     let session = || curl(&e, "http://localhost", "tracking/session");
     response(
-        session().args(["-H", "If-Match: \"stale\"", "--json", &body]),
+        session()
+            .args(["-H", "If-Match: \"stale\""])
+            .args(json_body(&body)),
         412,
     );
-    let grant = response(session().args(["-H", &instance, "--json", &body]), 200);
+    let grant = response(
+        session().args(["-H", &instance]).args(json_body(&body)),
+        200,
+    );
     assert_eq!(grant["generation"], 1);
     let wait = data(
         &agent()
@@ -105,13 +110,14 @@ fn managed_cli_follows_a_wake_but_rejects_stale_and_reused_grants() {
     );
     assert_eq!(resumed["resumed_from"], first["id"]);
     let key = format!("Idempotency-Key: {}", uuid::Uuid::new_v4());
-    let auth = format!("Authorization: Bearer {}", grant["token"].as_str().unwrap());
     let change =
         json!({"change":{"lifecycle":{"renew":{"id":"00001"}}},"dry_run":false}).to_string();
     let old = |status| {
-        response(
+        writes::request(
             curl(&e, "http://localhost", "tracking/write")
-                .args(["-H", &instance, "-H", &auth, "-H", &key, "--json", &change]),
+                .args(["-H", &instance, "-H", &key])
+                .args(json_body(&change)),
+            grant["token"].as_str().unwrap(),
             status,
         )
     };
@@ -564,12 +570,9 @@ fn runtime_wire_rejects_environment_maps_and_shell_commands() {
     let session = |context: Value, status| {
         let caller = json!({"actor":"human:fixture@example.com","context":context});
         response(
-            curl(&e, "http://localhost", "tracking/session").args([
-                "-H",
-                &instance,
-                "--json",
-                &caller.to_string(),
-            ]),
+            curl(&e, "http://localhost", "tracking/session")
+                .args(["-H", &instance])
+                .args(json_body(&caller.to_string())),
             status,
         )
     };
@@ -578,14 +581,9 @@ fn runtime_wire_rejects_environment_maps_and_shell_commands() {
         let grant = session(json!({"cwd":e.root}), 200);
         let key = format!("Idempotency-Key: {}", uuid::Uuid::new_v4());
         writes::request(
-            curl(&e, "http://localhost", route).args([
-                "-H",
-                &instance,
-                "-H",
-                &key,
-                "--json",
-                &body.to_string(),
-            ]),
+            curl(&e, "http://localhost", route)
+                .args(["-H", &instance, "-H", &key])
+                .args(json_body(&body.to_string())),
             grant["token"].as_str().unwrap(),
             status,
         )

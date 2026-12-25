@@ -1,5 +1,4 @@
 use super::*;
-use std::io::Write;
 use writes::{OWNER, request};
 
 const HOST: &str = "phone.fixture.ts.net:8444";
@@ -40,23 +39,6 @@ fn remote(e: &Fixture, target: &str, path: &str) -> Command {
     let mut cmd = curl(e, target, path);
     cmd.args(["-H", &format!("Host: {HOST}")]);
     cmd
-}
-
-fn pair(cmd: &mut Command, code: &str, status: u16) -> Value {
-    let mut child = cmd
-        .args(["--json", "@-", "-w", "\n%{http_code}"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    write!(child.stdin.take().unwrap(), "{}", json!({"code":code})).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success());
-    let raw = String::from_utf8(out.stdout).unwrap();
-    let (body, actual) = raw.rsplit_once('\n').unwrap();
-    assert_eq!(actual, status.to_string());
-    assert!(!body.contains(code));
-    serde_json::from_str(body).unwrap()
 }
 
 fn bootstrap(e: &Fixture) -> Value {
@@ -246,12 +228,16 @@ fn same_operator_separate_origins_and_credentials() {
     let note = json!({"note":{"issue":"00001","body":"Only once"}}).to_string();
     let key = format!("Idempotency-Key: {}", uuid::Uuid::new_v4());
     request(
-        curl(&e, "http://localhost", "operations").args(["-H", &key, "--json", &note]),
+        curl(&e, "http://localhost", "operations")
+            .args(["-H", &key])
+            .args(json_body(&note)),
         operator,
         401,
     );
     request(
-        remote(&e, &target, "operations").args(["-H", &from, "-H", &key, "--json", &note]),
+        remote(&e, &target, "operations")
+            .args(["-H", &from, "-H", &key])
+            .args(json_body(&note)),
         human,
         401,
     );
@@ -266,12 +252,14 @@ fn same_operator_separate_origins_and_credentials() {
         for header in headers {
             cmd.args(["-H", header]);
         }
-        request(cmd.args(["-H", &key, "--json", &note]), operator, 403);
+        request(cmd.args(["-H", &key]).args(json_body(&note)), operator, 403);
     }
     assert_eq!(local(&e, "issues/00001")["notes"], json!([]));
     for _ in 0..2 {
         request(
-            remote(&e, &target, "operations").args(["-H", &from, "-H", &key, "--json", &note]),
+            remote(&e, &target, "operations")
+                .args(["-H", &from, "-H", &key])
+                .args(json_body(&note)),
             operator,
             200,
         );
@@ -312,14 +300,9 @@ fn managed_grants_stay_scoped_to_the_issuing_server() {
     let grant = json!({"delegate":{"run_id":run,"generation":1}}).to_string();
     let delegate = |token: &str, status| {
         request(
-            remote(&e, &target, "operations").args([
-                "-H",
-                &from,
-                "-H",
-                &format!("Idempotency-Key: {id}"),
-                "--json",
-                &grant,
-            ]),
+            remote(&e, &target, "operations")
+                .args(["-H", &from, "-H", &format!("Idempotency-Key: {id}")])
+                .args(json_body(&grant)),
             token,
             status,
         )
@@ -418,16 +401,16 @@ fn changed_identity_requires_restart_and_never_upgrades_a_reader() {
             ),
         ] {
             request(
-                remote(&e, &target, path).args([
-                    "-H",
-                    &from,
-                    "-H",
-                    "Tailscale-User-Login: owner@example.org",
-                    "-H",
-                    &format!("Idempotency-Key: {}", uuid::Uuid::new_v4()),
-                    "--json",
-                    &body.to_string(),
-                ]),
+                remote(&e, &target, path)
+                    .args([
+                        "-H",
+                        &from,
+                        "-H",
+                        "Tailscale-User-Login: owner@example.org",
+                        "-H",
+                        &format!("Idempotency-Key: {}", uuid::Uuid::new_v4()),
+                    ])
+                    .args(json_body(&body.to_string())),
                 reader,
                 403,
             );

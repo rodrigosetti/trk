@@ -3,12 +3,9 @@ use trk_core::queue::{QueueFailure, QueueSupervisor};
 
 fn action(e: &Fixture, token: &str, id: &str, body: &Value, status: u16) -> Value {
     request(
-        curl(e, SOCKET, "automation/actions").args([
-            "-H",
-            &format!("Idempotency-Key: {id}"),
-            "--json",
-            &body.to_string(),
-        ]),
+        curl(e, SOCKET, "automation/actions")
+            .args(["-H", &format!("Idempotency-Key: {id}")])
+            .args(json_body(&body.to_string())),
         token,
         status,
     )

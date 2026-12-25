@@ -100,12 +100,9 @@ pub(super) fn request(cmd: &mut Command, token: &str, status: u16) -> Value {
 
 fn operation(e: &Fixture, token: &str, id: &str, op: &Value, status: u16) -> Value {
     request(
-        curl(e, SOCKET, "operations").args([
-            "-H",
-            &format!("Idempotency-Key: {id}"),
-            "--json",
-            &op.to_string(),
-        ]),
+        curl(e, SOCKET, "operations")
+            .args(["-H", &format!("Idempotency-Key: {id}")])
+            .args(json_body(&op.to_string())),
         token,
         status,
     )
@@ -424,7 +421,7 @@ fn writes_require_home_credential_exact_origin_and_strict_input() {
     operation(&other, &owner, &id, &note, 401);
     operation(&e, "forged", &id, &note, 401);
     response(
-        curl(&e, SOCKET, "operations").args(["--json", &note.to_string()]),
+        curl(&e, SOCKET, "operations").args(json_body(&note.to_string())),
         401,
     );
     operation(&e, &owner, "bad", &note, 400);
@@ -447,15 +444,23 @@ fn writes_require_home_credential_exact_origin_and_strict_input() {
         for value in headers {
             cmd.args(["-H", value]);
         }
-        request(cmd.args(["-H", &header, "--json", &body]), &owner, 403);
+        request(
+            cmd.args(["-H", &header]).args(json_body(&body)),
+            &owner,
+            403,
+        );
     }
     request(
-        curl(&e, SOCKET, "operations").args(["-H", &header, "-H", &from, "--json", &body]),
+        curl(&e, SOCKET, "operations")
+            .args(["-H", &header, "-H", &from])
+            .args(json_body(&body)),
         &owner,
         403,
     );
     request(
-        curl(&e, SOCKET, "operations").args(["-H", &header, "-H", &header, "--json", &body]),
+        curl(&e, SOCKET, "operations")
+            .args(["-H", &header, "-H", &header])
+            .args(json_body(&body)),
         &owner,
         400,
     );
@@ -467,7 +472,9 @@ fn writes_require_home_credential_exact_origin_and_strict_input() {
         [] as [serde_json::Value; 0]
     );
     request(
-        curl(&e, &origin, "operations").args(["-H", &header, "-H", &from, "--json", &body]),
+        curl(&e, &origin, "operations")
+            .args(["-H", &header, "-H", &from])
+            .args(json_body(&body)),
         &owner,
         200,
     );

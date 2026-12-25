@@ -56,12 +56,9 @@ fn closed(ws: &mut Client, code: u16) {
 
 fn available(e: &Fixture, origin: &str, token: &str, target: &Value, status: u16) -> Value {
     request(
-        curl(e, origin, "terminal/availability").args([
-            "-H",
-            &format!("Origin: {origin}"),
-            "--json",
-            &target.to_string(),
-        ]),
+        curl(e, origin, "terminal/availability")
+            .args(["-H", &format!("Origin: {origin}")])
+            .args(json_body(&target.to_string())),
         token,
         status,
     )

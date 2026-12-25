@@ -825,18 +825,30 @@ os._exit(0)
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
+
         def attended():
-            RUN([self.repo / 'install.sh'], cwd=self.repo, stdin=slave, check=True, timeout=30)
+            # CI upgrades an unstripped debug binary. Backup and repeated digest/review
+            # checks can take 30s just to reach replacement, before install and restart.
+            RUN([self.repo / 'install.sh'], cwd=self.repo, stdin=slave, check=True, timeout=120)
+
         attended()
         RUN([self.binary, 'install', '--json'], cwd=self.repo, check=True, stdout=subprocess.DEVNULL)
         config = (self.tracker / 'config.toml').read_bytes()
         skill = self.home / '.agents/skills/trk/SKILL.md'
         skill.write_text('custom')
-        os.write(master, b'upgrade\n')
-        attended()
-        self.assertEqual(config, (self.tracker / 'config.toml').read_bytes())
-        self.assertEqual(skill.read_text(), 'custom')
-        self.assertFalse(self.pending.exists())
+
+        def upgrade(running):
+            before = set(self.home.glob('trk-before-upgrade.*'))
+            os.write(master, b'upgrade\nrestart\n' if running else b'upgrade\n')
+            attended()
+            archive, = set(self.home.glob('trk-before-upgrade.*')) - before
+            self.assertEqual(json.loads((archive / 'intent.json').read_bytes())['running'], running)
+            self.assertEqual((archive / 'SHA256SUMS').read_text(), installer.checksums(archive))
+            self.assertEqual(config, (self.tracker / 'config.toml').read_bytes())
+            self.assertEqual(skill.read_text(), 'custom')
+            self.assertFalse(self.pending.exists())
+
+        upgrade(running=False)
 
         def server(action):
             result = RUN([self.binary, 'server', action, '--json'], cwd=self.repo,
@@ -846,8 +858,7 @@ os._exit(0)
         self.assertFalse(server('status')['running'])
         self.addCleanup(server, 'stop')
         server('start')
-        os.write(master, b'upgrade\nrestart\n')
-        attended()
+        upgrade(running=True)
         state = server('status')
         self.assertTrue(state['running'])
         self.assertFalse(state['automation']['queue']['enabled'])

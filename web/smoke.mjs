@@ -783,6 +783,7 @@ async function exerciseWrites(page, repository) {
   assert.equal(cli('epic', 'list').find(epic => epic.name === 'departures').created_by, human);
   await page.getByText('Created epic “departures”.', { exact: true }).waitFor();
   const departures = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'departures', exact: true }) });
+  await departures.getByLabel('Description for departures', { exact: true }).click();
   await departures.getByText('Reliable sailing times', { exact: true }).waitFor();
   await departures.getByText('0 total · 0 active', { exact: true }).waitFor();
   await tabs.getByRole('link', { name: 'Issues', exact: true }).click();

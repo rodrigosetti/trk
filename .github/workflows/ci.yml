@@ -2,6 +2,9 @@ name: CI
 
 on:
   push:
+    # Dependabot branches already run the full matrix on pull_request.
+    branches-ignore: ['dependabot/**']
+    tags: ['**']
   pull_request:
 
 permissions:

@@ -321,7 +321,10 @@ fn human_and_chat_resume_preserve_a_nonzero_exhausted_automatic_wake_budget() {
     leave_waiting(&ui, &id, Some("exit 1"));
     let mut command = ui.cmd();
     command.env("TRK_ACTOR", after["claim"]["actor"].as_str().unwrap());
-    success(command, &["resume", &id, "--chat-reply", "Revise before rechecking"]);
+    success(
+        command,
+        &["resume", &id, "--chat-reply", "Revise before rechecking"],
+    );
     let after_chat = ui.e.ok(&["show", &id]);
     assert_eq!(after_chat["state"], "claimed");
     assert_eq!(after_chat["wake_count"], 1);
@@ -675,7 +678,10 @@ fn same_chat_resumes_timer_and_named_prerequisite_without_configuration() {
         let mut command = ui.cmd();
         command.env("TRK_ACTOR", &original.actor);
         let reply = "Please revise the work before continuing.";
-        let resumed = success(command, &["resume", &id, "--chat-reply", "--message", reply]);
+        let resumed = success(
+            command,
+            &["resume", &id, "--chat-reply", "--message", reply],
+        );
         assert_eq!(resumed["message"], reply);
         assert_eq!(resumed["resumed_from"], original.id);
         assert_eq!(resumed["delivered"], false);
@@ -700,7 +706,12 @@ fn legacy_chat_resume_and_deprecation_guidance() {
 
     for enabled in [true, false] {
         ui.e.configure(|config| {
-            config.insert("wait".into(), toml::from_str::<toml::Table>(&format!("chat_resume = {enabled}")).unwrap().into());
+            config.insert(
+                "wait".into(),
+                toml::from_str::<toml::Table>(&format!("chat_resume = {enabled}"))
+                    .unwrap()
+                    .into(),
+            );
         });
         for gate in [None, Some("exit 75")] {
             let id = ui.e.create(&["Preserve the installation policy"]);
@@ -709,16 +720,35 @@ fn legacy_chat_resume_and_deprecation_guidance() {
             let before = ui.e.ok(&["show", &id, "--with", "all"]);
             let mut command = ui.cmd();
             command.env("TRK_ACTOR", &original.actor);
-            let args = ["resume", &id, "--chat-reply", "--message", "Please continue"];
+            let args = [
+                "resume",
+                &id,
+                "--chat-reply",
+                "--message",
+                "Please continue",
+            ];
             if enabled {
                 assert_eq!(success(command, &args)["actor"], original.actor);
             } else {
                 let error = failure(command, &args, 5, "not_permitted");
-                assert!(error["message"].as_str().unwrap().contains("deprecated [wait] chat_resume = false"));
-                assert!(error["hint"].as_str().unwrap().contains(&format!("trk resume {id} --message")));
+                assert!(
+                    error["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("deprecated [wait] chat_resume = false")
+                );
+                assert!(
+                    error["hint"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("trk resume {id} --message"))
+                );
                 assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
                 assert_eq!(
-                    success(ui.cmd(), &["resume", &id, "--message", "Use the CLI instead"])["delivered"],
+                    success(
+                        ui.cmd(),
+                        &["resume", &id, "--message", "Use the CLI instead"]
+                    )["delivered"],
                     true
                 );
             }
@@ -730,7 +760,12 @@ fn legacy_chat_resume_and_deprecation_guidance() {
 #[test]
 fn chat_reply_resume_refuses_ineligible_reports_without_changing_the_wait() {
     for scenario in [
-        "foreign", "human", "empty", "trk-send", "gate-notification", "human-resume",
+        "foreign",
+        "human",
+        "empty",
+        "trk-send",
+        "gate-notification",
+        "human-resume",
     ] {
         let ui = WaitingUi::new();
         let id = ui.e.create(&["Human decision"]);

@@ -122,7 +122,10 @@ fn stale_gate_result_cannot_close_retry_or_wake_a_resumed_and_waiting_session() 
             .write(AGENT, false, |c| c.resume_chat(&id, "continue"))
             .unwrap();
         assert_eq!(restored.launcher.as_deref(), Some("original-profile"));
-        let cause = store.read(None, |c| c.restoration_cause(&id, restored.id)).unwrap().unwrap();
+        let cause = store
+            .read(None, |c| c.restoration_cause(&id, restored.id))
+            .unwrap()
+            .unwrap();
         assert_eq!(cause["wait_id"], accepted.wait_id);
         assert_eq!(cause["kind"], "chat_reply");
         assert!(cause.get("result_id").is_none());

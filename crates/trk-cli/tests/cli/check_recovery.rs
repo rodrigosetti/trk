@@ -289,11 +289,13 @@ fn watcher_release_contention(permanent: bool) {
     std::fs::write(e.repo().join("release-check"), "").unwrap();
     // Keep the writer until both normal finish and a cleanup attempt have hit
     // the real SQLite busy timeout, rather than relying on a timed sleep.
-    recovery_wait_until(&e, "a failed queue cleanup attempt", 40, || {
+    let retries = || {
         std::fs::read_to_string(e.repo().join("watch-errors"))
             .unwrap()
-            .contains("retrying queue cleanup")
-    });
+            .matches("retrying queue cleanup")
+            .count()
+    };
+    recovery_wait_until(&e, "a failed queue cleanup attempt", 40, || retries() > 0);
     let persisted: bool = store
         .conn()
         .query_row(
@@ -307,29 +309,36 @@ fn watcher_release_contention(permanent: bool) {
         "the writer lock must prevent result persistence"
     );
     if permanent {
-        // The first execution cleanup attempt has failed. Two retries and
-        // all three coordinator attempts remain, each series backing off
-        // 100 + 200 ms. Joining an in-flight heartbeat, unregistering and
-        // recording the fatal error can each cost another busy timeout.
+        // SQLite budgets requested sleeps, not wall time. On loaded macOS
+        // runners the overshoot accumulates across every blocked write. Bound
+        // two phases separately, allowing twice the sleep budget for each.
         let busy_ms: u64 = store
             .conn()
             .pragma_query_value(None, "busy_timeout", |row| row.get(0))
             .unwrap();
-        let cleanup_ms = (2 + 3) * busy_ms + 2 * (100 + 200);
-        let shutdown_ms = cleanup_ms + 3 * busy_ms;
-        // SQLite counts time slept, not scheduler or process overhead.
-        let deadline_secs = shutdown_ms.div_ceil(1000) + 10;
+        let phase_secs = (2 * 4 * busy_ms).div_ceil(1000);
+        // Two remaining execution attempts and two coordinator attempts,
+        // plus both 100/200 ms backoff sequences, lead to the last retry.
+        recovery_wait_until(
+            &e,
+            "both queue cleanup retry sequences",
+            phase_secs + 1,
+            || retries() >= 4,
+        );
+        // Final coordinator attempt, in-flight heartbeat join, watcher
+        // unregister and fatal error recording can each block once more.
         let mut status = None;
         recovery_wait_until(
             &e,
             "the watcher to exit after bounded cleanup retries",
-            deadline_secs,
+            phase_secs,
             || {
                 status = watcher.child.try_wait().unwrap();
                 status.is_some()
             },
         );
         assert!(!status.unwrap().success());
+        assert_eq!(retries(), 4, "cleanup retries must stay bounded");
         let output = std::fs::read_to_string(e.repo().join("watch-output")).unwrap();
         assert!(
             output.contains("could not release waiting queue ownership"),

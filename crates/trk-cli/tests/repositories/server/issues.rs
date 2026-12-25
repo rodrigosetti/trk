@@ -4,7 +4,7 @@ use trk_core::ops::NewIssue;
 
 pub(super) fn post(e: &Fixture, token: &str, path: &str, body: &Value, status: u16) -> Value {
     request(
-        curl(e, SOCKET, path).args(["--json", &body.to_string()]),
+        curl(e, SOCKET, path).args(json_body(&body.to_string())),
         token,
         status,
     )

@@ -1552,7 +1552,10 @@ fn direct_chat_supersedes_completion_wait_and_rebinds_the_revised_head() {
         let error = serde_json::from_slice::<Value>(&refused.stdout).unwrap();
         assert_eq!(refused.status.code(), Some(4), "{error}");
         assert_eq!(error["error"]["code"], "invalid_state");
-        assert_eq!(error["error"]["message"], "waiting queue is busy; resume refused");
+        assert_eq!(
+            error["error"]["message"],
+            "waiting queue is busy; resume refused"
+        );
         assert_eq!(accepted().wait_id, old_wait.wait_id);
         store.write(ACTOR, false, |c| held.release(c)).unwrap();
 
@@ -1568,7 +1571,10 @@ fn direct_chat_supersedes_completion_wait_and_rebinds_the_revised_head() {
         assert!(!f.dir.path().join("bin/requests.jsonl").exists());
         assert!(!f.worktree.join("unexpected-verification").exists());
 
-        f.git(&f.worktree, &["commit", "--allow-empty", "-m", "Address PR feedback"]);
+        f.git(
+            &f.worktree,
+            &["commit", "--allow-empty", "-m", "Address PR feedback"],
+        );
         let revised = f.git(&f.worktree, &["rev-parse", "HEAD"]);
         assert_ne!(revised, old_head);
         f.ok(&wait);

@@ -119,12 +119,9 @@ pub(super) fn server_with_origin(e: &Fixture) -> (Process, String, String) {
 
 fn action(e: &Fixture, token: &str, id: &str, body: &Value, status: u16) -> Value {
     request(
-        curl(e, SOCKET, "session-actions").args([
-            "-H",
-            &format!("Idempotency-Key: {id}"),
-            "--json",
-            &body.to_string(),
-        ]),
+        curl(e, SOCKET, "session-actions")
+            .args(["-H", &format!("Idempotency-Key: {id}")])
+            .args(json_body(&body.to_string())),
         token,
         status,
     )
@@ -591,7 +588,9 @@ fn readers_cannot_probe_launchers_or_submit_session_actions() {
     }
     for path in ["run-preview", "session-actions"] {
         request(
-            curl(&e, &origin, path).args(["-H", &format!("Origin: {origin}"), "--json", "{}"]),
+            curl(&e, &origin, path)
+                .args(["-H", &format!("Origin: {origin}")])
+                .args(json_body("{}")),
             reader,
             403,
         );

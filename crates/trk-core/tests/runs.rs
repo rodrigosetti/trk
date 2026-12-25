@@ -136,7 +136,11 @@ fn gated_chat_resume_rotates_authority_and_refuses_foreign_or_replayed_attempts(
         trk_core::Code::NotPermitted
     );
     wait(&mut store, &issue, Some("review-ready"));
-    let show = |store: &Store| store.read(None, |c| c.show(&issue, With::parse("all"))).unwrap();
+    let show = |store: &Store| {
+        store
+            .read(None, |c| c.show(&issue, With::parse("all")))
+            .unwrap()
+    };
     let before = show(&store);
     store.opts.run_authority = Some(original_authority);
     assert_eq!(

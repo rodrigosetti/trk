@@ -1,5 +1,5 @@
 use rustix::process::{Pid, Signal, kill_process};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write as _};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::{Child, ChildStdout};
 
@@ -62,6 +62,18 @@ fn curl(e: &Fixture, origin: &str, path: &str) -> Command {
     }
     cmd.arg(format!("{origin}/api/v1/{path}"));
     cmd
+}
+
+// Ubuntu 22.04 ships curl 7.81, before --json. Keep @- for pairing secrets.
+fn json_body(body: &str) -> [&str; 6] {
+    [
+        "-H",
+        "Content-Type: application/json",
+        "-H",
+        "Accept: application/json",
+        "--data-binary",
+        body,
+    ]
 }
 
 fn response(cmd: &mut Command, expected: u16) -> Value {
@@ -222,16 +234,28 @@ fn code(e: &Fixture, origin: &str) -> String {
     bootstrap["code"].as_str().unwrap().into()
 }
 
+fn pair(cmd: &mut Command, code: &str, status: u16) -> Value {
+    let mut child = cmd
+        .args(json_body("@-"))
+        .args(["-w", "\n%{http_code}"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(child.stdin.take().unwrap(), "{}", json!({"code":code})).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let raw = String::from_utf8(out.stdout).unwrap();
+    let (body, actual) = raw.rsplit_once('\n').unwrap();
+    assert_eq!(actual, status.to_string());
+    assert!(!body.contains(code));
+    serde_json::from_str(body).unwrap()
+}
+
 fn exchange(e: &Fixture, origin: &str, from: &str, code: &str, expected: u16) -> Value {
-    response(
-        curl(e, origin, "session").args([
-            "-H",
-            &format!("Origin: {from}"),
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &json!({"code":code}).to_string(),
-        ]),
+    pair(
+        curl(e, origin, "session").args(["-H", &format!("Origin: {from}")]),
+        code,
         expected,
     )
 }
