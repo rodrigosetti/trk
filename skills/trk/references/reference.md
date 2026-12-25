@@ -155,7 +155,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
 | `trk queue locks [--json]` | Inspect global and pool slots, held keys, blocking issue IDs and recovery fences |
 | `trk queue start [--pause DURATION] [--no-gc]` | Human-only: enable automatic checks on the local server or adopt a watcher; pause defaults to `30s` |
-| `trk queue stop` | Human-only: disable shared intent and stop verified local watchers; report remote runners |
+| `trk queue stop [--force]` | Human-only: disable automatic checks and drain active gates, or explicitly interrupt verified local checks with `--force`; report unconfirmed remote shutdown |
 | `trk queue status [--json]` | Read-only intent, observed status, runner and diagnostics; available to all actors |
 | `trk queue log [-f or --follow] [-n N or --lines N]` | Show the last 20 log lines by default, optionally following output |
 | `trk queue unlock` | Human-only audited stale-lock recovery; runs no conditions or GC |

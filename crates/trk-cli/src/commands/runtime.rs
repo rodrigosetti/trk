@@ -174,7 +174,11 @@ pub(super) fn action(
         Action::Reap {} => run::reap(env),
         Action::Cleanup(spec) => cleanup(env, &spec, false),
         Action::StartQueue { pause, no_gc } => check::lifecycle::start(env, &pause, no_gc),
-        Action::StopQueue {} => check::lifecycle::stop(env),
+        Action::StopQueue { force } => check::lifecycle::stop(
+            env,
+            force,
+            matches!(r.format, crate::render::Format::Pretty),
+        ),
         Action::ReviveQueue {} => {
             check::lifecycle::revive(env)?;
             Ok(Out::Silent(Value::Null))

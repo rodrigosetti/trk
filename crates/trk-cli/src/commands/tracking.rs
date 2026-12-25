@@ -222,7 +222,7 @@ fn dispatch(mut env: Env, key: Uuid, action: Action) -> Result<Value> {
     if matches!(
         action,
         Action::StartQueue { .. }
-            | Action::StopQueue {}
+            | Action::StopQueue { .. }
             | Action::ReviveQueue {}
             | Action::Check { watch: Some(_), .. }
             | Action::StartWorkers { .. }

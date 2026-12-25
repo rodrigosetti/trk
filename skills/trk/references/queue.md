@@ -90,18 +90,22 @@ to activate the queue on the local server (starting it if needed), or adopt an
 existing watcher (manual adoption adds no supervision). It executes
 conditions in the background and normally returns after watcher registration,
 but can succeed with only a live supervisor during startup or retry; it needs no
-spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
-local watchers and queue supervision. The local server keeps scheduling enabled workers.
-It reports remote runners rather than signaling remote PIDs. Start/stop are human-only:
-agents must not call them or impersonate
-humans. Concurrent lifecycle operations serialize until the operation returns,
-including supervisor-only startup. Foreground `trk queue run --watch` is human-only.
+spare terminal. `trk queue stop` persists disabled intent immediately, cancels
+retries, and waits for active gates to finish with their normal timeouts. It
+does not start new checks or interrupt them after a delay. The terminal shows
+draining progress; `--json` emits only the final receipt. A human can interrupt
+verified local checks with `trk queue stop --force`, including from another
+terminal during a drain. The dashboard has separate Stop and Force stop
+controls. Workers keep scheduling, and remote runners are reported, not signalled.
+Start refuses until the old watcher stops. Start/stop and foreground
+`trk queue run --watch` are human-only; agents must not call or impersonate them.
 
 Agents may inspect `trk queue status --json`: `enabled`, `set_by`, `set_at`
 describe persisted intent; `status` and nullable `runner` and `supervisor` describe
 observed liveness, with `log_path` and durable nullable `last_failure` for diagnostics.
 States are `running` (enabled/idle), `working` (live runner owns the condition pass),
-`restarting` (enabled/live supervisor/no runner), `stopped` (disabled/no runner),
+`restarting` (enabled/live supervisor/no runner), `draining` (disabled, watcher
+or coordinator still stopping), `stopped` (disabled/no runner),
 `down` (enabled/no runner or supervisor) and `unmanaged` (disabled/idle runner).
 Failed queue loops restart after 10s, doubling to a 5m cap; 5m stable running
 resets the streak. Stop or disable cancels retries without recording a failure.

@@ -100,7 +100,10 @@ pub enum Action {
         pause: String,
         no_gc: bool,
     },
-    StopQueue {},
+    StopQueue {
+        #[serde(default)]
+        force: bool,
+    },
     ReviveQueue {},
     UnlockQueue {},
     Check {

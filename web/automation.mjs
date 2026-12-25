@@ -20,6 +20,23 @@ trial: try {
   const queue = panel('Waiting queue');
   const workers = panel('Workers');
   await tab('Issues').waitFor();
+  if (state === 'drain-control') {
+    await tab('Queue').click();
+    const confirm = async name => {
+      await queue.getByRole('button', { name, exact: true }).click();
+      await page.getByRole('dialog', { name, exact: true })
+        .getByRole('button', { name: `Confirm ${name.toLowerCase()}` }).click();
+    };
+    await confirm('Stop queue');
+    await queue.getByText('disabled · draining', { exact: true }).waitFor();
+    await queue.getByText('Draining active gates.', { exact: false }).waitFor();
+    await queue.getByRole('link', { name: /#00001/ }).first().waitFor();
+    assert.equal(await queue.getByRole('button', { name: 'Start queue' }).count(), 0);
+    await confirm('Force stop queue');
+    await queue.getByText('disabled · stopped', { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    break trial;
+  }
   if (state === 'release-backoff') {
     await tab('Workers').click();
     const deferred = workers.locator('p.warning').filter({ hasText: 'was released by its worker agent' });

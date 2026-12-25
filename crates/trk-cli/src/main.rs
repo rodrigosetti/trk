@@ -761,8 +761,12 @@ enum QueueCmd {
         #[arg(long)]
         no_gc: bool,
     },
-    /// Disable automatic checks across restarts and stop local watchers (human only)
-    Stop,
+    /// Disable automatic checks and wait for active gates to finish (human only)
+    Stop {
+        /// Interrupt local checks instead of waiting for them to finish
+        #[arg(long)]
+        force: bool,
+    },
     /// Inspect enablement, runner, capacity, operations, log and last failure
     Status,
     /// Print the runner log, optionally following new output

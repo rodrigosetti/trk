@@ -137,10 +137,15 @@ pub(super) fn run(
     let mut pending = store.read(None, |c| initial_intake(c, &active, queue))?;
     // Publish only on intake changes, never on a heartbeat or a reader's
     // behalf. Running and retired waits are filtered by the snapshot.
+    let watch = progress.as_ref().map(|p| p.watch);
+    let admits = |c: &Ctx<'_>| watch.map_or(Ok(true), |watch| watch.admits(c));
     let publish = |store: &mut Store, pending: &VecDeque<Pending>| {
         store.write(&owner.actor, false, |c| {
-            owner.admitted(c)?;
-            c.publish_intake(pending.iter().map(|p| p.wait_id.as_str()))
+            if admits(c)? {
+                owner.admitted(c)?;
+                c.publish_intake(pending.iter().map(|p| p.wait_id.as_str()))?;
+            }
+            Ok(())
         })
     };
     if !pending.is_empty() {
@@ -157,10 +162,7 @@ pub(super) fn run(
             let mut earlier = BTreeSet::new();
             let mut missing_pool = None;
             let mut deferred = 0;
-            let enabled = match &progress {
-                Some(p) => p.watch.enabled(store)?,
-                None => true,
-            };
+            let enabled = store.read(None, admits)?;
             if enabled && !pending.is_empty() {
                 let current = std::fs::read_to_string(&path)?;
                 if current != source {
@@ -209,6 +211,9 @@ pub(super) fn run(
                     continue;
                 }
                 let reserved = store.write(&owner.actor, false, |c| {
+                    if !admits(c)? {
+                        return Ok(None);
+                    }
                     owner.admitted(c)?;
                     let issue = c.issue(&candidate.issue)?;
                     let Some(wait) = eligible(c, &issue)? else {

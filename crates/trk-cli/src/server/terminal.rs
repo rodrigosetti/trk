@@ -26,7 +26,7 @@ pub(super) struct Ticket {
 
 pub(crate) fn required(action: &Action) -> bool {
     match action {
-        Action::Attach { .. } => true,
+        Action::Attach { .. } | Action::StopQueue { .. } => true,
         Action::Check { dry_run, watch, .. } => !dry_run || watch.is_some(),
         Action::Launch(spec) => spec.foreground && !spec.print,
         _ => false,

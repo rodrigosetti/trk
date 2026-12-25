@@ -754,8 +754,11 @@ the log and previewing selections never start a supervisor or reserve work.
 
 Queue start uses the saved watcher options. Stop leaves workers enabled;
 pausing a worker never stops its sessions or the queue. `enabled` confirms
-intent, not runner readiness. Check `remote` or `timeout` stop outcomes
-against current liveness. Refresh and review stale operations. After a lost
+intent, not runner readiness. Dashboard stop persists intent without waiting:
+`draining` means active checks are finishing, and `interrupting` means a
+`"stop_queue":{"force":true}` request is interrupting local checks. Inspect
+current status for completion; a receipt is not updated on replay. A `remote`
+or `incomplete` result does not confirm shutdown. Refresh and review stale operations. After a lost
 response retry only the same request and key; on `outcome_unknown` inspect
 the latest state and log before taking further action.
 
@@ -1058,7 +1061,8 @@ for startup, retry and failure-history semantics.
 
 | `queue.status` | Meaning |
 | --- | --- |
-| `working` | The selected live runner owns the queue lock, whether enabled or disabled. Takes precedence over other statuses. |
+| `draining` | Automatic admission is disabled; a targeted watcher or its coordinator is still stopping. |
+| `working` | The selected live runner owns the queue lock and is not draining, including manual passes while disabled. |
 | `running` | Enabled, with a live runner that does not own the lock. |
 | `unmanaged` | Disabled, with a live runner that does not own the lock (for example a manual watcher). |
 | `restarting` | Enabled, with a live supervisor but no live runner, during startup or retry. |
@@ -1067,8 +1071,11 @@ for startup, retry and failure-history semantics.
 
 A stale lock alone does not imply `working`. Human-only `queue start` enables
 intent and starts or adopts a watch; `queue stop` disables intent
-and stops automatic checks and verified local watchers without stopping
-worker scheduling. Manual one-shot
+and waits for local watchers to finish their active gates, without starting
+queued checks or stopping worker scheduling. `queue stop --force` requests
+interruption instead. CLI JSON emits one final receipt; check `stopped` and
+`outcome` (`stopped`, `remote`, `timeout`, `incomplete`, or `restarted`)
+rather than treating disabled intent as confirmation of shutdown. Manual one-shot
 `queue run` remains available regardless of enablement. A manual watcher started
 while disabled remains unmanaged until it observes enabled intent; after that,
 it exits when it observes disabled intent at a safe boundary, including idle polling.

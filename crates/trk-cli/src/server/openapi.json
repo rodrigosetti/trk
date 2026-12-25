@@ -114,14 +114,18 @@
           "type": "object", "additionalProperties": false, "required": ["confirmed","revision","control"], "properties": {
             "confirmed": {"const": true}, "revision": {"type": "string"},
             "control": {"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false, "properties": {
-              "start_queue": {"type": "object", "maxProperties": 0}, "stop_queue": {"type": "object", "maxProperties": 0},
+              "start_queue": {"type": "object", "maxProperties": 0}, "stop_queue": {"$ref": "#/components/schemas/StopQueue"},
               "start_worker": {"$ref": "#/components/schemas/WorkerKey"}, "pause_worker": {"$ref": "#/components/schemas/WorkerKey"},
               "bind_worker": {"type": "object", "additionalProperties": false, "required": ["worker","profile","session_id"], "properties": {"worker": {"type": "string"}, "profile": {"type": "string"}, "session_id": {"type": "string"}}}
             }}
           }
         }}}},
         "responses": {
-          "200": {"description": "Control receipt, not a runner readiness guarantee", "content": {"application/json": {"schema": {"type": "object", "required": ["outcome"], "properties": {"outcome": {"enum": ["enabled","paused","stopped","remote","timeout","bound"]}}}}}},
+          "200": {"description": "Control receipt, not a runner readiness guarantee. A stop may still be draining or interrupting.", "content": {"application/json": {"schema": {"type": "object", "required": ["outcome"], "properties": {
+            "outcome": {"enum": ["enabled","paused","stopped","draining","interrupting","remote","incomplete","bound"]},
+            "enabled": {"type":"boolean"}, "stopped": {"type":"boolean"}, "force_requested": {"type":"boolean"},
+            "remote": {"type":"array","items":{"type":"object","required":["pid","host","started_at"],"properties":{"pid":{"type":"integer"},"host":{"type":"string"},"started_at":{"type":"string"}}}}
+          }}}}},
           "409": {"description": "Stale review, state or key conflict, or outcome_unknown. Inspect current intent and liveness."},
           "default": {"$ref": "#/components/responses/Error"}
         }
@@ -383,13 +387,14 @@
         "import_lookup":{"type":"object","additionalProperties":false,"required":["old_id"],"properties":{"old_id":{"type":"string"},"source":{"$ref":"#/components/schemas/OptionalText"}}},
         "automation":{"$ref":"#/components/schemas/Empty"}
       }},
-      "RuntimeAction":{"description":"Requires a private grant with caller context, an idempotency key and outer dry_run=false. Attach, non-preview check, watch and foreground launch without print return RuntimeExecutor; other actions return RuntimeProjection. A one-shot dry-run check does not journal.","type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+      "StopQueue":{"type":"object","additionalProperties":false,"properties":{"force":{"type":"boolean","default":false,"description":"Interrupt verified local watchers instead of draining their active gates."}}},
+      "RuntimeAction":{"description":"Requires a private grant with caller context, an idempotency key and outer dry_run=false. Attach, stop_queue, non-preview check, watch and foreground launch without print return RuntimeExecutor; other actions return RuntimeProjection. A one-shot dry-run check does not journal.","type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
         "launch":{"$ref":"#/components/schemas/RuntimeLaunch"},
         "attach":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"},"run":{"$ref":"#/components/schemas/OptionalText"}}},
         "send":{"type":"object","additionalProperties":false,"required":["id","text"],"properties":{"id":{"type":"string"},"text":{"type":"string"}}},
         "reap":{"$ref":"#/components/schemas/Empty"},"cleanup":{"$ref":"#/components/schemas/RuntimeCleanup"},
         "start_queue":{"type":"object","additionalProperties":false,"required":["pause","no_gc"],"properties":{"pause":{"type":"string"},"no_gc":{"type":"boolean"}}},
-        "stop_queue":{"$ref":"#/components/schemas/Empty"},"revive_queue":{"$ref":"#/components/schemas/Empty"},"unlock_queue":{"$ref":"#/components/schemas/Empty"},
+        "stop_queue":{"$ref":"#/components/schemas/StopQueue"},"revive_queue":{"$ref":"#/components/schemas/Empty"},"unlock_queue":{"$ref":"#/components/schemas/Empty"},
         "check":{"type":"object","additionalProperties":false,"required":["all","dry_run","no_gc"],"properties":{
           "id":{"$ref":"#/components/schemas/OptionalText"},"all":{"type":"boolean"},"watch":{"$ref":"#/components/schemas/OptionalText","description":"Omit or use null for one pass, the empty string for the default interval, or a duration."},
           "dry_run":{"type":"boolean","description":"Preview the check itself, not the enclosing operation."},"no_gc":{"type":"boolean"}
