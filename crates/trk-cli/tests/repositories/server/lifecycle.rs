@@ -140,6 +140,7 @@ fn interrupted_start_and_stale_socket_after_reboot_are_recoverable() {
             .contains("do not disclose")
     );
     assert_eq!(fs::read_to_string(&target).unwrap(), "do not disclose");
+    assert_eq!(fs::read_link(&log).unwrap(), target);
     fs::remove_file(log).unwrap();
     let (mut server, _) = serve(&e);
     let old = local(&e, "server");

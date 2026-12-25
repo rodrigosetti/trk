@@ -256,6 +256,36 @@ fn pause(deadline: Instant) -> Result<()> {
     Ok(())
 }
 
+fn startup_failed() -> Error {
+    Error::new(Code::InvalidState, "background server exited during startup")
+        .with_hint("Inspect `trk server logs`; run `trk server run` in a private terminal to diagnose startup.")
+}
+
+fn check_startup_disconnect(
+    child: Option<&mut Child>,
+    dir: &Path,
+    deadline: Instant,
+) -> Result<()> {
+    let Some(child) = child else {
+        return Ok(());
+    };
+    // A listening socket is not readiness. Cleanup can close the socket
+    // before the launched process exits; require its exit and no other owner
+    // before replacing the original error. Do not reconnect after a disconnect.
+    loop {
+        if child.try_wait()?.is_some() {
+            return if socket::locked(dir)? {
+                Ok(())
+            } else {
+                Err(startup_failed())
+            };
+        }
+        if pause(deadline).is_err() {
+            return Ok(());
+        }
+    }
+}
+
 fn launch(home: &TrackerHome) -> Result<Child> {
     let mut cmd = Command::new(std::env::current_exe()?);
     crate::env::clear_git_context(&mut cmd);
@@ -304,6 +334,16 @@ impl Client {
         env: Option<&Env>,
         start: bool,
     ) -> Result<Option<Self>> {
+        Self::discover_with(home, mode, env, start, launch)
+    }
+
+    fn discover_with(
+        home: &TrackerHome,
+        mode: Mode,
+        env: Option<&Env>,
+        start: bool,
+        launch: impl Fn(&TrackerHome) -> Result<Child>,
+    ) -> Result<Option<Self>> {
         let dir = match socket::directory(&home.dir, mode, start) {
             Err(e) if !start && e.kind() == ErrorKind::NotFound => return Ok(None),
             result => result?,
@@ -326,9 +366,18 @@ impl Client {
             match socket::connect(&dir) {
                 Ok(stream) => {
                     if !socket::locked(&dir)? {
+                        check_startup_disconnect(child.as_mut(), &dir, deadline)?;
                         return Err(incompatible("socket without an owner lock"));
                     }
-                    let hello: Hello = request(stream, "server", None)?;
+                    let hello: Hello = match exchange(stream, "server", None, &[], None, None) {
+                        Ok(hello) => hello,
+                        Err(error) => {
+                            if error.disconnected() {
+                                check_startup_disconnect(child.as_mut(), &dir, deadline)?;
+                            }
+                            return Err(error.into());
+                        }
+                    };
                     hello.check(home, mode, env)?;
                     return Ok(Some(Self {
                         dir,
@@ -342,8 +391,7 @@ impl Client {
             }
             if let Some(child) = &mut child {
                 if child.try_wait()?.is_some() && !socket::locked(&dir)? {
-                    return Err(Error::new(Code::InvalidState, "background server exited during startup")
-                        .with_hint("Inspect `trk server logs`; run `trk server run` in a private terminal to diagnose startup."));
+                    return Err(startup_failed());
                 }
             } else if !socket::locked(&dir)? {
                 if !start {
@@ -381,5 +429,77 @@ impl Client {
             pause(deadline)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn disconnect_before_startup_hello_reports_child_failure() {
+        // Socket setup temporarily changes cwd; isolate it from other tests.
+        const FIXTURE: &str = "TRK_STARTUP_DISCONNECT_FIXTURE";
+        if std::env::var_os(FIXTURE).is_none() {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::client::tests::disconnect_before_startup_hello_reports_child_failure",
+                ])
+                .current_dir(dir.path())
+                .env(FIXTURE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{output:?}\n{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        let home = TrackerHome::new(std::env::current_dir().unwrap());
+        let result = std::thread::scope(|scope| {
+            Client::discover_with(&home, Mode::Local, None, true, |home| {
+                let (owner, listener) = socket::Socket::bind(&home.dir, Mode::Local)?;
+                let mut child = Command::new("sh")
+                    .args(["-c", "read -r line; exit 1"])
+                    .stdin(Stdio::piped())
+                    .spawn()?;
+                let exit = child.stdin.take().unwrap();
+                scope.spawn(move || {
+                    let deadline = Instant::now() + TIMEOUT;
+                    let stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => pause(deadline).unwrap(),
+                            Err(e) => panic!("accept: {e}"),
+                        }
+                    };
+                    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert_ne!(stream.read_line(&mut headers).unwrap(), 0);
+                    }
+                    assert!(headers.starts_with("GET /api/v1/server "));
+                    drop(listener);
+                    drop(owner);
+                    drop(stream);
+                    drop(exit);
+                });
+                Ok(child)
+            })
+        });
+        let Err(error) = result else {
+            panic!("unready owner accepted");
+        };
+        assert_eq!(error.code(), Code::InvalidState, "{error}");
+        assert!(error.hint().unwrap().contains("trk server run"));
+        assert!(!home.dir.join("server/api.sock").exists());
     }
 }

@@ -314,6 +314,17 @@ fn private_transport_diagnostics_distinguish_timeout_and_disconnect() {
             .write_all(&forward(&original, &headers, &body))
             .unwrap();
     };
+    let lost_hello = start();
+    let (client, headers, _) = accept();
+    assert!(headers.starts_with("GET /api/v1/server "));
+    drop(client);
+    let lost_hello = lost_hello.wait_with_output().unwrap();
+    let error = &envelope(&lost_hello)["error"];
+    assert_eq!(lost_hello.status.code(), Some(5));
+    assert_eq!(error["code"], "busy");
+    assert_eq!(error["route"], "server");
+    assert_eq!(error["io_kind"], "UnexpectedEof");
+
     let timeout = start();
     relay("server");
     let (held, headers, _) = accept();
