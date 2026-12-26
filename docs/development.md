@@ -239,11 +239,21 @@ above supplement that packaged-consumer trial; neither replaces the other.
 ## Releasing trk
 
 A human performs the release after the release changes have landed on `main`.
-Do not reuse `v0.1.0`: it identifies a project-tracker release. An untagged
-rehearsal may still carry that Cargo version; identify builds by commit.
+Do not reuse `v0.1.0`: it identifies the project tracker. The per-user
+storage and CLI cutover is incompatible; `0.2.0` is its **unreleased**
+workspace baseline. Identify builds by commit, not just Cargo version.
+
+This repository's [PR landing policy](https://github.com/rodrigosetti/trk/blob/main/bundles/trk/version.md.j2)
+asks for one version bump per trk-managed PR, including docs-only work.
+Recompute from the latest intended GitHub `main`, not a previous branch bump.
+This is prompt guidance, not a CI check or a guarantee of unique versions
+across concurrent merges or externally authored PRs.
 
 1. In the release checkout, ensure `main` is up to date and the working tree is clean.
-   Select a fresh `workspace.package.version` in `Cargo.toml` and update `Cargo.lock`.
+   Verify that `workspace.package.version` in `Cargo.toml` is appropriate,
+   unused as a tag and matches the workspace entries in `Cargo.lock`.
+   No second bump is required just to release. If preparing a trk-managed
+   release PR, account for its single bump when naming the release section.
 2. Promote the **Unreleased** section of [CHANGELOG.md](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
    to that version and date. Commit and land these changes before tagging.
 3. Record the full candidate commit SHA. Run `cargo test --workspace --locked`,
@@ -443,7 +453,7 @@ forced migration is part of these checks.
 ### Adding a SQLite migration
 
 Configuration grammar **2** is a separate contract from SQLite. The installation
-floor and current version are **30**, with SQLite application ID `TRKU`.
+floor is **30** and the current version is **31**, with SQLite application ID `TRKU`.
 New installations execute the current schema directly. Project versions 26–29
 are historical inputs, not an in-place migration path. Exercise offline import,
 historical migrations and backup tests on disposable databases only.

@@ -14,12 +14,17 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXECUTABLE = ROOT / "bundles/standard/bin/pr-merged"
-LOADER = importlib.machinery.SourceFileLoader("pr_merged", str(EXECUTABLE))
-SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
-gate = importlib.util.module_from_spec(SPEC)
-with mock.patch.object(sys, "dont_write_bytecode", True):
-    LOADER.exec_module(gate)
+
+def load_gate(path):
+    loader = importlib.machinery.SourceFileLoader("pr_merged", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        loader.exec_module(module)
+    return module
+
+
+gate = load_gate(ROOT / "bundles/standard/bin/pr-merged")
 ACCEPTED, ADVANCED, MERGE, OTHER = (character * 40 for character in "abcd")
 HEAD_BRANCH = "trk/08md2"
 
@@ -95,7 +100,8 @@ def history_event(nodes, cursor=None, more=False, next_cursor=None, oid=ADVANCED
     return event(gate.HISTORY_QUERY, {"object": {"oid": oid, "history": connection([{"oid": value} for value in nodes], more, next_cursor)}}, owner=owner, name=name, oid=oid, cursor=cursor)
 
 
-class PrMergedTests(unittest.TestCase):
+class PrGateFixture(unittest.TestCase):
+    executable = gate.__file__
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix=".pr-merged-test-", dir=ROOT)
         self.addCleanup(self.temporary.cleanup)
@@ -106,7 +112,7 @@ class PrMergedTests(unittest.TestCase):
         self.environment = {**os.environ, "PATH": str(self.directory) + os.pathsep + os.environ.get("PATH", ""), "FAKE_GH_DIR": str(self.directory), "FAKE_GH_HOST": "github.com"}
 
     def invoke(self, value, observe=False):
-        completed = subprocess.run([str(EXECUTABLE)] + (["--observe"] if observe else []),
+        completed = subprocess.run([self.executable] + (["--observe"] if observe else []),
                                    input=json.dumps(value), capture_output=True, text=True,
                                    cwd=self.directory, env=self.environment, timeout=5, check=True)
         self.assertEqual(completed.stderr, "")
@@ -144,6 +150,70 @@ class PrMergedTests(unittest.TestCase):
         self.assertNotIn("receipt", result)
         return result
 
+
+class TrkReviewTests(PrGateFixture):
+    executable = ROOT / "bundles/trk/bin/pr-merged"
+    project = load_gate(executable)
+    copilot = {"id": "BOT_kgDOCnlnWA"}
+
+    @staticmethod
+    def thread(author, resolved=False):
+        return {"isResolved": resolved, "comments": connection([{"author": author}])}
+
+    def observe(self, first, second=None, page_oid=ACCEPTED, ci="SUCCESS", **changes):
+        pr = pull_request(reviewThreads=connection(first, second is not None, "next"), **changes)
+        events = [event(self.project.PR_QUERY, {"pullRequest": pr}, owner="owner", name="repo", number=42),
+                  checks_event(pr["headRefOid"], ci)]
+        if second is not None:
+            page = {"number": 42, "headRefOid": page_oid, "reviewThreads": connection(second)}
+            events.append(event(self.project.THREAD_QUERY, {"pullRequest": page},
+                                owner="owner", name="repo", number=42, cursor="next"))
+        return self.broker(events, request("pr_level"))
+
+    def test_only_unresolved_copilot_roots_wake_across_pages(self):
+        human = self.thread({})
+        human["comments"]["nodes"].append({"author": self.copilot})
+        other = self.thread({"id": "another-bot"})
+        for first, second, count, outcome in [
+            ([human, other], [self.thread(self.copilot, True), self.thread(None)], 3, "pending"),
+            ([human, other], [self.thread(self.copilot)], 3, "needs_attention"),
+            ([self.thread(self.copilot)], [human, other], 3, "needs_attention"),
+        ]:
+            with self.subTest(first=first, second=second):
+                result = self.handle(self.observe(first, second), request("pr_level"))
+                self.assertEqual(result["outcome"], outcome)
+                self.assertEqual(result["facts"]["unresolved_threads"]["value"], count)
+                self.assertNotIn("receipt", result)
+
+    def test_head_change_during_pagination_discards_partial_review(self):
+        result = self.handle(self.observe([self.thread(self.copilot)], [], ADVANCED), request("pr_level"))
+        self.assertEqual(result["outcome"], "pending")
+        self.assertIsNone(result["facts"]["unresolved_threads"]["value"])
+
+    def test_conflict_and_failed_current_head_take_precedence(self):
+        for changes, reason in [({"mergeable": "CONFLICTING"}, "conflicts"),
+                                ({"headRefOid": ADVANCED, "ci": "FAILURE"}, "CI failed")]:
+            broker = self.observe([self.thread(self.copilot)], **changes)
+            result = self.assert_attention(broker, request("pr_level"))
+            self.assertIn(reason, result["summary"])
+
+    def test_only_bound_authenticated_merge_completes_even_after_head_change(self):
+        value = request("pr_level")
+        broker = self.observe([self.thread(self.copilot)], headRefOid=ADVANCED, state="MERGED",
+                              merged=True, mergedAt="2026-12-05T21:00:00Z", mergeCommit={"oid": MERGE})
+        result = self.handle(broker, value)
+        self.assertEqual(result["outcome"], "satisfied")
+        receipt = result["receipt"]
+        self.assertEqual(receipt["bindings"], gate.bindings(value))
+        self.assertEqual(receipt["attestations"], ["opaque-provider-read-attempt-1"])
+        self.assertEqual(receipt["evidence"]["head_oid"]["value"], ADVANCED)
+        self.assertTrue(receipt["evidence"]["head_changed"]["value"])
+        self.assertEqual(self.invoke(value)["outcome"], "needs_attention")
+        broker["bindings"]["revision"] += 1
+        self.assert_attention(broker, value)
+
+
+class PrMergedTests(PrGateFixture):
     def test_open_approved_or_pending_is_not_completion(self):
         for ci in ("SUCCESS", "PENDING", "EXPECTED", None):
             with self.subTest(ci=ci):
