@@ -239,13 +239,16 @@ above supplement that packaged-consumer trial; neither replaces the other.
 ## Releasing trk
 
 A human performs the release after the release changes have landed on `main`.
-Do not reuse `v0.1.0`: it identifies the project tracker. The per-user
-storage and CLI cutover is incompatible; `0.2.0` is its **unreleased**
-workspace baseline. Identify builds by commit, not just Cargo version.
+`1.0.0` is the first stable per-user release candidate; there is no intervening
+0.2 release. Do not reuse `v0.1.0`: it identifies the incompatible project tracker.
+Identify builds by commit, not just Cargo version.
 
 This repository's [PR landing policy](https://github.com/rodrigosetti/trk/blob/main/bundles/trk/version.md.j2)
-asks for one version bump per trk-managed PR, including docs-only work.
-Recompute from the latest intended GitHub `main`, not a previous branch bump.
+asks for one version bump per trk-managed PR, including docs-only work: PATCH for
+compatible fixes/docs/maintenance, MINOR for compatible features, MAJOR for breaks
+to supported behavior. Take the highest impact once and recompute from the latest
+intended GitHub `main`, not a previous branch bump. Keep SQLite, configuration,
+JSON and other protocol versions independent of the application version.
 This is prompt guidance, not a CI check or a guarantee of unique versions
 across concurrent merges or externally authored PRs.
 
@@ -255,7 +258,8 @@ across concurrent merges or externally authored PRs.
    No second bump is required just to release. If preparing a trk-managed
    release PR, account for its single bump when naming the release section.
 2. Promote the **Unreleased** section of [CHANGELOG.md](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
-   to that version and date. Commit and land these changes before tagging.
+   to that version. Keep **Unreleased** empty in the candidate and add the
+   release date only if known. Commit and land these changes before tagging.
 3. Record the full candidate commit SHA. Run `cargo test --workspace --locked`,
    `cargo lint`, and the [web console checks and browser trials](#web-console) on that exact
    commit. Resolve failures before proceeding. Rehearse **Release archives** on a
@@ -322,8 +326,9 @@ bundle: core builtin/catalog/resource resolution; agent standard bundle/catalog,
 prompt and local/PR landing contracts; CLI filing, multi-checkout execution,
 worker scoping, queue delivery, cleanup, upgrade and offline import recovery.
 These assert current behavior, not backward parity with a previous `standard@1`.
-Bundle API changes may ship without a new major; see
-[the release policy](config-schema-2.md#upgrading-bundle-references-and-configuration).
+Check affected prior configurations separately. A break to supported configuration
+requires a major application version even when the bundle identifier is unchanged;
+see [configuration upgrades](config-schema-2.md#upgrading-bundle-references-and-configuration).
 
 The gate extracts the actual archive into a temporary directory and isolates
 `HOME`, configuration and tracker/Git environment. `scripts/release.py` checks

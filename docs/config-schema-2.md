@@ -17,9 +17,9 @@ See [configuration](configuration.md) for the lookup and trust rules.
 Every schema-2 manifest requires the integer `schema = 2`. This is the configuration
 grammar version, independent of CLI JSON output and SQLite/database versions.
 `builtin:standard@1` identifies the packaged standard bundle API, not configuration
-schema 1 or immutable contents. The bundle follows the installed binary and may
-change incompatibly between releases without a new `@` major. Missing or
-unsupported `schema` is an error, never a request to infer legacy grammar.
+schema 1 or immutable contents. The bundle follows the installed binary; its `@`
+identifier is separate from application SemVer. Missing or unsupported `schema`
+is an error, never a request to infer legacy grammar.
 
 Unknown fields, wrong value types, invalid enum values, malformed names and
 wrong-kind references are errors. All records are strict, including nested and
@@ -936,11 +936,11 @@ an agent's tools or reinterpret a notes task as branch delivery.
 ## Upgrading bundle references and configuration
 
 The installed binary supplies `builtin:standard@1`; neither the identifier nor
-`schema = 2` guarantees backward compatibility of that bundle's resources.
-Required fields, prompt inputs, exports and workflow/authority semantics can change
-between releases without a new API major, shims, or preservation of old prompts.
-Review the release changes and the current export/field tables above. Vendor a
-reviewed complete bundle when fixed contents are required; see
+`schema = 2` pins the bundle's contents. From trk 1.0 onward, changes to required
+fields, prompt inputs, exports or workflow/authority semantics that break supported
+configuration require a major application version, even if the grammar and bundle
+identifier stay the same. Review release notes and the current export/field tables
+above. Vendor a reviewed complete bundle when fixed contents are required; see
 [installation and upgrades](install-upgrade.md#installation).
 
 If a removed reference, configuration key or prompt input makes a configuration
