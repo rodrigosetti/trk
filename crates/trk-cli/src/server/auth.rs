@@ -348,7 +348,9 @@ pub(super) async fn guard(
         }
         return Ok(next.run(req).await);
     }
-    let stop = !browser && auth.mode == Mode::Local && path == "/api/v1/server/stop";
+    let stop = !browser
+        && auth.mode == Mode::Local
+        && matches!(path, super::drain::STOP | super::drain::FORCE);
     let bootstrap = !browser && path == "/api/v1/bootstrap";
     let private_control = req.method() == Method::POST && (bootstrap || stop);
     if private_control {

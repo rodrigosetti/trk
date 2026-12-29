@@ -1,6 +1,7 @@
 use super::*;
 use std::io::Write;
 use std::os::unix::net::UnixListener;
+use tokio_tungstenite::tungstenite::{Message, client, client::IntoClientRequest};
 
 #[test]
 fn fixture_drop_retires_only_its_own_detached_server() {
@@ -156,15 +157,17 @@ fn interrupted_start_and_stale_socket_after_reboot_are_recoverable() {
     assert!(out.status.success(), "{out:?}");
     let new = local(&e, "server");
     assert_ne!(old["instance"], new["instance"]);
-    response(
-        curl(&e, "http://localhost", "server/stop").args([
-            "-X",
-            "POST",
-            "-H",
-            &format!("If-Match: {}", old["instance"]),
-        ]),
-        412,
-    );
+    for route in ["server/stop", "server/stop/force"] {
+        response(
+            curl(&e, "http://localhost", route).args([
+                "-X",
+                "POST",
+                "-H",
+                &format!("If-Match: {}", old["instance"]),
+            ]),
+            412,
+        );
+    }
     assert_eq!(local(&e, "server"), new);
 }
 
@@ -177,22 +180,46 @@ fn stop_drains_active_stream_and_stays_private_after_config_change() {
     let mut stream = Stream::subscribe(&e, &origin, &format!("Authorization: Bearer {token}"), "");
     stream.event("resync");
     let owner = local(&e, "server");
-    writes::request(
-        curl(&e, &origin, "server/stop").args([
-            "-X",
-            "POST",
-            "-H",
-            &format!("Origin: {origin}"),
-            "-H",
-            &format!("If-Match: {}", owner["instance"]),
-        ]),
-        token,
-        404,
-    );
-    response(
-        curl(&e, "http://localhost", "server/stop").args(["-X", "POST"]),
-        412,
-    );
+    for route in ["server/stop", "server/stop/force"] {
+        writes::request(
+            curl(&e, &origin, route).args([
+                "-X",
+                "POST",
+                "-H",
+                &format!("Origin: {origin}"),
+                "-H",
+                &format!("If-Match: {}", owner["instance"]),
+            ]),
+            token,
+            404,
+        );
+        response(
+            curl(&e, "http://localhost", route).args(["-X", "POST"]),
+            412,
+        );
+    }
+
+    // A browser can upgrade before sending the authentication frame, and
+    // an unrelated client can stop mid-upload. Neither should hold shutdown.
+    let addr = origin.strip_prefix("http://").unwrap();
+    let mut request = format!("ws://{addr}/api/v1/terminal")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", origin.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "trk.terminal.v1".parse().unwrap());
+    let socket = std::net::TcpStream::connect(addr).unwrap();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+        .unwrap();
+    let (mut terminal, _) = client(request, socket).unwrap();
+    let mut idle = std::net::TcpStream::connect(addr).unwrap();
+    idle.set_read_timeout(Some(std::time::Duration::from_secs(4)))
+        .unwrap();
+    write!(idle, "POST /api/v1/session HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nContent-Length: 80\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{").unwrap();
     let config = e.root.join("tracker/config.toml");
     fs::write(
         &config,
@@ -211,6 +238,10 @@ fn stop_drains_active_stream_and_stays_private_after_config_change() {
     assert_eq!(e.trk(&e.root, &["server", "stop"])["running"], false);
     assert!(server.0.wait().unwrap().success());
     assert!(stream.1.0.wait().unwrap().success());
+    assert!(matches!(terminal.read(), Ok(Message::Close(_))));
+    let mut response = Vec::new();
+    idle.read_to_end(&mut response).unwrap();
+    assert!(!response.starts_with(b"HTTP/1.1 200"));
     assert!(!e.root.join("tracker/server/api.sock").exists());
     assert_eq!(e.trk(&e.root, &["server", "stop"])["running"], false);
 }

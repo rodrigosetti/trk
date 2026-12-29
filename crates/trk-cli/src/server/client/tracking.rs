@@ -131,6 +131,9 @@ pub(in crate::server) fn send_to<T: DeserializeOwned>(
 ) -> Result<T> {
     // Keep the negotiated instance, not the start lock, through long polls.
     client.transition = None;
+    if client.hello.shutdown.is_some() {
+        return Err(super::busy_draining());
+    }
     let (route, key, body) = match request {
         Request::Read(read) => ("tracking/read", None, serde_json::to_vec(&read)?),
         Request::Write {

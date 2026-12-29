@@ -77,6 +77,7 @@ export type TrackingReadRequest = { signal?: AbortSignal; "If-Match": string; bo
 export type TrackingWriteRequest = { signal?: AbortSignal; "If-Match": string; "Idempotency-Key": string; body: ({ "dry_run"?: false } | { "change"?: { "runtime"?: never; "resume"?: never } }) & { "change": TrackingChange; "dry_run": boolean }; token: string };
 export type ServerIdentityRequest = { signal?: AbortSignal };
 export type StopServerRequest = { signal?: AbortSignal; "If-Match": string };
+export type ForceStopServerRequest = { signal?: AbortSignal; "If-Match": string };
 export type SchedulerRequest = { signal?: AbortSignal; token: string };
 export type AutomationRequest = { signal?: AbortSignal; token: string };
 export type AutomationLogRequest = { signal?: AbortSignal; token: string };
@@ -138,9 +139,11 @@ export interface SocketClient extends SharedClient {
   trackingWrite(request: TrackingWriteRequest & { body: { change: { runtime: RuntimeAction } } }): Promise<TrackingResult<RuntimeProjection | RuntimeExecutor>>;
   trackingWrite(request: TrackingWriteRequest): Promise<TrackingWriteResult>;
   /** Private socket only. Negotiate before pairing or stopping. Instance changes on every restart. */
-  serverIdentity(request?: ServerIdentityRequest): Promise<{ "binary": string; "protocol": 4; "installation": string; "storage": number; "console": number; "home": [number, number]; "database": [number, number]; "user": (string | null); "instance": string; "origin": string }>;
+  serverIdentity(request?: ServerIdentityRequest): Promise<{ "binary": string; "protocol": 4; "installation": string; "storage": number; "console": number; "home": [number, number]; "database": [number, number]; "user": (string | null); "instance": string; "origin": string; "shutdown"?: { "pid": number; "force": boolean; "requests": number; "jobs": number; "worker": (string | null) } }>;
   /** Local private socket only. Request graceful shutdown of this instance. */
   stopServer(request: StopServerRequest): Promise<string>;
+  /** Local private socket only. Request shutdown and interrupt this instance's gate checks. */
+  forceStopServer(request: ForceStopServerRequest): Promise<string>;
   scheduler(request?: SocketRead<SchedulerRequest>): Promise<SchedulerSnapshot>;
   sessions(request?: SocketRead<SessionsRequest>): Promise<Array<{ "issue": string; "state": string; "actor": string; "claim_authority": string; "diagnostics"?: (null | Run) }>>;
   runs(request: SocketRead<RunsRequest>): Promise<{ "runs": Array<Run>; "can_wait": boolean; "current": ({ "run_id": string; "generation": number; "wait_id"?: (string | null) } | null) }>;

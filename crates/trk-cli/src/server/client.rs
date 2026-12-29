@@ -22,6 +22,8 @@ pub(crate) mod tracking;
 
 pub(super) const PROTOCOL: u32 = 4;
 const TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_POLL: Duration = Duration::from_millis(150);
+const STOP_UPDATE: Duration = Duration::from_secs(2);
 const RECOVERY: &str = "Use the binary that started this home to run `trk server stop` (or stop the foreground server with Ctrl-C). Once safe, run `trk server start` with the new binary and same TRK_HOME. Local startup, even from a read or dashboard, resumes enabled workers and queue gates including merges. For Tailscale restart `trk dashboard --tailscale` instead.";
 
 pub(super) fn incompatible(reason: &str) -> Error {
@@ -49,6 +51,8 @@ pub(super) struct Hello {
     user: Option<String>,
     pub instance: String,
     pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) shutdown: Option<super::drain::Progress>,
 }
 
 impl Hello {
@@ -65,6 +69,7 @@ impl Hello {
             user: env.user.user.email.clone(),
             instance: Uuid::new_v4().to_string(),
             origin: String::new(),
+            shutdown: None,
         })
     }
 
@@ -125,7 +130,8 @@ impl ExchangeError {
                 kind: ErrorKind::BrokenPipe
                     | ErrorKind::UnexpectedEof
                     | ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted,
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::NotConnected,
                 ..
             }
         )
@@ -235,6 +241,9 @@ fn exchange<T: DeserializeOwned>(
     let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(io("read", ErrorKind::UnexpectedEof));
     };
+    if buf.starts_with(b"HTTP/1.0 503 ") {
+        return Err(busy_draining().into());
+    }
     if !buf.starts_with(b"HTTP/1.0 200 ") {
         return Err(invalid());
     }
@@ -245,6 +254,11 @@ fn exchange<T: DeserializeOwned>(
             invalid()
         }
     })
+}
+
+pub(super) fn busy_draining() -> Error {
+    Error::new(Code::Busy, "tracking service is not accepting requests")
+        .with_hint("Check `trk server status`; wait for shutdown before retrying. A later read can restart the server.")
 }
 
 fn pause(deadline: Instant) -> Result<()> {
@@ -314,7 +328,7 @@ fn launch(home: &TrackerHome) -> Result<Child> {
 pub(super) struct Client {
     dir: std::path::PathBuf,
     pub hello: Hello,
-    // Serialize start, pairing and stop through the final acknowledgement.
+    // Serialize demand start/pairing with initial stop negotiation only.
     transition: Option<fs::File>,
 }
 
@@ -352,7 +366,12 @@ impl Client {
         let transition = if start || env.is_none() {
             let file = socket::private_file(&dir.join("start.lock"), true)?;
             loop {
-                match file.try_lock() {
+                let lock = if start {
+                    file.try_lock()
+                } else {
+                    file.try_lock_shared()
+                };
+                match lock {
                     Ok(()) => break Some(file),
                     Err(TryLockError::WouldBlock) => pause(deadline)?,
                     Err(TryLockError::Error(e)) => return Err(e.into()),
@@ -373,6 +392,9 @@ impl Client {
                         Ok(hello) => hello,
                         Err(error) => {
                             if error.disconnected() {
+                                if !start && !socket::locked(&dir)? {
+                                    return Ok(None);
+                                }
                                 check_startup_disconnect(child.as_mut(), &dir, deadline)?;
                             }
                             return Err(error.into());
@@ -415,18 +437,145 @@ impl Client {
         Ok(pairing)
     }
 
-    pub(super) fn stop(home: &TrackerHome) -> Result<()> {
-        let Some(client) = Self::discover(home, Mode::Local, None, false)? else {
+    pub(super) fn stop(home: &TrackerHome, force: bool, pretty: bool) -> Result<()> {
+        let Some(mut client) = Self::discover(home, Mode::Local, None, false)? else {
             return Ok(());
         };
         let id = &client.hello.instance;
-        let receipt: String = request(socket::connect(&client.dir)?, "server/stop", Some(id))?;
+        let route = if force {
+            "server/stop/force"
+        } else {
+            "server/stop"
+        };
+        let stream = match socket::connect(&client.dir) {
+            Ok(stream) => stream,
+            Err(e) if closing(&e) && !socket::locked(&client.dir)? => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let receipt: String = match exchange(stream, route, Some(id), &[], None, None) {
+            Ok(receipt) => receipt,
+            Err(e) if e.disconnected() && !socket::locked(&client.dir)? => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
         if receipt != *id {
             return Err(incompatible("shutdown owner changed"));
         }
-        let deadline = Instant::now() + TIMEOUT;
-        while socket::locked(&client.dir)? {
-            pause(deadline)?;
+        client.transition = None;
+
+        let started = Instant::now();
+        let store = pretty.then(|| progress_store(home)).flatten();
+        let mut last_seen = started;
+        let mut last_update = started;
+        let mut previous = None;
+        loop {
+            if !socket::locked(&client.dir)? {
+                return Ok(());
+            }
+            let hello: Option<Hello> = match socket::connect(&client.dir) {
+                Ok(stream) => match exchange(stream, "server", None, &[], None, None) {
+                    Ok(hello) => Some(hello),
+                    Err(e) if e.disconnected() => None,
+                    Err(e) => return Err(e.into()),
+                },
+                Err(e) if closing(&e) => None,
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(hello) = hello {
+                // Another instance cannot bind until this one releases its
+                // lock. Never send a control request to the replacement.
+                if hello.instance != *id {
+                    return Ok(());
+                }
+                last_seen = Instant::now();
+                if pretty && let Some(progress) = &hello.shutdown {
+                    let work = DrainWork::read(store.as_ref(), progress);
+                    let changed = previous.as_ref() != Some(&work);
+                    if changed || last_update.elapsed() >= STOP_UPDATE {
+                        let mut stderr = std::io::stderr().lock();
+                        if previous.is_none() && !progress.force {
+                            let _ = writeln!(
+                                stderr,
+                                "To interrupt server-owned gates, run `trk server stop --force` in another terminal."
+                            );
+                        }
+                        let phase = if progress.force {
+                            "Interrupting server checks"
+                        } else if changed {
+                            "Draining server"
+                        } else {
+                            "Still waiting for server drain"
+                        };
+                        let _ =
+                            writeln!(stderr, "{phase} ({}s): {work}", started.elapsed().as_secs());
+                        last_update = Instant::now();
+                        previous = Some(work);
+                    }
+                }
+            } else if last_seen.elapsed() >= TIMEOUT {
+                // Bound loss of private control, not the duration of a drain.
+                pause(last_seen + TIMEOUT)?;
+            }
+            std::thread::sleep(STOP_POLL);
+        }
+    }
+}
+
+fn closing(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused
+    )
+}
+
+#[derive(Eq, PartialEq)]
+pub(super) struct DrainWork {
+    progress: super::drain::Progress,
+    pub gates: Option<Vec<String>>,
+}
+
+impl DrainWork {
+    pub(super) fn sample(home: &TrackerHome, progress: &super::drain::Progress) -> Self {
+        Self::read(progress_store(home).as_ref(), progress)
+    }
+
+    fn read(store: Option<&trk_core::Store>, progress: &super::drain::Progress) -> Self {
+        let gates = store.and_then(|store| {
+            store
+                .read(None, |c| {
+                    crate::check::lifecycle::active_gates(c, |pid, host, _| {
+                        pid == i64::from(progress.pid) && host == trk_core::system::hostname()
+                    })
+                })
+                .ok()
+        });
+        Self {
+            progress: progress.clone(),
+            gates,
+        }
+    }
+}
+
+fn progress_store(home: &TrackerHome) -> Option<trk_core::Store> {
+    trk_core::Store::open_read_only(&home.db, trk_core::StoreOpts::default()).ok()
+}
+
+impl std::fmt::Display for DrainWork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(gates) = &self.gates {
+            write!(f, "{} active gate(s)", gates.len())?;
+            if !gates.is_empty() {
+                write!(f, ": {}", gates.join(", "))?;
+            }
+        } else {
+            f.write_str("active gates unavailable")?;
+        }
+        write!(
+            f,
+            "; {} request(s), {} store job(s)",
+            self.progress.requests, self.progress.jobs
+        )?;
+        if let Some(worker) = &self.progress.worker {
+            write!(f, "; worker {worker} (admission)")?;
         }
         Ok(())
     }

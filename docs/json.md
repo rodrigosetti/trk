@@ -391,10 +391,17 @@ boot service. The next local server start resumes enabled automation.
 `trk server logs --json` shows lifecycle events from the last 32 KiB of
 `server/server.log`, not request bodies, headers or process stderr. Neither
 starts a service. Starting the local server resumes enabled workers and queue
-checks, including automatic merges. Stopping it halts new scheduling,
-interrupts the server's watch, closes live streams and drains requests.
-Neither changes intent, stops launched sessions, upgrades storage or installs
-anything. If interrupted during a write, check its outcome before retrying.
+checks, including automatic merges. Even ordinary reads such as `list` and
+`show` can start it. `trk server stop` refuses new ordinary requests and
+automation, closes live streams, and waits for admitted checks, launches and
+requests before reporting success. While waiting, `status` still reports
+`running: true` and adds `shutdown` with request and store job counts, an
+admitted worker name, gate details when available, and whether force was
+requested. `trk server stop --force` interrupts only server-owned checks and
+does not cancel admitted store work. The stop command writes progress to
+stderr in pretty mode; JSON keeps the final `{"running":false}` payload.
+Stop does not change intent, stop launched sessions, upgrade storage or
+install anything. Check the outcome of a disconnected write before retrying.
 
 Before pairing, the CLI checks the private server's binary version, protocol,
 console generation, installation and database identities and versions, and

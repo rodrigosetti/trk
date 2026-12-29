@@ -496,6 +496,73 @@ fn runtime_retries_a_lost_send_receipt_without_delivering_twice() {
 }
 
 #[test]
+fn shutdown_keeps_an_admitted_send_alive_until_its_receipt() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    let config = repo.join(".trk/config.toml");
+    fs::write(&config, fs::read_to_string(&config).unwrap().replace(
+        r#"echo "$1" >> deliveries"#,
+        r#"touch send-entered; for i in $(seq 500); do if [ -f send-release ]; then echo "$1" >> deliveries; exit 0; fi; sleep 0.02; done; exit 1"#,
+    )).unwrap();
+    e.create(&repo, ".", "Durable send", &["--id", "00001"]);
+    let (mut server, _) = serve(&e);
+    let run = e.trk(&e.root, &["run", "00001"]);
+    let send = e
+        .cli(&e.root)
+        .args(["send", "00001", "Exactly one delivery during drain"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait_for = |condition: &mut dyn FnMut() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    wait_for(&mut || repo.join("send-entered").exists());
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&mut || {
+        let status = e.trk(&e.root, &["server", "status"]);
+        status["shutdown"]["force"] == true && status["shutdown"]["store_jobs"] == 1
+    });
+    assert!(stop.try_wait().unwrap().is_none());
+    assert!(server.0.try_wait().unwrap().is_none());
+    assert!(!repo.join("deliveries").exists());
+    fs::write(repo.join("send-release"), "").unwrap();
+    assert_eq!(
+        data(&send.wait_with_output().unwrap())["terminal"],
+        run["terminal"]
+    );
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running": false})
+    );
+    assert!(server.0.wait().unwrap().success());
+    assert!(!e.root.join("tracker/server/api.sock").exists());
+
+    e.trk(&e.root, &["server", "start"]);
+    assert_eq!(
+        e.trk(&e.root, &["show", "00001"])["claim"]["run_id"],
+        run["run_id"]
+    );
+    let deliveries = fs::read_to_string(repo.join("deliveries")).unwrap();
+    assert_eq!(
+        deliveries
+            .matches("Exactly one delivery during drain")
+            .count(),
+        1
+    );
+    e.trk(&e.root, &["server", "stop"]);
+}
+
+#[test]
 fn override_launch_replay_returns_receipt_after_issue_is_claimed() {
     let e = Fixture::new();
     let repo = e.init("api", "main");

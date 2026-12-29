@@ -1,5 +1,6 @@
 use super::*;
 use rustix::process::{Pid, Signal, getpgid, getsid, kill_process_group};
+use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 const QUEUE_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1132,6 +1133,282 @@ fn lifecycle_graceful_stop_shows_live_terminal_progress_and_never_refills() {
 }
 
 #[test]
+fn server_shutdown_drains_parallel_gates_and_requests_without_refill() {
+    let e = Env::new();
+    let probe = e.repo().join("probe-entered");
+    let release_probe = e.repo().join("probe-release");
+    e.configure(|config| {
+        config["launcher"]["profiles"].as_table_mut().unwrap().insert(
+            "slow-probe".into(),
+            toml::Value::try_from(json!({"exists": ["sh", "-c",
+                "touch \"$1\"; n=0; while [ ! -f \"$2\" ]; do n=$((n+1)); [ \"$n\" -lt 500 ] || exit 1; sleep 0.02; done",
+                "probe", probe, release_probe]})).unwrap(),
+        );
+    });
+    let concurrent = |name: &str| {
+        let id = e.create(&[name]);
+        e.claim_gate(&id);
+        let gate = e.gate(
+            &id,
+            &format!(
+                "touch \"$TRK_REPO/{name}-active\"; \
+             while [ ! -f \"$TRK_REPO/{name}-release\" ]; do sleep 0.02; done; \
+             echo once >> \"$TRK_REPO/{name}-done\"; exit 75"
+            ),
+        );
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(e.repo().join(".trk/config.toml"))
+                .unwrap(),
+            "locks = []"
+        )
+        .unwrap();
+        e.wait_named(&id, &gate, &[]);
+        id
+    };
+    let first = concurrent("first");
+    let second = concurrent("second");
+    let issue = e.create(&["Dashboard probe"]);
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    store
+        .write("agent:omp:shutdown-probe", false, |c| {
+            c.claim(
+                &issue,
+                trk_core::ops::ClaimOpts {
+                    host: Some(local_host()),
+                    terminal: Some("slow".into()),
+                    launcher: Some("slow-probe".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_queue_watch_options("1s", true)?;
+            c.set_queue_enabled(true)
+        })
+        .unwrap();
+    e.ok(&["server", "start"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !["first-active", "second-active"]
+        .iter()
+        .all(|name| e.repo().join(name).exists())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "gates did not enter; queue: {}; log: {}",
+            e.ok(&["queue", "status"]),
+            std::fs::read_to_string(e.trk_dir().join("queue.log")).unwrap_or_default(),
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let backlog = e.waiting(
+        "Only on restart",
+        "echo once >> \"$TRK_REPO/backlog\"; exit 75",
+    );
+    let mut dashboard = CheckRunner::spawn_command(&e, {
+        let mut command = e.std_cmd();
+        command.args(["dashboard", "--json"]).stdout(Stdio::null());
+        command
+    });
+    check_wait_until("dashboard request entering a slow probe", || probe.exists());
+
+    let output = e.dir.path().join("stop.out");
+    let progress = e.dir.path().join("stop.progress");
+    let mut stop = CheckRunner::spawn_command(&e, {
+        let mut command = e.std_cmd();
+        command
+            .args(["--format", "pretty", "server", "stop"])
+            .stdout(std::fs::File::create(&output).unwrap())
+            .stderr(std::fs::File::create(&progress).unwrap());
+        command
+    });
+    let started = Instant::now();
+    let shown = || std::fs::read_to_string(&progress).unwrap();
+    check_wait_until(
+        "drain reports both gate IDs and an admitted request",
+        || {
+            let text = shown();
+            text.contains("2 active gate(s)")
+                && text.contains(&format!("{first} (running)"))
+                && text.contains(&format!("{second} (running)"))
+                && text.contains("1 request(s), 1 store job(s)")
+                && text.contains("trk server stop --force")
+        },
+    );
+    let status = e.ok(&["server", "status"]);
+    assert_eq!(status["running"], true);
+    assert_eq!(status["automation"]["queue"]["enabled"], true);
+    assert_eq!(status["shutdown"]["force"], false);
+    let (code, rejected) = e.run(&["note", &issue, "must not enter"]);
+    assert_ne!(code, 0);
+    assert_eq!(rejected["error"]["code"], "busy");
+    let mut repeated = queue_stop_client(&e, false);
+    std::fs::write(&release_probe, "").unwrap();
+    assert!(dashboard.wait().success());
+
+    std::fs::write(e.repo().join("first-release"), "").unwrap();
+    check_wait_until("one remaining gate", || {
+        shown().contains("1 active gate(s)")
+    });
+    check_wait_until("an elapsed update without any work change", || {
+        shown().contains("Still waiting for server drain")
+    });
+    std::thread::sleep(Duration::from_millis(5300).saturating_sub(started.elapsed()));
+    assert!(stop.child.try_wait().unwrap().is_none());
+    assert!(repeated.0.try_wait().unwrap().is_none());
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "");
+    assert!(e.trk_dir().join("server/api.sock").exists());
+    assert!(!e.repo().join("backlog").exists());
+    std::fs::write(e.repo().join("second-release"), "").unwrap();
+    assert!(stop.wait().success());
+    assert_eq!(
+        std::fs::read_to_string(output).unwrap().trim(),
+        "Server stopped"
+    );
+    assert_eq!(stop_receipt(&mut repeated), json!({"running":false}));
+    assert!(!e.trk_dir().join("server/api.sock").exists());
+    assert_eq!(e.ok(&["server", "status"])["running"], false);
+    assert_eq!(e.ok(&["server", "stop"]), json!({"running":false}));
+    assert!(!e.repo().join("backlog").exists());
+
+    e.ok(&["server", "start"]);
+    check_wait_until("previously enabled queue to run its backlog", || {
+        e.ok(&["show", &backlog])["waiting"]["result"]["evidence"]["observation"]["outcome"]
+            == "pending"
+    });
+    for (id, name) in [
+        (&first, "first-done"),
+        (&second, "second-done"),
+        (&backlog, "backlog"),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(e.repo().join(name)).unwrap(),
+            "once\n"
+        );
+        assert_eq!(
+            e.ok(&["show", id])["waiting"]["result"]["evidence"]["observation"]["outcome"],
+            "pending"
+        );
+    }
+    assert_eq!(
+        e.ok(&["show", &issue, "--with", "notes"])["notes"],
+        json!([])
+    );
+    e.ok(&["server", "stop"]);
+}
+
+fn queue_stop_client(e: &Env, force: bool) -> QueueCommand {
+    let mut command = e.std_cmd();
+    command.args(["--json", "server", "stop"]);
+    if force {
+        command.arg("--force");
+    }
+    QueueCommand(
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    )
+}
+
+fn stop_receipt(child: &mut QueueCommand) -> Value {
+    check_wait_until("shutdown client to exit", || {
+        child.0.try_wait().unwrap().is_some()
+    });
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    child
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(child.0.wait().unwrap().success(), "{stdout}\n{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    value["data"].clone()
+}
+
+#[test]
+fn server_shutdown_force_interrupts_checks_initially_and_during_drain() {
+    for overlap in [false, true] {
+        let e = Env::new();
+        let interrupted = e.waiting(
+            "Interrupt and reconcile without replay",
+            "echo once >> \"$TRK_REPO/started\"; echo $$ > \"$TRK_REPO/gate-pgid\"; \
+             while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done; \
+             touch \"$TRK_REPO/unexpected-completion\"; exit 75",
+        );
+        let previous = e.waiting("Durable prior outcome", "exit 75");
+        e.at(
+            &jiff::Timestamp::now().to_string(),
+            &["queue", "run", &previous, "--no-gc"],
+        );
+        let committed = e.ok(&["show", &previous])["waiting"]["result"].clone();
+        assert_eq!(committed["evidence"]["observation"]["outcome"], "pending");
+        queue_enabled(&e, true);
+        e.ok(&["server", "start"]);
+        let mut group = None;
+        check_wait_until("server gate process group", || {
+            group = std::fs::read_to_string(e.repo().join("gate-pgid"))
+                .ok()
+                .and_then(|pid| pid.trim().parse().ok());
+            group.is_some()
+        });
+        let mut graceful = overlap.then(|| {
+            let mut child = queue_stop_client(&e, false);
+            check_wait_until("graceful stop to enter drain", || {
+                let status = e.ok(&["server", "status"]);
+                status["shutdown"]["force"] == false
+            });
+            assert!(child.0.try_wait().unwrap().is_none());
+            child
+        });
+        assert_eq!(
+            stop_receipt(&mut queue_stop_client(&e, true)),
+            json!({"running":false})
+        );
+        if let Some(child) = &mut graceful {
+            assert_eq!(stop_receipt(child), json!({"running":false}));
+        }
+        check_wait_until("interrupted group to terminate", || {
+            !check_group_alive(group.unwrap())
+        });
+        assert!(!e.trk_dir().join("server/api.sock").exists());
+        let offline = e.ok(&["server", "status"]);
+        assert_eq!(offline["running"], false);
+        assert_eq!(offline["automation"]["queue"]["enabled"], true);
+        std::fs::write(e.repo().join("release"), "").unwrap();
+        e.ok(&["server", "start"]);
+        check_wait_until("restart to reconcile the interrupted attempt", || {
+            e.ok(&["show", &interrupted])["state"] == "open"
+        });
+        assert_eq!(e.ok(&["show", &previous])["waiting"]["result"], committed);
+        assert_eq!(
+            std::fs::read_to_string(e.repo().join("started")).unwrap(),
+            "once\n"
+        );
+        assert!(!e.repo().join("unexpected-completion").exists());
+        e.ok(&["server", "stop"]);
+    }
+}
+
+#[test]
 fn lifecycle_graceful_stop_targets_idle_unmanaged_watch_but_not_manual_pass() {
     let e = Env::new();
     let mut watch = manual_queue(&e);
@@ -1511,7 +1788,7 @@ fn fail_watch(e: &Env, cleanup: &DetachedQueue<'_>) -> Value {
 }
 
 #[test]
-fn lifecycle_server_stop_cleans_up_the_verified_group_and_leaves_intent_down() {
+fn lifecycle_server_force_stop_cleans_up_the_verified_group_and_leaves_intent_down() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
     let id = e.waiting("interrupt during shutdown", STUBBORN_CHECK);
@@ -1524,7 +1801,10 @@ fn lifecycle_server_stop_cleans_up_the_verified_group_and_leaves_intent_down() {
         .trim()
         .parse()
         .unwrap();
-    e.ok(&["server", "stop"]);
+    assert_eq!(
+        stop_receipt(&mut queue_stop_client(&e, true)),
+        json!({"running":false})
+    );
     assert!(!check_group_alive(pgid));
     let down = queue_state(&e, "down");
     assert_eq!(down["last_failure"], Value::Null);

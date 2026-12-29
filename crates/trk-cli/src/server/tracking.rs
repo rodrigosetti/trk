@@ -281,10 +281,16 @@ async fn session(
     }))
 }
 
-async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Failure> {
+async fn call(
+    caller: Caller,
+    request: Request,
+    drain: &super::Drain,
+) -> Result<Json<Reply<Value>>, Failure> {
     // Do not block the shared dashboard cursor on Git, SQLite locks, or a
     // launcher that can itself invoke a tracking command during delivery.
+    let work = drain.job();
     tokio::task::spawn_blocking(move || {
+        let _work = work;
         let result = if matches!(
             request,
             Request::Read(Read::Runtime(_))
@@ -307,9 +313,10 @@ async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Fa
 
 async fn read(
     Extension(caller): Extension<Caller>,
+    Extension(drain): Extension<super::Drain>,
     Json(request): Json<Read>,
 ) -> Result<Json<Reply<Value>>, Failure> {
-    call(caller, Request::Read(request)).await
+    call(caller, Request::Read(request), &drain).await
 }
 
 #[derive(Deserialize, Serialize)]
@@ -321,6 +328,7 @@ pub(super) struct Write<T = Change> {
 
 async fn write(
     Extension(caller): Extension<Caller>,
+    Extension(drain): Extension<super::Drain>,
     headers: HeaderMap,
     Json(write): Json<Write>,
 ) -> Result<Json<Reply<Value>>, Failure> {
@@ -332,6 +340,7 @@ async fn write(
             change: write.change,
             dry_run: write.dry_run,
         },
+        &drain,
     )
     .await
 }

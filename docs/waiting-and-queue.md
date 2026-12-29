@@ -781,8 +781,15 @@ running resets the failure streak. Disabling queue intent stops queue restarts;
 worker scheduling continues independently. Neither graceful nor forced stop
 counts as a queue failure.
 An enabled queue without a live runner or supervisor is **down**.
-`trk server stop` interrupts the server's watch without disabling checks,
-pausing workers or ending sessions. **Every local server start resumes enabled
+`trk server stop` stops new automatic admissions and ordinary requests to this
+instance. It closes dashboard streams and waits for admitted gates, worker
+launches and requests to finish. It preserves enabled settings and running
+sessions. The terminal shows active work and elapsed time; `trk server status`
+still works during the drain. There is no automatic escalation. If you need to
+interrupt server-owned gates, use `trk server stop --force`, either initially
+or from a second terminal. It still waits for store work and admitted launches
+to settle. It does not interrupt separate foreground watches or manual passes.
+This is not a maintenance mode. **Every local server start resumes enabled
 automation**, including after an upgrade, crash or reboot. No boot service is
 installed. `trk server start`, `trk server run` and opening the local web dashboard
 start the scheduler. With automation enabled, even `list`, `ready`, `show`,

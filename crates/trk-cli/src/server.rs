@@ -4,6 +4,7 @@
 mod auth;
 mod client;
 mod console;
+mod drain;
 mod log;
 mod reads;
 mod socket;
@@ -14,8 +15,8 @@ pub(crate) mod workers;
 pub(crate) use client::tracking::{action, complete, output, query, read, write};
 pub(crate) use tracking::serve_request;
 
+use std::fmt::Write as _;
 use std::io::Write;
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -27,7 +28,7 @@ use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use trk_app::operations::Principal;
 use trk_app::tracking::runtime::Query;
 use trk_core::repository::Checkout;
@@ -39,6 +40,7 @@ use crate::render::{Out, Renderer};
 use auth::Auth;
 use client::{Client, Hello};
 use console::Console;
+use drain::Drain;
 use log::{Event, Log};
 
 const CALLER_VARS: &[&str] = &[
@@ -152,8 +154,12 @@ pub(super) fn logs() -> Result<Out> {
     log::tail(&crate::env::tracker_home()?.dir)
 }
 
-pub(super) fn stop() -> Result<Out> {
-    Client::stop(&crate::env::tracker_home()?)?;
+pub(super) fn stop(force: bool, renderer: &Renderer) -> Result<Out> {
+    Client::stop(
+        &crate::env::tracker_home()?,
+        force,
+        renderer.format == crate::render::Format::Pretty,
+    )?;
     Ok(Out::Text("Server stopped".into(), json!({"running":false})))
 }
 
@@ -187,11 +193,10 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: &ServerCmd) -> Result<
             Some(Client::ensure(&env, Mode::Local)?)
         }
         ServerCmd::Status => Client::status(&env)?,
-        ServerCmd::Request | ServerCmd::Stop | ServerCmd::Logs => unreachable!(),
+        ServerCmd::Request | ServerCmd::Stop { .. } | ServerCmd::Logs => unreachable!(),
     };
-    let automation = query(&env, Query::Automation {}, false)
-        .map_err(recovery)?
-        .data;
+    let automation = crate::commands::automation(&env).map_err(recovery)?;
+    let shutdown = client.as_ref().and_then(|c| c.hello.shutdown.as_ref());
     let queue = &automation["queue"];
     let enabled = &automation["workers_enabled"];
     let origin = client.as_ref().map(|c| c.hello.origin.as_str());
@@ -212,15 +217,29 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: &ServerCmd) -> Result<
             "\nLocal startup, even from a read or dashboard, resumes enabled workers and queue gates, including merges.",
         );
     }
-    Ok(Out::Text(
-        text,
-        json!({
-            "running": client.is_some(), "origin": origin, "socket": home.dir.join("server/api.sock"),
-            "binary": env!("TRK_VERSION"), "protocol": client::PROTOCOL,
-            "installation": crate::env::HOME_FORMAT.trim_end(), "storage": trk_core::store::schema_version(),
-            "automation": automation
-        }),
-    ))
+    let mut data = json!({
+        "running": client.is_some(), "origin": origin, "socket": home.dir.join("server/api.sock"),
+        "binary": env!("TRK_VERSION"), "protocol": client::PROTOCOL,
+        "installation": crate::env::HOME_FORMAT.trim_end(), "storage": trk_core::store::schema_version(),
+        "automation": automation
+    });
+    if let Some(progress) = shutdown {
+        let work = client::DrainWork::sample(home, progress);
+        let _ = write!(
+            text,
+            "\nServer {}: {work}",
+            if progress.force {
+                "interrupting checks"
+            } else {
+                "draining"
+            }
+        );
+        data["shutdown"] = json!({
+            "force": progress.force, "requests": progress.requests, "store_jobs": progress.jobs,
+            "worker": progress.worker, "gates": work.gates,
+        });
+    }
+    Ok(Out::Text(text, data))
 }
 
 async fn stopping(mut shutdown: watch::Receiver<bool>) {
@@ -269,7 +288,7 @@ fn serve(
     } else {
         None
     };
-    let (drain, shutdown_rx) = watch::channel(false);
+    let drain = Drain::new();
     let coordinator = (mode == Mode::Local)
         .then(|| workers::Coordinator::new(&env.loc.home.dir, hello.database))
         .transpose()?;
@@ -278,11 +297,11 @@ fn serve(
             env.loc.clone(),
             hello.database,
             owner.started_at.clone(),
-            shutdown_rx.clone(),
+            drain.watch(),
+            drain.interrupt(),
         )
     });
-    let (reads, service, serve_requests) =
-        reads::router(env, store, shutdown_rx.clone(), coordinator);
+    let (reads, service, serve_requests) = reads::router(env, store, drain.clone(), coordinator);
     // Retain the owner lock until both the HTTP runtime and any executing
     // store job have finished. A client disconnect cannot cancel a commit.
     let result = std::thread::scope(|scope| {
@@ -290,12 +309,13 @@ fn serve(
         let log = log.as_ref();
         // A gate can take minutes. Never run it on the HTTP runtime or the
         // store/worker dispatch loop. Retain the listener lock through cleanup.
-        if let Some((loc, database, started, shutdown)) = queue {
-            scope
-                .spawn(move || crate::check::scheduler::serve(&loc, database, &started, &shutdown));
-        }
+        let scheduler = queue.map(|(loc, database, started, shutdown, interrupt)| {
+            scope.spawn(move || {
+                crate::check::scheduler::serve(&loc, database, &started, &shutdown, &interrupt);
+            })
+        });
         let network = scope.spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
+            let result = (|| tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
                 .block_on(async {
@@ -304,14 +324,13 @@ fn serve(
                     let mut terminate = signal(SignalKind::terminate())?;
                     let mut interrupt = signal(SignalKind::interrupt())?;
                     let mut hangup = signal(SignalKind::hangup())?;
-                    let stop = Arc::new(Notify::new());
                     let shutdown = async {
                         tokio::select! {
-                            _ = terminate.recv() => (),
-                            _ = interrupt.recv() => (),
-                            _ = hangup.recv() => (),
-                            () = stop.notified() => (),
-                            () = crate::fixture_lifetime::until_ended() => (),
+                            _ = terminate.recv() => drain.stop(false),
+                            _ = interrupt.recv() => drain.stop(false),
+                            _ = hangup.recv() => drain.stop(false),
+                            () = stopping(drain.watch()) => (),
+                            () = crate::fixture_lifetime::until_ended() => drain.stop(true),
                         }
                     };
                     tokio::pin!(shutdown);
@@ -329,7 +348,7 @@ fn serve(
                     };
                     let auth = Auth::new(host, mode, paired, service, hello.instance.clone());
                     hello.origin.clone_from(&auth.origin);
-                    let (mut private, api) = routes(&auth, reads, hello, stop.clone());
+                    let (mut private, api) = routes(&auth, reads, hello, &drain);
                     if let Some(store) = authority {
                         private = private.merge(tracking::router(auth.grants.clone(), store));
                     }
@@ -345,12 +364,13 @@ fn serve(
                         ));
                         std::io::stdout().flush()?;
                     }
+                    let (finish, finished_rx) = watch::channel(false);
                     let servers = async {
                         tokio::try_join!(
-                            axum::serve(local, secure(private, auth.clone(), false))
-                                .with_graceful_shutdown(stopping(shutdown_rx.clone())).into_future(),
-                            axum::serve(tcp, secure(browser, auth, true))
-                                .with_graceful_shutdown(stopping(shutdown_rx)).into_future()
+                            axum::serve(local, secure(private, auth.clone(), false, drain.clone()))
+                                .with_graceful_shutdown(stopping(finished_rx.clone())).into_future(),
+                            axum::serve(tcp, secure(browser, auth, true, drain.clone()))
+                                .with_graceful_shutdown(stopping(finished_rx)).into_future()
                         )
                     };
                     tokio::pin!(servers);
@@ -363,16 +383,38 @@ fn serve(
                             }
                         } => return Err(e),
                         () = shutdown => {
-                            drain.send_replace(true);
-                            // End streams immediately; don't let incomplete requests
-                            // or a client that stopped reading pin the service forever.
-                            if let Ok(result) = tokio::time::timeout(Duration::from_secs(2), servers).await {
-                                result?;
+                            let finished = async {
+                                loop {
+                                    if scheduler.as_ref().is_none_or(std::thread::ScopedJoinHandle::is_finished)
+                                        && drain.settled(crate::fixture_lifetime::ended())
+                                    {
+                                        break;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(50)).await;
+                                }
+                            };
+                            // Retain private control while the queue, worker dispatch
+                            // and admitted requests finish. Idle HTTP connections and
+                            // sockets not reading their replies aren't application work.
+                            tokio::select! {
+                                result = &mut servers => { result?; }
+                                () = finished => {
+                                    finish.send_replace(true);
+                                    if let Ok(result) = tokio::time::timeout(Duration::from_secs(2), servers).await {
+                                        result?;
+                                    }
+                                }
+                                () = crate::fixture_lifetime::until_ended(), if !crate::fixture_lifetime::ended() => {
+                                    drain.stop(true);
+                                    // The enclosing scope still joins store and gate work.
+                                }
                             }
                         },
                     }
                     Ok(Out::Silent(Value::Null))
-                })
+                }))();
+            drain.stop(result.is_err());
+            result
         });
         serve_requests();
         network
@@ -389,10 +431,20 @@ fn serve(
     result
 }
 
-fn routes(auth: &Auth, reads: Router, hello: Hello, stop: Arc<Notify>) -> (Router, Router) {
+fn routes(auth: &Auth, reads: Router, hello: Hello, drain: &Drain) -> (Router, Router) {
     let instance = hello.instance.clone();
+    let state = drain.clone();
     let bootstrap = Router::new()
-        .route("/api/v1/server", get(axum::Json(hello)))
+        .route(
+            drain::IDENTITY,
+            get(move || {
+                let mut hello = hello.clone();
+                if state.stopping() {
+                    hello.shutdown = Some(state.progress());
+                }
+                async move { axum::Json(hello) }
+            }),
+        )
         .route("/api/v1/bootstrap", post(auth::bootstrap))
         .with_state(auth.clone());
     // Both origins serve exactly the same authenticated browser API. Only
@@ -411,16 +463,28 @@ fn routes(auth: &Auth, reads: Router, hello: Hello, stop: Arc<Notify>) -> (Route
         .with_state(auth.clone())
         .merge(reads);
     let private = match auth.mode {
-        Mode::Local => bootstrap.merge(api.clone()).route(
-            "/api/v1/server/stop",
-            post(async move |body: axum::body::Bytes| {
-                if !body.is_empty() {
-                    return Err(axum::http::StatusCode::BAD_REQUEST);
-                }
-                stop.notify_one();
-                Ok(axum::Json(instance))
-            }),
-        ),
+        Mode::Local => {
+            let mut private = bootstrap.merge(api.clone());
+            for (path, force) in [(drain::STOP, false), (drain::FORCE, true)] {
+                let state = drain.clone();
+                let instance = instance.clone();
+                private = private.route(
+                    path,
+                    post(move |body: axum::body::Bytes| {
+                        let state = state.clone();
+                        let instance = instance.clone();
+                        async move {
+                            if !body.is_empty() {
+                                return Err(axum::http::StatusCode::BAD_REQUEST);
+                            }
+                            state.stop(force);
+                            Ok(axum::Json(instance))
+                        }
+                    }),
+                );
+            }
+            private
+        }
         Mode::Tailscale => bootstrap,
     };
     (
@@ -478,9 +542,10 @@ fn assets() -> Router {
         )
 }
 
-fn secure(router: Router, auth: Auth, browser: bool) -> Router {
+fn secure(router: Router, auth: Auth, browser: bool, drain: Drain) -> Router {
     router
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(from_fn_with_state((auth, browser), auth::guard))
+        .layer(from_fn_with_state((drain, browser), drain::intake))
         .layer(from_fn(auth::headers))
 }

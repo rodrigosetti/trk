@@ -24,6 +24,7 @@ use trk_core::{Code, Error, Result, Store, StoreOpts};
 use uuid::Uuid;
 
 use super::auth::{Access, Auth, Failure, Session, single};
+use super::drain::Drain;
 use crate::env::Env;
 
 mod automation;
@@ -46,13 +47,13 @@ type Job = Box<dyn FnOnce(&mut Reader) + Send>;
 pub(super) struct Service {
     requests: mpsc::SyncSender<Job>,
     changes: watch::Sender<Option<String>>,
-    shutdown: watch::Receiver<bool>,
+    pub(super) drain: Drain,
 }
 
 pub(super) fn router(
     env: Env,
     store: Store,
-    shutdown: watch::Receiver<bool>,
+    drain: Drain,
     mut coordinator: Option<super::workers::Coordinator>,
 ) -> (Router, Service, impl FnOnce()) {
     // SQLite and launcher probes are blocking. One owner, one data_version
@@ -68,23 +69,38 @@ pub(super) fn router(
         cursor: Changes::default(),
         cached: None,
     };
-    let stopping = shutdown.clone();
+    let stopping = drain.clone();
     let serve_reads = move || {
         let mut next = Instant::now() + POLL;
         loop {
             match incoming.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(job) => job(&mut reader),
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    // Also reap an admitted launch on an unexpected network
+                    // failure. A disposable fixture has its own process cleanup.
+                    if let Some(workers) = &mut coordinator {
+                        while workers.has_admission() && !crate::fixture_lifetime::ended() {
+                            if let Err(error) = workers.poll(&reader.env, &reader.store, &stopping)
+                            {
+                                eprintln!("trk worker coordinator: {error}");
+                            }
+                            std::thread::sleep(POLL);
+                        }
+                    }
+                    break;
+                }
                 Err(RecvTimeoutError::Timeout) => (),
             }
             if Instant::now() >= next {
                 if let Some(workers) = &mut coordinator
-                    && !*stopping.borrow()
-                    && let Err(error) = workers.poll(&reader.env, &reader.store)
+                    && let Err(error) = workers.poll(&reader.env, &reader.store, &stopping)
                 {
                     eprintln!("trk worker coordinator: {error}");
                 }
-                if reader.changes.receiver_count() > 0 && reader.current().is_err() {
+                if !stopping.stopping()
+                    && reader.changes.receiver_count() > 0
+                    && reader.current().is_err()
+                {
                     // End streams on observation failure. Never leave a client
                     // silently following the last successful snapshot.
                     reader.changes.send_replace(None);
@@ -96,7 +112,7 @@ pub(super) fn router(
     let service = Service {
         requests,
         changes,
-        shutdown,
+        drain,
     };
     let router = sessions::router()
         .merge(automation::router())
@@ -261,8 +277,10 @@ impl Service {
     ) -> Result<T, Failure> {
         let (tx, rx) = oneshot::channel();
         let busy = || Failure(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        let work = self.drain.job();
         self.requests
             .try_send(Box::new(move |reader| {
+                let _work = work;
                 if !tx.is_closed() {
                     let _ = tx.send(f(reader));
                 }
@@ -506,7 +524,7 @@ async fn events(
     // resync, including reconnects with unknown or pre-restart Last-Event-ID.
     let rx = service.changes.subscribe();
     service.read(Read::Subscribe).await?;
-    let shutdown = super::stopping(service.shutdown.clone());
+    let shutdown = super::stopping(service.drain.watch());
     let stream = stream::unfold(
         (rx, true, service, session),
         |(mut rx, first, service, session)| async move {

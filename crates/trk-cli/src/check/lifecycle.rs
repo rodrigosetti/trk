@@ -555,28 +555,11 @@ impl StopTargets {
                 && c.check_lock()?.is_some_and(|(pid, host, started, _)| {
                     targeted(pid, host.as_deref(), &started)
                 });
-            let mut active = Vec::new();
-            if progress
-                && local
-                && let Some(runner) = c
-                    .queue_runner()?
-                    .filter(|r| targeted(r.pid, r.host.as_deref(), &r.started_at))
-                && !runner.running.is_empty()
-            {
-                let executions = c.executions()?;
-                for running in &runner.running {
-                    let stage = executions
-                        .iter()
-                        .find(|e| {
-                            e.owner.pid == runner.pid
-                                && e.owner.wait_id == running.wait_id
-                                && e.issue_id == running.issue_id
-                        })
-                        .map_or("running", |e| e.phase.as_str());
-                    active.push(format!("{} ({stage})", running.issue_id));
-                }
-                active.sort_unstable();
-            }
+            let active = if progress && local {
+                active_gates(c, targeted)?
+            } else {
+                Vec::new()
+            };
             Ok((local, c.queue_setting()?.enabled, unresolved, active))
         })?;
         // Remote expiry isn't proof of shutdown. Report the remote identities
@@ -601,6 +584,34 @@ impl StopTargets {
             active,
         })
     }
+}
+
+pub(crate) fn active_gates(
+    c: &trk_core::Ctx<'_>,
+    targeted: impl FnOnce(i64, Option<&str>, &str) -> bool,
+) -> Result<Vec<String>> {
+    let Some(runner) = c
+        .queue_runner()?
+        .filter(|r| targeted(r.pid, r.host.as_deref(), &r.started_at))
+        .filter(|r| !r.running.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    let executions = c.executions()?;
+    let mut active = Vec::with_capacity(runner.running.len());
+    for running in &runner.running {
+        let stage = executions
+            .iter()
+            .find(|e| {
+                e.owner.pid == runner.pid
+                    && e.owner.wait_id == running.wait_id
+                    && e.issue_id == running.issue_id
+            })
+            .map_or("running", |e| e.phase.as_str());
+        active.push(format!("{} ({stage})", running.issue_id));
+    }
+    active.sort_unstable();
+    Ok(active)
 }
 
 pub(crate) struct StopObservation {

@@ -19,13 +19,19 @@ pub(super) struct Watch<'a> {
     env: &'a Env,
     actor: String,
     managed: Cell<bool>,
+    drain: Option<&'a tokio::sync::watch::Receiver<bool>>,
     started_at: String,
     stop: Option<mpsc::Sender<()>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl<'a> Watch<'a> {
-    pub(super) fn register(env: &'a Env, pause_seconds: i64, scheduled: bool) -> Result<Self> {
+    pub(super) fn register(
+        env: &'a Env,
+        pause_seconds: i64,
+        drain: Option<&'a tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Self> {
+        let scheduled = drain.is_some();
         let actor = env.actor()?.to_owned();
         let pid = i64::from(std::process::id());
         let host = hostname();
@@ -37,8 +43,11 @@ impl<'a> Watch<'a> {
                 == Some(std::process::id());
         let (started_at, managed) = store.write(&actor, false, |c| {
             let setting = c.queue_setting()?;
-            if scheduled {
-                if !setting.enabled || c.queue_registration()?.is_none_or(|s| s.pid != pid) {
+            if let Some(drain) = drain {
+                if *drain.borrow()
+                    || !setting.enabled
+                    || c.queue_registration()?.is_none_or(|s| s.pid != pid)
+                {
                     return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
                 }
                 c.clear_queue_retry()?;
@@ -54,6 +63,7 @@ impl<'a> Watch<'a> {
             env,
             actor: actor.clone(),
             managed: Cell::new(managed),
+            drain,
             started_at,
             stop: None,
             worker: None,
@@ -98,8 +108,12 @@ impl<'a> Watch<'a> {
     }
 
     /// Admission also uses this predicate inside the reservation transaction,
-    /// ordered against the stop write rather than just an outer poll.
+    /// ordered against the stop write rather than just an outer poll. A
+    /// server's private drain also closes this boundary without changing intent.
     pub(super) fn admits(&self, c: &trk_core::Ctx<'_>) -> Result<bool> {
+        if self.drain.is_some_and(|drain| *drain.borrow()) {
+            return Ok(false);
+        }
         let setting = c.queue_setting()?;
         if setting.enabled {
             self.managed.set(true);

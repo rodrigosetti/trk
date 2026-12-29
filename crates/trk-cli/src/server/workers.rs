@@ -150,45 +150,66 @@ impl Coordinator {
         Ok(true)
     }
 
-    pub(super) fn poll(&mut self, env: &Env, store: &Store) -> Result<()> {
-        if Instant::now() < self.next {
+    pub(super) fn has_admission(&self) -> bool {
+        self.admission.is_some()
+    }
+
+    pub(super) fn poll(&mut self, env: &Env, store: &Store, drain: &super::Drain) -> Result<()> {
+        if (!drain.stopping() || self.admission.is_none()) && Instant::now() < self.next {
             return Ok(());
         }
         self.next = Instant::now() + Duration::from_secs(1);
         let home = &env.loc.home;
-        if super::client::identity(&home.db)? != self.database {
+        let database = self.database;
+        let same_database = || super::client::identity(&home.db).is_ok_and(|id| id == database);
+        if let Some(mut current) = self.admission.take() {
+            let exit = match current.child.try_wait() {
+                Ok(Some(exit)) => exit,
+                Ok(None) => {
+                    self.admission = Some(current);
+                    if same_database() {
+                        self.acquire(&home.dir)?;
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.admission = Some(current);
+                    return Err(error.into());
+                }
+            };
+            let settled = (|| {
+                if !exit.success() && same_database() {
+                    // Keep the executor's specific diagnostic. Only synthesize one
+                    // for an interrupted admission that didn't record its own.
+                    let setting = store.read(None, |c| c.worker_setting(&current.name))?;
+                    if !setting.last_failure.is_some_and(|f| {
+                        f.at.parse::<jiff::Timestamp>()
+                            .is_ok_and(|at| at >= current.started_at)
+                    }) {
+                        record_failure(
+                            env,
+                            &current.actor,
+                            &current.name,
+                            format!("worker admission exited unexpectedly: {exit}"),
+                            exit.code(),
+                            exit.signal(),
+                        )?;
+                    }
+                }
+                Ok::<_, Error>(())
+            })();
+            drain.worker_finished();
+            settled?;
+        }
+        if drain.stopping() {
+            return Ok(());
+        }
+        if !same_database() {
             self.observation = None;
             return Err(Error::new(Code::InvalidState, "worker database replaced"));
         }
         if !self.acquire(&home.dir)? {
             return Ok(());
-        }
-        if let Some(mut current) = self.admission.take() {
-            let exit = match current.child.try_wait() {
-                Ok(Some(exit)) => exit,
-                result => {
-                    self.admission = Some(current);
-                    return result.map(|_| ()).map_err(Error::from);
-                }
-            };
-            if !exit.success() {
-                // Keep the executor's specific diagnostic. Only synthesize one
-                // for an interrupted admission that didn't record its own.
-                let setting = store.read(None, |c| c.worker_setting(&current.name))?;
-                if !setting.last_failure.is_some_and(|f| {
-                    f.at.parse::<jiff::Timestamp>()
-                        .is_ok_and(|at| at >= current.started_at)
-                }) {
-                    record_failure(
-                        env,
-                        &current.actor,
-                        &current.name,
-                        format!("worker admission exited unexpectedly: {exit}"),
-                        exit.code(),
-                        exit.signal(),
-                    )?;
-                }
-            }
         }
         let workers = store.read(None, |c: &trk_core::Ctx<'_>| c.worker_settings())?;
         let eligible = || workers.iter().filter(|w| w.enabled && !retry_pending(w));
@@ -203,6 +224,9 @@ impl Coordinator {
             .set_by
             .as_deref()
             .ok_or_else(|| Error::new(Code::InvalidState, "enabled worker has no operator"))?;
+        if !drain.admit_worker(&worker.name) {
+            return Ok(());
+        }
         let started_at = jiff::Timestamp::now();
         match launch(&home.dir, actor, &worker.name) {
             Ok(child) => {
@@ -213,14 +237,18 @@ impl Coordinator {
                     started_at,
                 });
             }
-            Err(e) => record_failure(
-                env,
-                actor,
-                &worker.name,
-                format!("could not start worker admission: {e}"),
-                None,
-                None,
-            )?,
+            Err(e) => {
+                let result = record_failure(
+                    env,
+                    actor,
+                    &worker.name,
+                    format!("could not start worker admission: {e}"),
+                    None,
+                    None,
+                );
+                drain.worker_finished();
+                result?;
+            }
         }
         Ok(())
     }

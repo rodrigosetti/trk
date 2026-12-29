@@ -121,6 +121,7 @@ pub(crate) fn serve(
     database: (u64, u64),
     started: &str,
     shutdown: &Receiver<bool>,
+    interrupt: &Arc<AtomicUsize>,
 ) {
     let open = || Store::open_read_only(&loc.home.db, StoreOpts::default());
     while current(loc, database, shutdown) {
@@ -130,7 +131,7 @@ pub(crate) fn serve(
             while active() {
                 if let Some((owner, _lock, mut store)) = activation(loc, &reader, started, active)?
                 {
-                    coordinate(&mut store, &loc.home.dir, owner, active)?;
+                    coordinate(&mut store, loc, database, owner, shutdown, interrupt)?;
                 }
                 thread::sleep(POLL);
             }
@@ -154,7 +155,14 @@ fn log(home: &std::path::Path) -> Result<File> {
 
 // Build the installation catalog on the queue thread. Neither the browser
 // principal nor the caller that happened to start the server is a gate actor.
-fn run(actor: &str, pause: String, no_gc: bool, signal: Arc<AtomicUsize>) -> Result<()> {
+fn run(
+    actor: &str,
+    pause: String,
+    no_gc: bool,
+    signal: Arc<AtomicUsize>,
+    server_signal: Arc<AtomicUsize>,
+    drain: &Receiver<bool>,
+) -> Result<()> {
     let env = Env::installation(&crate::Global {
         actor: Some(actor.to_owned()),
         ..Default::default()
@@ -164,6 +172,7 @@ fn run(actor: &str, pause: String, no_gc: bool, signal: Arc<AtomicUsize>) -> Res
     let mut diagnostics = output.try_clone()?;
     let interrupt = Interrupt {
         signal,
+        server_signal: Some(server_signal),
         handlers: Vec::new(),
     };
     interrupt.check()?;
@@ -184,6 +193,7 @@ fn run(actor: &str, pause: String, no_gc: bool, signal: Arc<AtomicUsize>) -> Res
         WatchRuntime {
             interrupt: &interrupt,
             executable: None,
+            drain: Some(drain),
             output: &mut output,
             diagnostics: &mut diagnostics,
         },
@@ -193,10 +203,14 @@ fn run(actor: &str, pause: String, no_gc: bool, signal: Arc<AtomicUsize>) -> Res
 
 fn coordinate(
     store: &mut Store,
-    home: &std::path::Path,
+    loc: &Location,
+    database: (u64, u64),
     mut owner: QueueSupervisor,
-    current: impl Fn() -> bool,
+    shutdown: &Receiver<bool>,
+    signal: &Arc<AtomicUsize>,
 ) -> Result<()> {
+    let home = &loc.home.dir;
+    let admitting = || current(loc, database, shutdown);
     let (setting, failure) = store.read(None, |c| Ok((c.queue_setting()?, c.queue_failure()?)))?;
     let actor = setting
         .set_by
@@ -215,7 +229,15 @@ fn coordinate(
             .is_some_and(|s| matches(&s, &started_at)))
     };
     let mut tick = |store: &mut Store| -> Result<bool> {
-        if !current() || !store.read(None, active)? {
+        // A drain keeps this registration and its heartbeat alive until
+        // the watch and its reserved gates finish. Only ownership loss cancels.
+        if !loc
+            .home
+            .db
+            .metadata()
+            .is_ok_and(|m| (m.dev(), m.ino()) == database)
+            || !store.read(None, active)?
+        {
             return Ok(false);
         }
         if heartbeat.elapsed() >= interval {
@@ -230,7 +252,7 @@ fn coordinate(
         }
         Ok(true)
     };
-    while tick(store)? && store.read(None, |c| Ok(c.queue_setting()?.enabled))? {
+    while admitting() && tick(store)? && store.read(None, |c| Ok(c.queue_setting()?.enabled))? {
         if retry.is_some_and(|at| at > jiff::Timestamp::now()) {
             thread::sleep(POLL);
             continue;
@@ -238,12 +260,23 @@ fn coordinate(
         let (pause, no_gc) = store.read(None, |c: &trk_core::Ctx<'_>| c.queue_watch_options())?;
         let started = Instant::now();
         let result = thread::scope(|scope| -> Result<_> {
-            let signal = Arc::new(AtomicUsize::new(0));
-            let cancel = signal.clone();
+            // Ownership loss cancels this watch as before. A server force
+            // request also sets this signal, even if the scheduler is in SQLite.
+            let cancel = Arc::new(AtomicUsize::new(0));
+            let watch_signal = Arc::clone(&cancel);
             let actor = &actor;
             let runner = thread::Builder::new()
                 .name("queue-watch".into())
-                .spawn_scoped(scope, move || run(actor, pause, no_gc, signal))?;
+                .spawn_scoped(scope, move || {
+                    run(
+                        actor,
+                        pause,
+                        no_gc,
+                        watch_signal,
+                        Arc::clone(signal),
+                        shutdown,
+                    )
+                })?;
             // Poll independently of a slow handler, launcher or GC. A disabled
             // flag drains reserved work; only force stop revokes the
             // registration and interrupts the verified process group.
@@ -261,7 +294,7 @@ fn coordinate(
                 .unwrap_or_else(|_| Err(Error::new(Code::Internal, "queue watch panicked"))))
         })?;
         let Err(error) = result else { break };
-        if !current() || !store.read(None, |c| Ok(active(c)? && c.queue_setting()?.enabled))? {
+        if !admitting() || !store.read(None, |c| Ok(active(c)? && c.queue_setting()?.enabled))? {
             break;
         }
         let delay = backoff.failed(started.elapsed());
