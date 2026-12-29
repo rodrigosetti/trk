@@ -590,6 +590,7 @@ pub(crate) fn template_command(
         .split_first()
         .ok_or_else(|| invalid("empty launcher template"))?;
     let mut command = Command::new(subst(program, vars));
+    crate::server::drain::launcher_continuation(&mut command);
     if let Some(cwd) = cwd {
         crate::env::clear_git_context(&mut command).current_dir(cwd);
     }

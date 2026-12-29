@@ -10,6 +10,7 @@ use trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS;
 use trk_core::system::hostname;
 
 use crate::env::Env;
+use crate::server::drain::Drain;
 
 const HEARTBEAT: Duration = Duration::from_secs(CHECK_WATCH_HEARTBEAT_SECS);
 
@@ -19,7 +20,7 @@ pub(super) struct Watch<'a> {
     env: &'a Env,
     actor: String,
     managed: Cell<bool>,
-    drain: Option<&'a tokio::sync::watch::Receiver<bool>>,
+    pub(super) drain: Option<&'a Drain>,
     started_at: String,
     stop: Option<mpsc::Sender<()>>,
     worker: Option<JoinHandle<()>>,
@@ -29,7 +30,7 @@ impl<'a> Watch<'a> {
     pub(super) fn register(
         env: &'a Env,
         pause_seconds: i64,
-        drain: Option<&'a tokio::sync::watch::Receiver<bool>>,
+        drain: Option<&'a Drain>,
     ) -> Result<Self> {
         let scheduled = drain.is_some();
         let actor = env.actor()?.to_owned();
@@ -44,7 +45,7 @@ impl<'a> Watch<'a> {
         let (started_at, managed) = store.write(&actor, false, |c| {
             let setting = c.queue_setting()?;
             if let Some(drain) = drain {
-                if *drain.borrow()
+                if drain.stopping()
                     || !setting.enabled
                     || c.queue_registration()?.is_none_or(|s| s.pid != pid)
                 {
@@ -111,7 +112,7 @@ impl<'a> Watch<'a> {
     /// ordered against the stop write rather than just an outer poll. A
     /// server's private drain also closes this boundary without changing intent.
     pub(super) fn admits(&self, c: &trk_core::Ctx<'_>) -> Result<bool> {
-        if self.drain.is_some_and(|drain| *drain.borrow()) {
+        if self.drain.is_some_and(Drain::stopping) {
             return Ok(false);
         }
         let setting = c.queue_setting()?;

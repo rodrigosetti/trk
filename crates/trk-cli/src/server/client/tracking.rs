@@ -131,7 +131,10 @@ pub(in crate::server) fn send_to<T: DeserializeOwned>(
 ) -> Result<T> {
     // Keep the negotiated instance, not the start lock, through long polls.
     client.transition = None;
-    if client.hello.shutdown.is_some() {
+    let continuation = std::env::var(crate::server::drain::CONTINUATION_ENV)
+        .ok()
+        .and_then(|token| Uuid::try_parse(&token).ok());
+    if client.hello.shutdown.is_some() && continuation.is_none() {
         return Err(super::busy_draining());
     }
     let (route, key, body) = match request {
@@ -166,6 +169,7 @@ pub(in crate::server) fn send_to<T: DeserializeOwned>(
             &context,
             None,
             None,
+            continuation,
         )?;
         if let Some(run) = &mut caller.authority {
             if generation.is_none() || (run.generation.is_some() && run.generation != generation) {
@@ -176,7 +180,15 @@ pub(in crate::server) fn send_to<T: DeserializeOwned>(
         if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(incompatible("invalid private session").into());
         }
-        exchange(connect(route)?, route, instance, &body, Some(&token), key)
+        exchange(
+            connect(route)?,
+            route,
+            instance,
+            &body,
+            Some(&token),
+            key,
+            continuation,
+        )
     };
     // Only a transport disconnect is retryable. Keep the original key and
     // exact input; the transaction journal fences duplicate external effects.

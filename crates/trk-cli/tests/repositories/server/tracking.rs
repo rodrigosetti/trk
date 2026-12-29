@@ -233,6 +233,97 @@ fn managed_tracking_does_not_wait_for_dashboard_probes() {
 }
 
 #[test]
+fn shutdown_keeps_control_available_during_a_background_stream_refresh() {
+    let e = writes::setup();
+    managed_fixture(&e, "exit 0");
+    let home = e.root.join("tracker");
+    let config = home.join("config.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("exists = [\"true\"]", "exists = [\"sh\", \"hold-refresh\"]"),
+    )
+    .unwrap();
+    fs::write(
+        home.join("hold-refresh"),
+        "test -f hold-refresh-now || exit 0\n\
+         touch refresh-entered\n\
+         for i in $(seq 300); do\n\
+           test ! -f refresh-released || exit 0\n\
+           sleep 0.025\n\
+         done\nexit 1\n",
+    )
+    .unwrap();
+    let (mut store, _) = writes::managed(&e);
+    store
+        .write("agent:omp:slow-refresh", false, |c| {
+            c.claim(
+                "00002",
+                trk_core::ops::ClaimOpts {
+                    host: trk_core::system::hostname().map(str::to_owned),
+                    terminal: Some("slow".into()),
+                    launcher: Some("shell".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let (mut server, origin) = serve(&e);
+    let session = exchange(&e, &origin, &origin, &code(&e, &origin), 200);
+    let auth = format!(
+        "Authorization: Bearer {}",
+        session["token"].as_str().unwrap()
+    );
+    let mut stream = Stream::subscribe(&e, &origin, &auth, "");
+    stream.event("resync");
+    fs::write(home.join("hold-refresh-now"), "").unwrap();
+    e.trk(
+        &e.root,
+        &["note", "00001", "Trigger a background stream refresh"],
+    );
+    until_shutdown(&mut || home.join("refresh-entered").exists());
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || {
+        let status = e.trk(&e.root, &["server", "status"]);
+        status["shutdown"]["requests"] == 0 && status["shutdown"]["store_jobs"] == 1
+    });
+    assert!(stream.1.0.wait().unwrap().success());
+    assert!(stop.try_wait().unwrap().is_none());
+    let mut force = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || e.trk(&e.root, &["server", "status"])["shutdown"]["force"] == true);
+    assert!(force.try_wait().unwrap().is_none());
+    fs::write(home.join("refresh-released"), "").unwrap();
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running": false})
+    );
+    assert_eq!(
+        data(&force.wait_with_output().unwrap()),
+        json!({"running": false})
+    );
+    assert!(server.0.wait().unwrap().success());
+}
+
+fn until_shutdown(condition: &mut dyn FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
 fn managed_full_preview_reads_committed_state_during_wal_write() {
     let e = writes::setup();
     let (store, run) = writes::managed(&e);
@@ -496,14 +587,17 @@ fn runtime_retries_a_lost_send_receipt_without_delivering_twice() {
 }
 
 #[test]
-fn shutdown_keeps_an_admitted_send_alive_until_its_receipt() {
+fn shutdown_keeps_an_admitted_send_and_its_dependent_cli_alive() {
     let e = Fixture::new();
     let repo = e.init("api", "main");
     worker_catalog(&e, &[&repo], 1);
     let config = repo.join(".trk/config.toml");
     fs::write(&config, fs::read_to_string(&config).unwrap().replace(
         r#"echo "$1" >> deliveries"#,
-        r#"touch send-entered; for i in $(seq 500); do if [ -f send-release ]; then echo "$1" >> deliveries; exit 0; fi; sleep 0.02; done; exit 1"#,
+        &format!(
+            r#"touch send-entered; for i in $(seq 500); do if [ -f send-release ]; then {binary} --json show 00001 > dependent.json && echo "$1" >> deliveries; exit $?; fi; sleep 0.02; done; exit 1"#,
+            binary = env!("CARGO_BIN_EXE_trk"),
+        ),
     )).unwrap();
     e.create(&repo, ".", "Durable send", &["--id", "00001"]);
     let (mut server, _) = serve(&e);
@@ -514,27 +608,31 @@ fn shutdown_keeps_an_admitted_send_alive_until_its_receipt() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let wait_for = |condition: &mut dyn FnMut() -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !condition() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(15));
-        }
-    };
-    wait_for(&mut || repo.join("send-entered").exists());
+    until_shutdown(&mut || repo.join("send-entered").exists());
     let mut stop = e
         .cli(&e.root)
         .args(["server", "stop", "--force"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    wait_for(&mut || {
+    until_shutdown(&mut || {
         let status = e.trk(&e.root, &["server", "status"]);
         status["shutdown"]["force"] == true && status["shutdown"]["store_jobs"] == 1
     });
     assert!(stop.try_wait().unwrap().is_none());
     assert!(server.0.try_wait().unwrap().is_none());
     assert!(!repo.join("deliveries").exists());
+    let unrelated = e
+        .cli(&e.root)
+        .env(
+            "_TRK_SERVER_CONTINUATION",
+            "954c3d56-4e4c-4012-8cd4-87a764f7506e",
+        )
+        .args(["show", "00001"])
+        .output()
+        .unwrap();
+    assert!(!unrelated.status.success());
+    assert_eq!(envelope(&unrelated)["error"]["code"], "busy");
     fs::write(repo.join("send-release"), "").unwrap();
     assert_eq!(
         data(&send.wait_with_output().unwrap())["terminal"],
@@ -546,6 +644,9 @@ fn shutdown_keeps_an_admitted_send_alive_until_its_receipt() {
     );
     assert!(server.0.wait().unwrap().success());
     assert!(!e.root.join("tracker/server/api.sock").exists());
+    let dependent: Value =
+        serde_json::from_slice(&fs::read(repo.join("dependent.json")).unwrap()).unwrap();
+    assert_eq!(dependent["data"]["id"], "00001");
 
     e.trk(&e.root, &["server", "start"]);
     assert_eq!(
@@ -560,6 +661,52 @@ fn shutdown_keeps_an_admitted_send_alive_until_its_receipt() {
         1
     );
     e.trk(&e.root, &["server", "stop"]);
+}
+
+#[test]
+fn stop_waits_for_owner_release_after_a_lost_stop_acknowledgement() {
+    let e = Fixture::new();
+    let (mut owner, _) = serve(&e);
+    let hello = local(&e, "server");
+    e.trk(&e.root, &["server", "stop"]);
+    assert!(owner.0.wait().unwrap().success());
+    let dir = e.root.join("tracker/server");
+    let lock = fs::File::open(&dir).unwrap();
+    lock.try_lock().unwrap();
+    let alias = tempfile::tempdir_in(".").unwrap();
+    symlink(&dir, alias.path().join("s")).unwrap();
+    let path = alias
+        .path()
+        .strip_prefix(std::env::current_dir().unwrap())
+        .unwrap_or(alias.path())
+        .join("s/api.sock");
+    let listener = UnixListener::bind(path).unwrap();
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut client, headers, _) = read_request(listener.accept().unwrap().0);
+    assert!(headers.starts_with("GET /api/v1/server "));
+    write!(client, "HTTP/1.0 200 OK\r\n\r\n{hello}").unwrap();
+    drop(client);
+    let (client, headers, _) = read_request(listener.accept().unwrap().0);
+    assert!(headers.starts_with("POST /api/v1/server/stop/force "));
+    assert_eq!(
+        header(&headers, "If-Match: "),
+        Some(hello["instance"].to_string().as_str())
+    );
+    // Lose the stop receipt and close the listener while ownership is still held.
+    drop(listener);
+    drop(client);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(stop.try_wait().unwrap().is_none());
+    drop(lock);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
 }
 
 #[test]

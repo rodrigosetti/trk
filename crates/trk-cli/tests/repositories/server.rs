@@ -132,6 +132,18 @@ fn singleton_stale_recovery_private_permissions_and_independent_homes() {
     assert_eq!(local(&e, "dashboard")["issues"][0]["title"], "Only here");
     kill_process(Pid::from_child(&restarted.0), Signal::TERM).unwrap();
     assert!(restarted.0.wait().unwrap().success());
+    let mut notice = String::new();
+    restarted
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut notice)
+        .unwrap();
+    assert!(
+        notice.contains("Draining server") && notice.contains("trk server stop --force"),
+        "{notice}"
+    );
     assert!(!socket.exists());
     symlink(e.root.join("tracker/trk.db"), &socket).unwrap();
     assert_eq!(startup(&mut start(&e))["ok"], false);

@@ -4,7 +4,7 @@
 mod auth;
 mod client;
 mod console;
-mod drain;
+pub(crate) mod drain;
 mod log;
 mod reads;
 mod socket;
@@ -40,7 +40,7 @@ use crate::render::{Out, Renderer};
 use auth::Auth;
 use client::{Client, Hello};
 use console::Console;
-use drain::Drain;
+use drain::{CONTINUATION_ENV, Drain};
 use log::{Event, Log};
 
 const CALLER_VARS: &[&str] = &[
@@ -53,6 +53,7 @@ const CALLER_VARS: &[&str] = &[
     "HC_TERMINAL_ID",
     "TRK_AUTHORITY_GENERATION",
     "TRK_NOW",
+    CONTINUATION_ENV,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,8 +298,7 @@ fn serve(
             env.loc.clone(),
             hello.database,
             owner.started_at.clone(),
-            drain.watch(),
-            drain.interrupt(),
+            drain.clone(),
         )
     });
     let (reads, service, serve_requests) = reads::router(env, store, drain.clone(), coordinator);
@@ -309,10 +309,8 @@ fn serve(
         let log = log.as_ref();
         // A gate can take minutes. Never run it on the HTTP runtime or the
         // store/worker dispatch loop. Retain the listener lock through cleanup.
-        let scheduler = queue.map(|(loc, database, started, shutdown, interrupt)| {
-            scope.spawn(move || {
-                crate::check::scheduler::serve(&loc, database, &started, &shutdown, &interrupt);
-            })
+        let scheduler = queue.map(|(loc, database, started, drain)| {
+            scope.spawn(move || crate::check::scheduler::serve(&loc, database, &started, &drain))
         });
         let network = scope.spawn(move || {
             let result = (|| tokio::runtime::Builder::new_current_thread()
@@ -326,11 +324,20 @@ fn serve(
                     let mut hangup = signal(SignalKind::hangup())?;
                     let shutdown = async {
                         tokio::select! {
-                            _ = terminate.recv() => drain.stop(false),
-                            _ = interrupt.recv() => drain.stop(false),
-                            _ = hangup.recv() => drain.stop(false),
-                            () = stopping(drain.watch()) => (),
-                            () = crate::fixture_lifetime::until_ended() => drain.stop(true),
+                            _ = terminate.recv() => (),
+                            _ = interrupt.recv() => (),
+                            _ = hangup.recv() => (),
+                            () = stopping(drain.watch()) => return,
+                            () = crate::fixture_lifetime::until_ended() => {
+                                drain.stop(true);
+                                return;
+                            }
+                        }
+                        drain.stop(false);
+                        let mut stderr = std::io::stderr().lock();
+                        let _ = writeln!(stderr, "Draining server; waiting for admitted work.");
+                        if mode == Mode::Local {
+                            let _ = writeln!(stderr, "To interrupt server-owned gates, run `trk server stop --force` in another terminal.");
                         }
                     };
                     tokio::pin!(shutdown);
@@ -375,13 +382,19 @@ fn serve(
                     };
                     tokio::pin!(servers);
                     tokio::select! {
-                        result = &mut servers => { result?; }
+                        result = &mut servers => {
+                            drain.stop(result.is_err());
+                            result?;
+                        }
                         e = async {
                             match &mut exposure {
                                 Some(serve) => serve.watch().await,
                                 None => std::future::pending().await,
                             }
-                        } => return Err(e),
+                        } => {
+                            drain.stop(true);
+                            return Err(e);
+                        }
                         () = shutdown => {
                             let finished = async {
                                 loop {
@@ -478,6 +491,7 @@ fn routes(auth: &Auth, reads: Router, hello: Hello, drain: &Drain) -> (Router, R
                                 return Err(axum::http::StatusCode::BAD_REQUEST);
                             }
                             state.stop(force);
+                            state.wait_for_gate_reservation().await;
                             Ok(axum::Json(instance))
                         }
                     }),

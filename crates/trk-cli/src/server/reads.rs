@@ -78,6 +78,7 @@ pub(super) fn router(
                 Err(RecvTimeoutError::Disconnected) => {
                     // Also reap an admitted launch on an unexpected network
                     // failure. A disposable fixture has its own process cleanup.
+                    stopping.stop(false);
                     if let Some(workers) = &mut coordinator {
                         while workers.has_admission() && !crate::fixture_lifetime::ended() {
                             if let Err(error) = workers.poll(&reader.env, &reader.store, &stopping)
@@ -97,9 +98,9 @@ pub(super) fn router(
                 {
                     eprintln!("trk worker coordinator: {error}");
                 }
-                if !stopping.stopping()
-                    && reader.changes.receiver_count() > 0
-                    && reader.current().is_err()
+                if reader.changes.receiver_count() > 0
+                    && let Some(job) = stopping.background_job()
+                    && job.with_launcher(|| reader.current().map(|_| ())).is_err()
                 {
                     // End streams on observation failure. Never leave a client
                     // silently following the last successful snapshot.
@@ -280,9 +281,8 @@ impl Service {
         let work = self.drain.job();
         self.requests
             .try_send(Box::new(move |reader| {
-                let _work = work;
                 if !tx.is_closed() {
-                    let _ = tx.send(f(reader));
+                    let _ = tx.send(work.with_launcher(|| f(reader)));
                 }
             }))
             .map_err(|_| busy())?;

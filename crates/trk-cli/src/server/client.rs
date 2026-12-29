@@ -110,7 +110,7 @@ fn request<T: DeserializeOwned>(
     route: &'static str,
     instance: Option<&str>,
 ) -> Result<T> {
-    exchange(stream, route, instance, &[], None, None).map_err(Error::from)
+    exchange(stream, route, instance, &[], None, None, None).map_err(Error::from)
 }
 
 enum ExchangeError {
@@ -181,6 +181,7 @@ fn exchange<T: DeserializeOwned>(
     body: &[u8],
     token: Option<&str>,
     key: Option<Uuid>,
+    continuation: Option<Uuid>,
 ) -> std::result::Result<T, ExchangeError> {
     let io = |operation, kind| ExchangeError::Io {
         route,
@@ -215,6 +216,9 @@ fn exchange<T: DeserializeOwned>(
         }
         if let Some(key) = key {
             write!(stream, "Idempotency-Key: {key}\r\n")?;
+        }
+        if let Some(continuation) = continuation {
+            write!(stream, "{}: {continuation}\r\n", super::drain::CONTINUATION_HEADER)?;
         }
         stream.write_all(b"\r\n")?;
         stream.write_all(body)
@@ -388,7 +392,8 @@ impl Client {
                         check_startup_disconnect(child.as_mut(), &dir, deadline)?;
                         return Err(incompatible("socket without an owner lock"));
                     }
-                    let hello: Hello = match exchange(stream, "server", None, &[], None, None) {
+                    let hello: Hello = match exchange(stream, "server", None, &[], None, None, None)
+                    {
                         Ok(hello) => hello,
                         Err(error) => {
                             if error.disconnected() {
@@ -447,19 +452,18 @@ impl Client {
         } else {
             "server/stop"
         };
-        let stream = match socket::connect(&client.dir) {
-            Ok(stream) => stream,
-            Err(e) if closing(&e) && !socket::locked(&client.dir)? => return Ok(()),
+        let mut unconfirmed = match socket::connect(&client.dir) {
+            Ok(stream) => {
+                match exchange::<String>(stream, route, Some(id), &[], None, None, None) {
+                    Ok(receipt) if receipt == *id => None,
+                    Ok(_) => return Err(incompatible("shutdown owner changed")),
+                    Err(e) if e.disconnected() => Some(Error::from(e)),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Err(e) if closing(&e) => Some(e.into()),
             Err(e) => return Err(e.into()),
         };
-        let receipt: String = match exchange(stream, route, Some(id), &[], None, None) {
-            Ok(receipt) => receipt,
-            Err(e) if e.disconnected() && !socket::locked(&client.dir)? => return Ok(()),
-            Err(e) => return Err(e.into()),
-        };
-        if receipt != *id {
-            return Err(incompatible("shutdown owner changed"));
-        }
         client.transition = None;
 
         let started = Instant::now();
@@ -472,7 +476,7 @@ impl Client {
                 return Ok(());
             }
             let hello: Option<Hello> = match socket::connect(&client.dir) {
-                Ok(stream) => match exchange(stream, "server", None, &[], None, None) {
+                Ok(stream) => match exchange(stream, "server", None, &[], None, None, None) {
                     Ok(hello) => Some(hello),
                     Err(e) if e.disconnected() => None,
                     Err(e) => return Err(e.into()),
@@ -487,6 +491,9 @@ impl Client {
                     return Ok(());
                 }
                 last_seen = Instant::now();
+                if hello.shutdown.as_ref().is_some_and(|p| !force || p.force) {
+                    unconfirmed = None;
+                }
                 if pretty && let Some(progress) = &hello.shutdown {
                     let work = DrainWork::read(store.as_ref(), progress);
                     let changed = previous.as_ref() != Some(&work);
@@ -511,7 +518,15 @@ impl Client {
                         previous = Some(work);
                     }
                 }
-            } else if last_seen.elapsed() >= TIMEOUT {
+            }
+            if started.elapsed() >= TIMEOUT
+                && let Some(error) = unconfirmed.take()
+            {
+                // A lost acknowledgement may simply race another stop. Bound
+                // observation of retirement; do not send a second request.
+                return Err(error);
+            }
+            if last_seen.elapsed() >= TIMEOUT {
                 // Bound loss of private control, not the duration of a drain.
                 pause(last_seen + TIMEOUT)?;
             }

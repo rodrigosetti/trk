@@ -19,6 +19,7 @@ use trk_core::{Code, Error, Result, Store};
 use uuid::Uuid;
 
 use super::auth::Failure;
+use super::drain::CONTINUATION_ENV;
 use crate::commands::tracking::execute;
 
 #[derive(Serialize, Deserialize)]
@@ -56,12 +57,15 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
     home: &TrackerHome,
     caller: &Caller,
     request: &Request,
-    owner: Option<u32>,
+    owner: Option<(u32, Uuid)>,
 ) -> Result<T> {
     let mut command = Command::new(std::env::current_exe()?);
     crate::env::clear_git_context(&mut command);
     for key in super::CALLER_VARS {
         command.env_remove(key);
+    }
+    if let Some((_, continuation)) = owner {
+        command.env(CONTINUATION_ENV, continuation.to_string());
     }
     // A launched session supervisor opens its own store to confirm and
     // renew the claim. It must use the dispatcher's explicit clock, not
@@ -88,7 +92,7 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
     let input = serde_json::to_vec(&(
         super::client::PROTOCOL,
         env!("TRK_VERSION"),
-        owner,
+        owner.map(|(pid, _)| pid),
         caller,
         request,
     ))?;
@@ -247,6 +251,7 @@ pub(crate) struct Grant {
 
 async fn session(
     State(sessions): State<Sessions>,
+    Extension(drain): Extension<super::Drain>,
     Json(mut caller): Json<Caller>,
 ) -> Result<Json<Grant>, Failure> {
     // The next CLI invocation follows a wake. An already-issued credential
@@ -257,8 +262,10 @@ async fn session(
     if let Some(run) = &mut caller.authority {
         if run.generation.is_none() {
             let id = run.run_id.clone();
+            let job = drain.job();
             run.generation = Some(
                 tokio::task::spawn_blocking(move || {
+                    let _job = job;
                     sessions
                         .authority
                         .lock()
@@ -289,6 +296,7 @@ async fn call(
     // Do not block the shared dashboard cursor on Git, SQLite locks, or a
     // launcher that can itself invoke a tracking command during delivery.
     let work = drain.job();
+    let drain = drain.clone();
     tokio::task::spawn_blocking(move || {
         let _work = work;
         let result = if matches!(
@@ -299,8 +307,15 @@ async fn call(
                     ..
                 }
         ) {
-            crate::env::installed_home()
-                .and_then(|home| isolated(&home, &caller, &request, Some(std::process::id())))
+            let continuation = drain.continuation();
+            crate::env::installed_home().and_then(|home| {
+                isolated(
+                    &home,
+                    &caller,
+                    &request,
+                    Some((std::process::id(), continuation.token())),
+                )
+            })
         } else {
             crate::env::Env::installation(&crate::Global::default())
                 .and_then(|env| execute(env, caller, request, false))

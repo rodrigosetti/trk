@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tokio::sync::watch::Receiver;
 use trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS;
 use trk_core::queue::{QueueFailure, QueueSupervisor};
 use trk_core::system::hostname;
@@ -18,6 +17,7 @@ use trk_core::{Code, Error, Result, Store, StoreOpts};
 use super::{CheckArgs, Interrupt, WatchRuntime, lifecycle, watch_loop};
 use crate::env::{Env, Location};
 use crate::render::{Format, Renderer};
+use crate::server::drain::Drain;
 
 const POLL: Duration = Duration::from_millis(250);
 const STABLE: Duration = Duration::from_secs(300);
@@ -38,9 +38,8 @@ impl Backoff {
     }
 }
 
-fn current(loc: &Location, database: (u64, u64), shutdown: &Receiver<bool>) -> bool {
-    shutdown.has_changed().is_ok()
-        && !*shutdown.borrow()
+fn current(loc: &Location, database: (u64, u64), drain: &Drain) -> bool {
+    !drain.stopping()
         && loc
             .home
             .db
@@ -116,22 +115,16 @@ fn activation(
     Ok(registered.then_some((owner, lock, store)))
 }
 
-pub(crate) fn serve(
-    loc: &Location,
-    database: (u64, u64),
-    started: &str,
-    shutdown: &Receiver<bool>,
-    interrupt: &Arc<AtomicUsize>,
-) {
+pub(crate) fn serve(loc: &Location, database: (u64, u64), started: &str, drain: &Drain) {
     let open = || Store::open_read_only(&loc.home.db, StoreOpts::default());
-    while current(loc, database, shutdown) {
+    while current(loc, database, drain) {
         let result = (|| -> Result<()> {
             let reader = open()?;
-            let active = || current(loc, database, shutdown);
+            let active = || current(loc, database, drain);
             while active() {
                 if let Some((owner, _lock, mut store)) = activation(loc, &reader, started, active)?
                 {
-                    coordinate(&mut store, loc, database, owner, shutdown, interrupt)?;
+                    coordinate(&mut store, loc, database, owner, drain)?;
                 }
                 thread::sleep(POLL);
             }
@@ -160,8 +153,7 @@ fn run(
     pause: String,
     no_gc: bool,
     signal: Arc<AtomicUsize>,
-    server_signal: Arc<AtomicUsize>,
-    drain: &Receiver<bool>,
+    drain: &Drain,
 ) -> Result<()> {
     let env = Env::installation(&crate::Global {
         actor: Some(actor.to_owned()),
@@ -172,7 +164,7 @@ fn run(
     let mut diagnostics = output.try_clone()?;
     let interrupt = Interrupt {
         signal,
-        server_signal: Some(server_signal),
+        server_signal: Some(drain.interrupt()),
         handlers: Vec::new(),
     };
     interrupt.check()?;
@@ -206,11 +198,10 @@ fn coordinate(
     loc: &Location,
     database: (u64, u64),
     mut owner: QueueSupervisor,
-    shutdown: &Receiver<bool>,
-    signal: &Arc<AtomicUsize>,
+    drain: &Drain,
 ) -> Result<()> {
     let home = &loc.home.dir;
-    let admitting = || current(loc, database, shutdown);
+    let admitting = || current(loc, database, drain);
     let (setting, failure) = store.read(None, |c| Ok((c.queue_setting()?, c.queue_failure()?)))?;
     let actor = setting
         .set_by
@@ -267,16 +258,7 @@ fn coordinate(
             let actor = &actor;
             let runner = thread::Builder::new()
                 .name("queue-watch".into())
-                .spawn_scoped(scope, move || {
-                    run(
-                        actor,
-                        pause,
-                        no_gc,
-                        watch_signal,
-                        Arc::clone(signal),
-                        shutdown,
-                    )
-                })?;
+                .spawn_scoped(scope, move || run(actor, pause, no_gc, watch_signal, drain))?;
             // Poll independently of a slow handler, launcher or GC. A disabled
             // flag drains reserved work; only force stop revokes the
             // registration and interrupts the verified process group.

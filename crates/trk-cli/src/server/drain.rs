@@ -1,4 +1,7 @@
 //! In-memory admission fence. Server shutdown never changes saved intent.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -10,13 +13,36 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+use uuid::Uuid;
 
 pub(super) const IDENTITY: &str = "/api/v1/server";
 pub(super) const STOP: &str = "/api/v1/server/stop";
 pub(super) const FORCE: &str = "/api/v1/server/stop/force";
+pub(super) const CONTINUATION_HEADER: &str = "Trk-Continuation";
+pub(super) const CONTINUATION_ENV: &str = "_TRK_SERVER_CONTINUATION";
+
+struct LauncherScope {
+    drain: Drain,
+    continuation: Option<Continuation>,
+}
+
+thread_local! {
+    static LAUNCHER_SCOPE: RefCell<Option<LauncherScope>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn launcher_continuation(command: &mut Command) {
+    LAUNCHER_SCOPE.with_borrow_mut(|scope| {
+        if let Some(scope) = scope {
+            let child = scope
+                .continuation
+                .get_or_insert_with(|| scope.drain.continuation());
+            command.env(CONTINUATION_ENV, child.token.to_string());
+        }
+    });
+}
 
 #[derive(Clone)]
-pub(super) struct Drain(Arc<StateInner>);
+pub(crate) struct Drain(Arc<StateInner>);
 
 struct StateInner {
     stopping: watch::Sender<bool>,
@@ -24,6 +50,8 @@ struct StateInner {
     requests: AtomicUsize,
     jobs: AtomicUsize,
     worker: Mutex<Option<String>>,
+    gate_reservation: tokio::sync::Mutex<()>,
+    continuations: Mutex<HashMap<Uuid, watch::Receiver<bool>>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -43,6 +71,8 @@ impl Drain {
             requests: AtomicUsize::new(0),
             jobs: AtomicUsize::new(0),
             worker: Mutex::new(None),
+            gate_reservation: tokio::sync::Mutex::new(()),
+            continuations: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -50,7 +80,7 @@ impl Drain {
         self.0.stopping.subscribe()
     }
 
-    pub(super) fn interrupt(&self) -> Arc<AtomicUsize> {
+    pub(crate) fn interrupt(&self) -> Arc<AtomicUsize> {
         self.0.interrupt.clone()
     }
 
@@ -66,8 +96,69 @@ impl Drain {
         });
     }
 
-    pub(super) fn stopping(&self) -> bool {
+    pub(crate) fn stopping(&self) -> bool {
         *self.0.stopping.borrow()
+    }
+
+    /// The scheduler takes this inside its write transaction and holds it
+    /// through commit. No wait for SQLite's writer lock holds up the stop ack.
+    pub(crate) fn reserve_gate(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.gate_reservation.blocking_lock()
+    }
+
+    pub(super) async fn wait_for_gate_reservation(&self) {
+        drop(self.0.gate_reservation.lock().await);
+    }
+
+    pub(super) fn continuation(&self) -> Continuation {
+        let token = Uuid::new_v4();
+        let (retire, alive) = watch::channel(false);
+        self.0
+            .continuations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(token, alive);
+        Continuation {
+            drain: self.clone(),
+            token,
+            _retire: retire,
+        }
+    }
+
+    pub(crate) fn with_launcher<T>(&self, run: impl FnOnce() -> T) -> T {
+        struct Restore(Option<LauncherScope>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                LAUNCHER_SCOPE.replace(self.0.take());
+            }
+        }
+        let _restore = Restore(LAUNCHER_SCOPE.replace(Some(LauncherScope {
+            drain: self.clone(),
+            continuation: None,
+        })));
+        run()
+    }
+
+    fn dependent(&self, req: &Request, browser: bool) -> Option<watch::Receiver<bool>> {
+        if browser
+            || req.method() != Method::POST
+            || !matches!(
+                req.uri().path(),
+                "/api/v1/tracking/session" | "/api/v1/tracking/read" | "/api/v1/tracking/write"
+            )
+        {
+            return None;
+        }
+        let token: Uuid = super::auth::single(req.headers(), CONTINUATION_HEADER)
+            .ok()??
+            .parse()
+            .ok()?;
+        self.0
+            .continuations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&token)
+            .cloned()
     }
 
     pub(super) fn admit_worker(&self, name: &str) -> bool {
@@ -111,6 +202,11 @@ impl Drain {
         Work::new(self, false)
     }
 
+    pub(super) fn background_job(&self) -> Option<Work> {
+        let stopping = self.0.stopping.borrow();
+        (!*stopping).then(|| self.job())
+    }
+
     pub(super) fn progress(&self) -> Progress {
         Progress {
             pid: std::process::id(),
@@ -127,6 +223,32 @@ impl Drain {
     }
 }
 
+/// An already admitted, server-owned task may need its host launcher to make
+/// a dependent tracking call. This authorizes intake only, never attribution
+/// or a private grant. Retiring the task also cancels incomplete uploads.
+pub(super) struct Continuation {
+    drain: Drain,
+    token: Uuid,
+    _retire: watch::Sender<bool>,
+}
+
+impl Continuation {
+    pub(super) fn token(&self) -> Uuid {
+        self.token
+    }
+}
+
+impl Drop for Continuation {
+    fn drop(&mut self) {
+        self.drain
+            .0
+            .continuations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.token);
+    }
+}
+
 pub(super) struct Work {
     drain: Drain,
     request: bool,
@@ -140,6 +262,10 @@ impl Work {
         };
         work.counter().fetch_add(1, Ordering::Relaxed);
         work
+    }
+
+    pub(super) fn with_launcher<T>(&self, run: impl FnOnce() -> T) -> T {
+        self.drain.with_launcher(run)
     }
 
     fn counter(&self) -> &AtomicUsize {
@@ -170,7 +296,8 @@ pub(super) async fn intake(
     {
         return next.run(req).await;
     }
-    if drain.stopping() {
+    let dependent = drain.dependent(&req, browser);
+    if drain.stopping() && dependent.is_none() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let _work = drain.request();
@@ -182,7 +309,10 @@ pub(super) async fn intake(
         body
     } else {
         Body::from_stream(stream::unfold(
-            Some((body.into_data_stream(), drain.watch())),
+            Some((
+                body.into_data_stream(),
+                dependent.unwrap_or_else(|| drain.watch()),
+            )),
             |state| async {
                 let (mut body, mut shutdown) = state?;
                 let item = tokio::select! {

@@ -1541,7 +1541,7 @@ pub(crate) fn check(
 struct WatchRuntime<'a> {
     interrupt: &'a Interrupt,
     executable: Option<&'a Executable>,
-    drain: Option<&'a tokio::sync::watch::Receiver<bool>>,
+    drain: Option<&'a crate::server::drain::Drain>,
     output: &'a mut dyn Write,
     diagnostics: &'a mut dyn Write,
 }

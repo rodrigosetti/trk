@@ -83,6 +83,7 @@ struct Admission {
     actor: String,
     child: Child,
     started_at: jiff::Timestamp,
+    _continuation: super::drain::Continuation,
 }
 
 // Run only nonblocking child observation on the store loop. The short-lived
@@ -228,13 +229,15 @@ impl Coordinator {
             return Ok(());
         }
         let started_at = jiff::Timestamp::now();
-        match launch(&home.dir, actor, &worker.name) {
+        let continuation = drain.continuation();
+        match launch(&home.dir, actor, &worker.name, continuation.token()) {
             Ok(child) => {
                 self.admission = Some(Admission {
                     name: worker.name.clone(),
                     actor: actor.into(),
                     child,
                     started_at,
+                    _continuation: continuation,
                 });
             }
             Err(e) => {
@@ -269,7 +272,12 @@ impl Drop for Coordinator {
     }
 }
 
-fn launch(home: &Path, actor: &str, name: &str) -> std::io::Result<Child> {
+fn launch(
+    home: &Path,
+    actor: &str,
+    name: &str,
+    continuation: uuid::Uuid,
+) -> std::io::Result<Child> {
     lifecycle::bound_log(home)?;
     let log = OpenOptions::new()
         .create(true)
@@ -283,6 +291,7 @@ fn launch(home: &Path, actor: &str, name: &str) -> std::io::Result<Child> {
         .process_group(0)
         .args(["--as", actor, "--format", "pretty", "worker", "admit", name])
         .env("TRK_HOME", home)
+        .env(super::drain::CONTINUATION_ENV, continuation.to_string())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
