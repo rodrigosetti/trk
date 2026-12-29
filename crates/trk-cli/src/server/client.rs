@@ -406,6 +406,9 @@ impl Client {
                         }
                     };
                     hello.check(home, mode, env)?;
+                    if start && hello.shutdown.is_some() {
+                        return Err(busy_draining());
+                    }
                     return Ok(Some(Self {
                         dir,
                         hello,

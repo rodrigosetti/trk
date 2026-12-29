@@ -1301,6 +1301,58 @@ fn server_shutdown_drains_parallel_gates_and_requests_without_refill() {
     e.ok(&["server", "stop"]);
 }
 
+#[test]
+fn server_shutdown_drains_trusted_handler_and_its_wake_launcher() {
+    let e = Env::new();
+    let id = e.create(&["Wake through the admitted gate"]);
+    e.claim_gate(&id);
+    let binary = assert_cmd::cargo::cargo_bin("trk");
+    let wake = e.repo().join("wake-record");
+    e.configure(|config| {
+        config["launcher"]["profiles"]["gate-fixture"] = toml::Value::try_from(json!({
+            "exists": ["true"],
+            "send": ["sh", "-c", "\"$1\" --json show \"$2\" > \"$3\" && echo once >> \"$4\"",
+                "wake", binary, id, e.repo().join("wake-read.json"), wake],
+        }))
+        .unwrap();
+    });
+    e.wait_gate(
+        &id,
+        &format!(
+            "touch \"$TRK_REPO/started\"; \
+         while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done; \
+         '{}' --json show \"$TRK_ISSUE\" > \"$TRK_REPO/handler-read.json\"",
+            binary.display(),
+        ),
+        &[],
+    );
+    queue_enabled(&e, true);
+    e.ok(&["server", "start"]);
+    check_wait_until("trusted handler entering", || {
+        e.repo().join("started").exists()
+    });
+    let mut stop = queue_stop_client(&e, false);
+    check_wait_until("graceful stop before handler reentry", || {
+        e.ok(&["server", "status"])["shutdown"]["force"] == false
+    });
+    std::fs::write(e.repo().join("release"), "").unwrap();
+    assert_eq!(stop_receipt(&mut stop), json!({"running":false}));
+    assert!(!e.trk_dir().join("server/api.sock").exists());
+    for name in ["handler-read.json", "wake-read.json"] {
+        let output: Value =
+            serde_json::from_slice(&std::fs::read(e.repo().join(name)).unwrap()).unwrap();
+        assert_eq!(output["data"]["id"], id, "{name}: {output}");
+    }
+    assert_eq!(std::fs::read_to_string(wake).unwrap(), "once\n");
+    let store = trk_core::Store::open_read_only(
+        &e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    let restored = store.read(None, |c| c.issue(&id)).unwrap();
+    assert_eq!(restored.state, trk_core::model::State::Claimed);
+}
+
 fn queue_stop_client(e: &Env, force: bool) -> QueueCommand {
     let mut command = e.std_cmd();
     command.args(["--json", "server", "stop"]);

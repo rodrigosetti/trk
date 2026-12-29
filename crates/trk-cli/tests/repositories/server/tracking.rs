@@ -664,6 +664,53 @@ fn shutdown_keeps_an_admitted_send_and_its_dependent_cli_alive() {
 }
 
 #[test]
+fn explicit_start_refuses_a_drain_that_begins_after_its_preflight() {
+    let e = Fixture::new();
+    let (server, _) = serve(&e);
+    let mut draining = local(&e, "server");
+    draining["shutdown"] = json!({
+        "pid": server.0.id(), "force": false, "requests": 1, "jobs": 1, "worker": null,
+    });
+    let (_alias, listener, original) = intercept(&e);
+    let start = e
+        .cli(&e.root)
+        .args(["server", "start"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for (expected, inject_drain) in [
+        ("GET /api/v1/server ", false),
+        ("POST /api/v1/tracking/session ", false),
+        ("POST /api/v1/tracking/read ", false),
+        ("GET /api/v1/server ", true),
+    ] {
+        let mut client = None;
+        until_shutdown(&mut || {
+            if let Ok((stream, _)) = listener.accept() {
+                client = Some(stream);
+            }
+            client.is_some()
+        });
+        let (mut client, headers, body) = read_request(client.unwrap());
+        assert!(headers.starts_with(expected), "{headers}");
+        if inject_drain {
+            // The preflight already succeeded. This is the hello for the
+            // actual startup negotiation, which must refuse the same owner.
+            write!(client, "HTTP/1.0 200 OK\r\n\r\n{draining}").unwrap();
+        } else {
+            client
+                .write_all(&forward(&original, &headers, &body))
+                .unwrap();
+        }
+    }
+    drop(listener);
+    let output = start.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(envelope(&output)["error"]["code"], "busy");
+    fs::rename(&original, original.with_file_name("api.sock")).unwrap();
+}
+
+#[test]
 fn stop_waits_for_owner_release_after_a_lost_stop_acknowledgement() {
     let e = Fixture::new();
     let (mut owner, _) = serve(&e);

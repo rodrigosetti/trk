@@ -198,6 +198,17 @@ fn execute(
     }
 }
 
+fn handler_environment(command: &mut Command, env: &Env, scripted: bool) {
+    if scripted {
+        // The fixed operator transport and result mapper receive no inherited
+        // credentials, tracker authority, home or agent environment.
+        command.env_clear().env("PATH", "/usr/bin:/bin");
+    } else {
+        crate::env::clear_git_context(command).env("TRK_HOME", &env.loc.home.dir);
+        crate::server::drain::launcher_continuation(command);
+    }
+}
+
 fn invoke(
     context: &Attempt<'_>,
     lock: &mut Lock<'_>,
@@ -320,13 +331,7 @@ fn invoke(
         .stdout(OwnedFd::from(out)).stderr(OwnedFd::from(err))
         .env_remove("TRK_ACTOR").env_remove("TRK_RUN_ID")
         .env_remove("TRK_AUTHORITY_GENERATION").process_group(0);
-    if scripted {
-        // The fixed operator transport, and the script-result mapper, receive no
-        // inherited credentials, tracker authority, home or agent environment.
-        command.env_clear().env("PATH", "/usr/bin:/bin");
-    } else {
-        crate::env::clear_git_context(&mut command).env("TRK_HOME", &env.loc.home.dir);
-    }
+    handler_environment(&mut command, env, scripted);
     interrupt.check()?;
     let authorized = lock.start_checked(&mut command, attempt, deadline, interrupt)?;
     drop(command);
