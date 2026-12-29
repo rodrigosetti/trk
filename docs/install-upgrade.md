@@ -1209,10 +1209,13 @@ resources first; the manual steps below are for other channels and recovery.
    then `trk server status --json`, or Ctrl-C for the first dashboard).
    With a binary that supports graceful stop, wait for the final stopped
    receipt. If a server-owned check must be interrupted, use
-   `trk server stop --force` from another terminal and reconcile its outcome
-   before continuing. Stop preserves saved automation intent, not offline
-   mode: even `show`, `list`, `ready`, `whoami` and dashboard snapshots can
-   start a server again. Do not run ordinary reads in the offline window.
+   `trk server stop --force` from another terminal. A stopped receipt does
+   not roll back a Git publication that already happened. If the branch moved
+   but the gate did not record its result, resolve that publication with the
+   original version before replacing the binary. Stop preserves saved
+   automation intent, not offline mode: even `show`, `list`, `ready`, `whoami`
+   and dashboard snapshots can start a server again. Do not run ordinary reads
+   in the offline window.
 4. Back up the **entire home** and matching executable or release package.
    Use a new private directory outside the tracker. For example, after shutdown,
    with the old `trk` on `PATH` and `tracker` set to the verified absolute home:
