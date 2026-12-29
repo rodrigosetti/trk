@@ -11,12 +11,13 @@ or `--target-dir` at the primary checkout. Seed-dependent tests materialize the
 installer's embedded defaults in temporary directories, so their binaries also
 work after the checkout they were compiled in has been removed.
 
-GitHub Actions runs the workspace tests, lint and web console checks on
-`ubuntu-latest` and `macos-latest` for pushes and pull requests. The Rust matrix
-covers both the minimum supported Rust version (MSRV), read from
-`workspace.package.rust-version` in `Cargo.toml`, and current stable. The
-Linux stable job also exercises the embedded dashboard in Chrome using the
-newly built CLI and disposable tracker homes.
+For pushes and pull requests, CI runs the workspace tests, lint and web console
+checks on `ubuntu-latest` only. The Rust matrix covers both the minimum
+supported Rust version (MSRV), read from `workspace.package.rust-version` in
+`Cargo.toml`, and current stable. The stable job also exercises the embedded
+dashboard in Chrome using the newly built CLI and disposable tracker homes.
+GitHub-hosted macOS runs are reserved for native release trials on `v*` tag
+pushes and manual release validation.
 
 ### Rust safety and documentation
 
@@ -39,8 +40,9 @@ CI also runs the pure identity and model tests under Miri. With nightly and its
 cargo +nightly miri test --locked -p trk-core --lib -- model::tests:: identity::tests::
 ```
 
-Keep that selection nonempty. SQLite, subprocess, signal and terminal behavior
-need the native workspace tests on Linux and macOS.
+Keep that selection nonempty. Run the native workspace tests locally on macOS
+when changing platform-sensitive behavior such as SQLite, subprocesses,
+signals or terminals; routine CI runs those tests on Linux.
 
 ### Web console
 
@@ -369,13 +371,12 @@ publish job. A failed target prevents publication.
 
 ### Exercising releases without publishing
 
-Push an issue branch that changes the release workflow, its Python helpers or
-the standard bundle: **Release archives** runs both native packaged trials and
-uploads the same `release-assets` Actions artifact, but skips publishing. No tag is needed.
-After the workflow is on `main`, **Actions → Release archives → Run workflow**
-also supports a dry run on a selected branch. Leave `tag` empty while preparing
-**Unreleased** changes. A tag requires promoted version notes. Even a manual run on an
-existing tag cannot publish. For exact-candidate evidence, push the committed
+Branch pushes do not start **Release archives**, even when release scripts,
+bundles or web assets change. After the workflow is on `main`, use
+**Actions → Release archives → Run workflow** to validate a selected branch
+or tag. Leave `tag` empty on a branch while preparing **Unreleased** changes.
+Validation against a tag requires promoted version notes. Even a manual run on
+an existing tag cannot publish. For exact-candidate evidence, push the committed
 issue branch and dispatch with `gh workflow run release.yml --ref trk/04kq7`,
 substituting your actual branch name.
 Record the run URL and verify its `headSha` equals the full candidate commit;
