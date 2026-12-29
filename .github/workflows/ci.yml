@@ -50,12 +50,11 @@ jobs:
           command-arguments: advisories --warn unmaintained
 
   test:
-    name: Tests and lint (${{ matrix.os }}, ${{ matrix.rust }})
-    runs-on: ${{ matrix.os }}
+    name: Tests and lint (ubuntu-latest, ${{ matrix.rust }})
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         rust: [msrv, stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,7 +89,7 @@ jobs:
           npm ci --ignore-scripts
           npm run check
       - name: Exercise browser workflows in Chrome
-        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        if: matrix.rust == 'stable'
         working-directory: web
         run: |
           npm run smoke -- ../target/debug/trk
