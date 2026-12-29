@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Routine GitHub CI runs on Linux only. Validate both native release archives with a manual run; only a `v*` tag push can publish them after both trials and assembly succeed.
 - Issue mutations print a one-line outcome receipt by default. Use `--full`
   for issue details; read commands and JSON output are unchanged.
 

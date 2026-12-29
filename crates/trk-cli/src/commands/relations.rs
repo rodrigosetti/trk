@@ -54,11 +54,17 @@ pub(super) fn run(env: &Env, cmd: Cmd, renderer: &Renderer) -> Result<Out> {
 fn dependency(env: &Env, args: DepArgs, add: bool, renderer: &Renderer) -> Result<Out> {
     let full = args.full;
     let outgoing = args.blocks.is_some();
-    let (blocker, blocked) = args.endpoints()?;
+    let (blocker, dependent) = args.endpoints()?;
     let change = if add {
-        Change::DepAdd { blocker, blocked }
+        Change::DepAdd {
+            blocker,
+            blocked: dependent,
+        }
     } else {
-        Change::DepRemove { blocker, blocked }
+        Change::DepRemove {
+            blocker,
+            blocked: dependent,
+        }
     };
     let data = server::write(env, change, false)?;
     let added = !add || bool::deserialize(&data["added"])?;

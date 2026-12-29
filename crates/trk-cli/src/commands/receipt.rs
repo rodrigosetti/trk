@@ -9,16 +9,16 @@ use crate::server;
 
 #[derive(Clone, Copy)]
 pub(super) struct Receipt<'a> {
-    pub renderer: &'a Renderer,
-    pub full: bool,
+    pub(super) renderer: &'a Renderer,
+    pub(super) full: bool,
 }
 
 impl Receipt<'_> {
-    pub fn pretty(self) -> bool {
+    pub(super) fn pretty(self) -> bool {
         self.renderer.format == Format::Pretty
     }
 
-    pub fn issue(self, data: Value, action: &str, outcome: &str) -> Out {
+    pub(super) fn issue(self, data: Value, action: &str, outcome: &str) -> Out {
         if !self.pretty() {
             return Out::Data(data);
         }
@@ -26,7 +26,7 @@ impl Receipt<'_> {
         Out::Text(text, data)
     }
 
-    pub fn text(self, issue: &Value, action: &str, outcome: &str) -> String {
+    pub(super) fn text(self, issue: &Value, action: &str, outcome: &str) -> String {
         let id = issue["id"].as_str().unwrap_or_default();
         let mut text = self.line(id, issue["title"].as_str(), action, outcome);
         if self.full {
@@ -38,7 +38,14 @@ impl Receipt<'_> {
 
     /// The mutation is already committed. A display lookup cannot turn it into
     /// a failed command or change the machine-readable response.
-    pub fn related(self, env: &Env, data: Value, id: &str, action: &str, outcome: &str) -> Out {
+    pub(super) fn related(
+        self,
+        env: &Env,
+        data: Value,
+        id: &str,
+        action: &str,
+        outcome: &str,
+    ) -> Out {
         if !self.pretty() {
             return Out::Data(data);
         }
@@ -76,8 +83,9 @@ fn single_line(text: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn lease(claim: &Value) -> Cow<'_, str> {
-    claim["lease_until"].as_str().map_or_else(
-        || Cow::Borrowed("no lease expiry"),
-        |until| Cow::Owned(format!("lease until {until}")),
-    )
+    claim["lease_until"]
+        .as_str()
+        .map_or(Cow::Borrowed("no lease expiry"), |until| {
+            Cow::Owned(format!("lease until {until}"))
+        })
 }
