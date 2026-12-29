@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Routine GitHub CI runs on Linux only. Validate both native release archives with a manual run; only a `v*` tag push can publish them after both trials and assembly succeed.
+- Native release rehearsals wait for the dashboard to show the new worker slot owner before testing Pause. A normal slot handoff no longer fails the rehearsal with a stale review.
 
 ## 1.0.0
 
