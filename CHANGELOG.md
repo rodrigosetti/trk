@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.0.0
+
+First stable per-user release. There is no intervening 0.2 release. The storage and CLI cutover is incompatible with the `v0.1.0` project tracker. Keep the old binary and data together: import project databases offline, and drain and back up existing per-user homes before upgrading. SQLite 31 is a one-way upgrade from 30; rollback requires the matching old binary and a verified backup, not an in-place downgrade. Follow the [installation and upgrade guide](https://rodrigosetti.github.io/trk/install-upgrade.html) before replacing a binary.
+
 - A direct human reply in the original waiting chat can resume manual, timer, prerequisite and completion waits, including `pr-merged`. This supersedes the wait without satisfying a gate or authorizing landing. `[wait] chat_resume` is deprecated: remove explicit `true`; keep `false` to retain the existing human CLI-only opt-out.
 - Initialize once with `trk install` from any directory. `~/.trk` (or `TRK_HOME`) owns the database, settings and runtime files. Shared agent guidance defaults to `~/.agents/skills/trk`. No upward discovery, `TRK_DIR`, `--dir` or checkout registration.
 - Issue IDs are exact strings such as `04kq7`; retain leading zeroes. Use `#04kq7` in notes, `04kq7` on the CLI, `trk/04kq7` for a new issue branch. Translate old IDs with `trk import lookup OLD_ID --source TOKEN`, never by stripping a prefix.

@@ -1,0 +1,64 @@
+# In the primary's .trk/config.toml import project = "../bundles/trk/bundle.toml"
+# alongside std and select use = "project.compositions.github".
+schema = 2
+
+[imports]
+std = "builtin:standard@1"
+
+[exports.compositions]
+github = "compositions.github"
+
+[exports.gates]
+pr-merged = "gates.pr-merged"
+
+[compositions.github]
+extends = "std.compositions.github"
+description = "trk repository changes via human-merged GitHub PRs"
+
+# Routes replace the whole map. Preserve standard non-branch roles and keep
+# the old workflow identity bound to local delivery for already launched runs.
+[compositions.github.routes]
+change = { agent = "std.agents.implementer", workflow = "workflows.reviewed_change" }
+feature = { agent = "std.agents.implementer", workflow = "workflows.reviewed_change" }
+bug = { agent = "std.agents.implementer", workflow = "workflows.reviewed_change" }
+refactor = { agent = "std.agents.implementer", workflow = "workflows.reviewed_change" }
+optimization = { agent = "std.agents.implementer", workflow = "workflows.reviewed_change" }
+performance = { agent = "std.agents.implementer", workflow = "workflows.reviewed_change" }
+cleanup = { agent = "std.agents.implementer", workflow = "workflows.reviewed_change" }
+research = { agent = "std.agents.researcher", workflow = "std.workflows.notes" }
+plan = { agent = "std.agents.planner", workflow = "std.workflows.notes" }
+ops = { agent = "std.agents.operator", workflow = "std.workflows.service_operation" }
+trk_config = { agent = "std.agents.trk_config", workflow = "std.workflows.project_configuration" }
+
+[workflows.reviewed_change]
+extends = "std.workflows.repository_change"
+
+[compositions.github.bindings.landing]
+"std.workflows.repository_change" = "std.landings.local_merge"
+"workflows.reviewed_change" = "landings.reviewed_pr"
+
+[landings.reviewed_pr]
+extends = "std.landings.github_pr"
+gate = "gates.pr-merged"
+append_guidance = ["prompts.version", "prompts.copilot"]
+
+[prompts.version]
+source = "file"
+path = "version.md.j2"
+
+[prompts.copilot]
+source = "file"
+path = "copilot.md.j2"
+
+[gates.pr-merged]
+extends = "std.gates.pr-merged"
+description = "Observe the bound PR and flag unresolved Copilot review threads; human merge only"
+interval = "1m"
+locks = []
+
+[gates.pr-merged.handler]
+kind = "executable"
+protocol = "gate-v1"
+argv = ["./bin/pr-merged"]
+brokers."provider:read".argv = ["./bin/pr-merged", "--observe"]
+context.policy = { unresolved_threads = "pending", conflict = "needs_attention", failed_head_ci = "needs_attention" }

@@ -9,17 +9,21 @@ Choose the path that matches your data **before replacing any executable**:
 - **Recovery:** use the [import journal](#interrupted-activation-and-rollback)
   for a cutover or the [full backup](#recovery--rollback) for an ordinary upgrade.
 
-### Beta compatibility
+### Compatibility from 1.0
 
-trk is beta. The JSON envelope, identified by `schema_version`, and its error codes
-are intended to be stable, as is the CLI command interface. Treat `schema_version` as
-the JSON API version, not the application version or the SQLite schema version.
-Config keys, bundled public exports, required filing fields, prompt inputs,
-authority/workflow contracts, seed prompts and the database schema across trk versions
-may change without notice. Bundle changes do not require a new
-`@` major and need not retain old exports or prompt behavior. Keep backups of
-the complete tracker home before upgrading; do not assume an older binary can open a database
-migrated by a newer one.
+trk 1.0 is the first stable release of the per-user tracker, not an in-place
+upgrade from the `v0.1.0` project tracker. Later versions use SemVer: compatible
+fixes and maintenance are patch changes, compatible features are minor changes,
+and breaks to supported CLI, JSON, configuration or storage behavior require a
+major version. JSON `schema_version`, configuration grammar, SQLite schema and
+bundle identifiers are separate from the application version.
+
+Review the notes and [configuration preview](#preview-and-optional-configuration-changes)
+before upgrading, especially for custom templates, required filing fields,
+bundled exports and workflow bindings. The bundle identifier alone does not pin
+contents. Keep backups of the complete tracker home; a newer binary can migrate
+storage that an older binary cannot reopen. For rollback, use the matching older
+binary and a verified pre-upgrade backup, not the upgraded home.
 
 See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) for release changes and the
 [release steps](development.md#releasing-trk) for version and tag details.
@@ -318,7 +322,11 @@ compare the pre-existing tables and rows with **both** backups. Reconcile the
 saved review and automation intent with offline status from the matching new
 binary. Leave the server stopped if anything is inconsistent or unverified.
 Only restart a previously running server after verification and explicit
-operator consent; enabled work can run immediately.
+operator consent; enabled work can run immediately. The interrupted SQLite
+30 → 31 source-upgrade rehearsal has hit a file-drift refusal when restart
+consent was given (`v15q0`). If the installer reports that SQLite files changed
+during migration verification, keep the server stopped and preserve the
+evidence above; do not bypass the refusal.
 
 **If refused:** a missing `install.json` alone does not prove a safe retry.
 An active installer, incomplete or mismatched evidence, `publishing` or an
