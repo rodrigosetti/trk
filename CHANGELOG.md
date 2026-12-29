@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Routine GitHub CI runs on Linux only. Validate both native release archives with a manual run; only a `v*` tag push can publish them after both trials and assembly succeed.
 - `trk server stop` drains active gates, launches and requests, showing progress without disabling automation or ending sessions. Use `--force` only to interrupt server-owned checks; a later read can restart enabled automation.
 
 ## 1.0.0
