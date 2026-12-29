@@ -157,18 +157,23 @@ fn create(
         if !receipt.pretty() {
             return Ok(launch);
         }
-        let Out::Text(detail, data) = launch else {
+        let Out::Text(mut detail, data) = launch else {
             unreachable!("a tracked start returns a launch receipt");
         };
-        let outcome = if data["briefing_delivery"] == "not_delivered" {
-            "agent session started; initial briefing was not delivered"
+        let warning = (data["briefing_delivery"] == "not_delivered")
+            .then_some("initial briefing was not delivered");
+        let text = if receipt.full {
+            if let Some(warning) = warning {
+                detail.push_str("\n  warning: ");
+                detail.push_str(warning);
+            }
+            detail
+        } else if let Some(warning) = warning {
+            receipt.text(&v, "Created", &format!("agent session started; {warning}"))
         } else {
-            "agent session started"
+            receipt.text(&v, "Created", "agent session started")
         };
-        if receipt.full {
-            return Ok(Out::Text(detail, data));
-        }
-        Ok(Out::Text(receipt.text(&v, "Created", outcome), data))
+        Ok(Out::Text(text, data))
     } else {
         let (action, outcome) = if dry_run {
             ("Would create", "proposed, not saved")

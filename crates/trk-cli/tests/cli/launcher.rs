@@ -147,6 +147,14 @@ esac
         }
     }
 
+    fn use_sent_briefing(&self) {
+        self.e.configure(|config| {
+            let harness = config["harnesses"]["omp"].as_table_mut().unwrap();
+            harness.insert("briefing".into(), "send".into());
+            harness.insert("args".into(), toml::Value::Array(vec![]));
+        });
+    }
+
     fn launch(&self) -> String {
         let id = self
             .e
@@ -954,13 +962,62 @@ fn resume_replacement_starts_once_and_reuses_the_worktree_for_manual_and_gated_w
 }
 
 #[test]
+fn create_run_preserves_briefing_warning_in_compact_full_and_json_output() {
+    let tmux = Tmux::new();
+    tmux.use_sent_briefing();
+    std::fs::write(tmux.e.dir.path().join("reject-briefing"), "").unwrap();
+    let create = [
+        "create",
+        "--repo",
+        ".",
+        "--type",
+        "research",
+        "Launch with warning",
+        "--run",
+    ];
+    tmux.cmd()
+        .args(["--format", "pretty"])
+        .args(create)
+        .args(["--id", "04kq7"])
+        .assert()
+        .success()
+        .stdout("Created #04kq7 — Launch with warning (agent session started; initial briefing was not delivered).\n");
+    let full = tmux
+        .cmd()
+        .args(["--format", "pretty"])
+        .args(create)
+        .args(["--id", "04kq8", "--full"])
+        .output()
+        .unwrap();
+    assert!(full.status.success(), "{full:?}");
+    let text = String::from_utf8(full.stdout).unwrap();
+    assert!(
+        text.starts_with("Started researcher (omp) on 04kq8 in terminal $41\n  cwd "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n  warning: initial briefing was not delivered\n"),
+        "{text}"
+    );
+    let mut args = create.to_vec();
+    args.extend(["--id", "04kq9", "--full"]);
+    let data = tmux.ok(&args);
+    assert_eq!(data["issue"], "04kq9");
+    assert_eq!(data["status"], "started");
+    assert_eq!(data["briefing_delivery"], "not_delivered");
+    assert_eq!(data["briefing_sent"], false);
+    assert!(
+        data["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("fixture send failed")
+    );
+}
+
+#[test]
 fn resume_receipt_preserves_a_replacement_briefing_warning() {
     let tmux = Tmux::new();
-    tmux.e.configure(|config| {
-        let harness = config["harnesses"]["omp"].as_table_mut().unwrap();
-        harness.insert("briefing".into(), "send".into());
-        harness.insert("args".into(), toml::Value::Array(vec![]));
-    });
+    tmux.use_sent_briefing();
     let id = tmux.launch();
     tmux.e.ok(&["wait", &id, "--force", "-r", "decision"]);
     gone_tmux(&tmux);
