@@ -90,6 +90,7 @@ attach-session|switch-client)
     ;;
 send-keys)
     [ "$2" = -t ] && [ -f "sessions/$3" ] && [ "$4" = -l ]
+    if [ -f reject-briefing ]; then echo 'fixture send failed' >&2; exit 4; fi
     printf '%s\n%s\n' "$3" "$5" >> messages
     ;;
 rename-session)
@@ -950,6 +951,35 @@ fn resume_replacement_starts_once_and_reuses_the_worktree_for_manual_and_gated_w
         );
         assert_eq!(tmux.text("messages"), "");
     }
+}
+
+#[test]
+fn resume_receipt_preserves_a_replacement_briefing_warning() {
+    let tmux = Tmux::new();
+    tmux.e.configure(|config| {
+        let harness = config["harnesses"]["omp"].as_table_mut().unwrap();
+        harness.insert("briefing".into(), "send".into());
+        harness.insert("args".into(), toml::Value::Array(vec![]));
+    });
+    let id = tmux.launch();
+    tmux.e.ok(&["wait", &id, "--force", "-r", "decision"]);
+    gone_tmux(&tmux);
+    std::fs::write(tmux.e.dir.path().join("reject-briefing"), "").unwrap();
+    tmux.cmd()
+        .args([
+            "--format", "pretty",
+            "resume",
+            &id,
+            "--start-if-gone",
+            "--message",
+            "Private replacement instructions",
+        ])
+        .assert()
+        .success()
+        .stdout(format!(
+            "Started replacement for #{id} — Named launcher issue (new session in $41; initial briefing was not delivered).\n"
+        ));
+    assert_eq!(tmux_start_count(&tmux), 2);
 }
 
 fn gone_tmux(tmux: &Tmux) {

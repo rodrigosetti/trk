@@ -4,13 +4,20 @@ use super::*;
 fn close_output() {
     let e = Env::new();
     for (flags, reason) in [(&[][..], "done"), (&["--abandoned"][..], "abandoned")] {
-        let id = e.create(&["Issue title must not appear in the confirmation"]);
+        let id = e.create(&["Close this issue"]);
         e.cmd()
-            .args(["--format", "pretty", "close", &id])
+            .args([
+                "--format",
+                "pretty",
+                "close",
+                &id,
+                "-m",
+                "Private close details",
+            ])
             .args(flags)
             .assert()
             .success()
-            .stdout(format!("Closed {id} as {reason}.\n"))
+            .stdout(format!("Closed #{id} — Close this issue ({reason}).\n"))
             .stderr("");
         let rejected = e
             .cmd()
@@ -20,7 +27,7 @@ fn close_output() {
             .stdout("");
         let stderr = String::from_utf8_lossy(&rejected.get_output().stderr);
         assert!(stderr.contains("already closed"), "{stderr}");
-        assert!(!stderr.contains("Issue title must not appear"), "{stderr}");
+        assert!(!stderr.contains("Private close details"), "{stderr}");
     }
 
     let id = e.create(&["JSON close"]);
@@ -28,7 +35,7 @@ fn close_output() {
         .args(["--format", "pretty", "close", &id, "--dry-run"])
         .assert()
         .success()
-        .stdout(format!("Would close {id} as done.\n"))
+        .stdout(format!("Would close #{id} — JSON close (done).\n"))
         .stderr("");
     assert_eq!(e.ok(&["show", &id])["state"], "open");
     let closed = e.ok(&["close", &id, "-m", "Verified"]);

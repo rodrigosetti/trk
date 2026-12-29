@@ -105,6 +105,9 @@ mod listing;
 #[path = "cli/issue_commands.rs"]
 mod issue_commands;
 
+#[path = "cli/mutation_receipts.rs"]
+mod mutation_receipts;
+
 #[path = "cli/filing.rs"]
 mod filing;
 

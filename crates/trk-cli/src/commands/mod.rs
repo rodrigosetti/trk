@@ -13,6 +13,7 @@ mod list;
 mod observe;
 mod project;
 mod queries;
+mod receipt;
 mod relations;
 mod repo;
 mod runtime;
@@ -200,8 +201,8 @@ fn execute(
             timeout,
             observer,
         } => observe::run(&env, &target, &timeout, observer.as_deref()),
-        Cmd::Create { .. } => create::run(&env, cmd, checkout),
-        Cmd::Edit { .. } => edit::run(&env, cmd, checkout),
+        Cmd::Create { .. } => create::run(&env, cmd, checkout, r),
+        Cmd::Edit { .. } => edit::run(&env, cmd, checkout, r),
         Cmd::Fields {
             repo: _,
             issue_type,
@@ -212,32 +213,11 @@ fn execute(
         Cmd::Tag {
             cmd: crate::TagCmd::List,
         } => queries::tags(&env, r),
-        Cmd::Claim { .. } | Cmd::Release { .. } | Cmd::Renew { .. } => claims::run(&env, cmd),
-        Cmd::Close { .. } | Cmd::Wait { .. } | Cmd::Reopen { .. } => state::run(&env, cmd),
-        Cmd::Note { .. } | Cmd::Log { .. } => history::run(&env, cmd),
-        Cmd::Dep { .. } | Cmd::Link { .. } | Cmd::Unlink { .. } => relations::run(&env, cmd),
-        Cmd::Resume {
-            id,
-            message,
-            message_option,
-            chat_reply,
-            allow_pass_wake,
-            start_if_gone,
-            expect_wait_id,
-        } => {
-            let message = message
-                .or(message_option)
-                .ok_or_else(|| bad_args("resume requires a message"))?;
-            tracking::resume(
-                &env,
-                &id,
-                message,
-                chat_reply,
-                allow_pass_wake,
-                start_if_gone,
-                expect_wait_id,
-            )
-        }
+        Cmd::Claim { .. } | Cmd::Release { .. } | Cmd::Renew { .. } => claims::run(&env, cmd, r),
+        Cmd::Close { .. } | Cmd::Wait { .. } | Cmd::Reopen { .. } => state::run(&env, cmd, r),
+        Cmd::Note { .. } | Cmd::Log { .. } => history::run(&env, cmd, r),
+        Cmd::Dep { .. } | Cmd::Link { .. } | Cmd::Unlink { .. } => relations::run(&env, cmd, r),
+        Cmd::Resume { .. } => tracking::resume(&env, cmd, r),
         Cmd::Queue { cmd } => queue(&env, cmd.unwrap_or(QueueCmd::List), r, completed),
         Cmd::Gc {
             ids,

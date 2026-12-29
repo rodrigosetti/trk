@@ -333,21 +333,34 @@ fn write(env: &Env, key: Uuid, change: Change, dry_run: bool) -> Result<Value> {
 
 pub(super) fn resume(
     env: &Env,
-    id: &str,
-    message: String,
-    chat_reply: bool,
-    allow_pass_wake: bool,
-    start_if_gone: bool,
-    expect_wait_id: Option<String>,
+    cmd: crate::Cmd,
+    renderer: &crate::render::Renderer,
 ) -> Result<Out> {
+    let crate::Cmd::Resume {
+        id,
+        message,
+        message_option,
+        chat_reply,
+        allow_pass_wake,
+        start_if_gone,
+        expect_wait_id,
+        full,
+    } = cmd
+    else {
+        unreachable!()
+    };
+    let message = message
+        .or(message_option)
+        .ok_or_else(|| trk_core::error::bad_args("resume requires a message"))?;
+    let receipt = super::receipt::Receipt { renderer, full };
     let change = if chat_reply {
         Change::ChatReply {
-            id: id.to_owned(),
+            id: id.clone(),
             message,
         }
     } else {
         Change::Resume {
-            id: id.to_owned(),
+            id: id.clone(),
             message,
             allow_pass_wake,
             start_if_gone,
@@ -355,17 +368,20 @@ pub(super) fn resume(
         }
     };
     let data = crate::server::write(env, change, false)?;
-    let terminal = data["terminal"].as_str().unwrap_or_default();
-    let text = if chat_reply {
-        format!("resumed {id} from the reported human chat reply")
+    let (action, session) = if chat_reply {
+        ("Resumed", "original session from reported human chat reply")
     } else if data["outcome"] == "replacement_started" {
-        let mut text = format!("started a replacement session for {id} in {terminal}");
-        if data["briefing_delivery"] == "not_delivered" {
-            text.push_str("; initial briefing was not delivered");
-        }
-        text
+        ("Started replacement for", "new session")
     } else {
-        format!("resumed the original session for {id} in {terminal}")
+        ("Resumed", "original session")
     };
-    Ok(Out::Text(text, data))
+    let mut outcome = session.to_owned();
+    if !chat_reply && let Some(terminal) = data["terminal"].as_str() {
+        use std::fmt::Write as _;
+        let _ = write!(outcome, " in {terminal}");
+    }
+    if data["briefing_delivery"] == "not_delivered" {
+        outcome.push_str("; initial briefing was not delivered");
+    }
+    Ok(receipt.related(env, data, &id, action, &outcome))
 }

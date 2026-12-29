@@ -104,6 +104,22 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
     assert!(launched.get("launcher_output").is_none());
     assert_eq!(e.ok(&["show", &older])["state"], "open");
 
+    e.cmd()
+        .args([
+            "--format",
+            "pretty",
+            "create",
+            "--repo",
+            ".",
+            "Launch with a receipt",
+            "--id",
+            "04kq7",
+            "--run",
+        ])
+        .assert()
+        .success()
+        .stdout("Created #04kq7 — Launch with a receipt (agent session started).\n");
+
     e.configure(|config| {
         config["launcher"]["profiles"]["shell"]
             .as_table_mut()

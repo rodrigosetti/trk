@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Issue mutations print a one-line outcome receipt by default. Use `--full`
+  for issue details; read commands and JSON output are unchanged.
+
 ## 1.0.0
 
 First stable per-user release. There is no intervening 0.2 release. The storage and CLI cutover is incompatible with the `v0.1.0` project tracker. Keep the old binary and data together: import project databases offline, and drain and back up existing per-user homes before upgrading. SQLite 31 is a one-way upgrade from 30; rollback requires the matching old binary and a verified backup, not an in-place downgrade. Follow the [installation and upgrade guide](https://rodrigosetti.github.io/trk/install-upgrade.html) before replacing a binary.

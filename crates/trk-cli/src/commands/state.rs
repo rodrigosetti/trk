@@ -3,10 +3,12 @@ use trk_core::{Code, Error, Result};
 
 use crate::Cmd;
 use crate::env::Env;
-use crate::render::Out;
+use crate::render::{Out, Renderer};
 use crate::server::write;
 
-pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
+use super::receipt::Receipt;
+
+pub(super) fn run(env: &Env, cmd: Cmd, renderer: &Renderer) -> Result<Out> {
     env.actor()?;
     match cmd {
         Cmd::Close {
@@ -15,6 +17,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             message,
             force,
             dry_run,
+            full,
         } => {
             let reason = if abandoned { "abandoned" } else { "done" };
             let out = write(
@@ -27,11 +30,14 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 },
                 dry_run,
             )?;
-            let id = out["id"]
-                .as_str()
-                .ok_or_else(|| Error::new(Code::Internal, "close response missing issue ID"))?;
+            if out["id"].as_str().is_none() {
+                return Err(Error::new(
+                    Code::Internal,
+                    "close response missing issue ID",
+                ));
+            }
             let action = if dry_run { "Would close" } else { "Closed" };
-            Ok(Out::Text(format!("{action} {id} as {reason}."), out))
+            Ok(Receipt { renderer, full }.issue(out, action, reason))
         }
         Cmd::Wait {
             id,
@@ -43,6 +49,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             reason,
             force,
             dry_run,
+            full,
         } => {
             if gate.is_none() && (on_pass.is_some() || every.is_some()) {
                 return Err(trk_core::error::bad_args(
@@ -67,7 +74,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             } else {
                 None
             };
-            write(
+            let issue = write(
                 env,
                 Change::Wait {
                     id,
@@ -76,12 +83,20 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     force,
                 },
                 dry_run,
-            )
-            .map(Out::Issue)
+            )?;
+            let action = if dry_run {
+                "Would wait on"
+            } else {
+                "Waiting on"
+            };
+            let outcome = issue["waiting"]["gate"].as_str().map_or_else(
+                || "manual decision".to_owned(),
+                |name| format!("gate {name}"),
+            );
+            Ok(Receipt { renderer, full }.issue(issue, action, &outcome))
         }
-        Cmd::Reopen { id, message } => {
-            write(env, Change::Reopen { id, message }, false).map(Out::Issue)
-        }
+        Cmd::Reopen { id, message, full } => write(env, Change::Reopen { id, message }, false)
+            .map(|issue| Receipt { renderer, full }.issue(issue, "Reopened", "open")),
         _ => unreachable!(),
     }
 }

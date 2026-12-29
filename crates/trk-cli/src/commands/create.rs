@@ -2,9 +2,9 @@ use trk_core::error::Result;
 
 use crate::Cmd;
 use crate::env::Env;
-use crate::render::Out;
+use crate::render::{Out, Renderer};
 
-use super::read_value;
+use super::{read_value, receipt::Receipt};
 use crate::{editor, server};
 use trk_app::tracking::issues::{Change, CreateEditor, Read};
 use trk_app::tracking::runtime::{Action, Launch};
@@ -13,7 +13,12 @@ use trk_core::model::DEFAULT_PRIORITY;
 use trk_core::ops::NewIssue;
 use trk_core::repository::Checkout;
 
-pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out> {
+pub(super) fn run(
+    env: &Env,
+    cmd: Cmd,
+    checkout: Option<Checkout>,
+    renderer: &Renderer,
+) -> Result<Out> {
     match cmd {
         Cmd::Create {
             repo: _,
@@ -32,6 +37,7 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
             id,
             run,
             dry_run,
+            full,
         } => create(
             env,
             NewIssue {
@@ -56,12 +62,19 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
             },
             dry_run,
             run,
+            Receipt { renderer, full },
         ),
         _ => unreachable!(),
     }
 }
 
-fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
+fn create(
+    env: &Env,
+    mut new: NewIssue,
+    dry_run: bool,
+    run: bool,
+    receipt: Receipt<'_>,
+) -> Result<Out> {
     env.actor()?;
     let interactive = new.title.trim().is_empty() && editor::is_tty() && !dry_run;
     let attempt = |new| server::write(env, Change::Create { new }, dry_run);
@@ -117,7 +130,7 @@ fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out>
     };
     if run {
         let id = v["id"].as_str().unwrap_or_default();
-        return server::action(
+        let launch = server::action(
             env,
             Action::Launch(Launch {
                 note: None,
@@ -140,7 +153,28 @@ fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out>
                 other => Error::new(other.code(), other.to_string()),
             };
             err.with_issue(id)
-        });
+        })?;
+        if !receipt.pretty() {
+            return Ok(launch);
+        }
+        let Out::Text(detail, data) = launch else {
+            unreachable!("a tracked start returns a launch receipt");
+        };
+        let outcome = if data["briefing_delivery"] == "not_delivered" {
+            "agent session started; initial briefing was not delivered"
+        } else {
+            "agent session started"
+        };
+        if receipt.full {
+            return Ok(Out::Text(detail, data));
+        }
+        Ok(Out::Text(receipt.text(&v, "Created", outcome), data))
+    } else {
+        let (action, outcome) = if dry_run {
+            ("Would create", "proposed, not saved")
+        } else {
+            ("Created", "open")
+        };
+        Ok(receipt.issue(v, action, outcome))
     }
-    Ok(Out::Issue(v))
 }

@@ -48,6 +48,14 @@ pub(super) fn select(env: &Env, store: &Store, change: &Change) -> Result<Option
 
 pub(super) fn read(env: &Env, store: &Store, request: Read) -> Result<Value> {
     match request {
+        Read::MutationIssue { id, full } => store.read(None, |c| {
+            if full {
+                c.show(&id, super::SHOWN)
+            } else {
+                let issue = c.issue(&id)?;
+                Ok(json!({"id": issue.id, "title": issue.title}))
+            }
+        }),
         Read::CreateEditor {
             repository,
             issue_type,
