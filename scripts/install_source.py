@@ -244,6 +244,10 @@ def snapshots(home):
             if re.fullmatch(r'trk\.db\.migration-[0-9]{20}-[0-9a-f]{16}\.db', p.name)}
 
 
+def sqlite_files(path):
+    return {suffix: path.with_name(path.name + suffix) for suffix in ('', '-wal', '-shm', '-journal')}
+
+
 def snapshot_stamp(path):
     try:
         info = path.lstat()
@@ -259,6 +263,17 @@ def file_stamp(info):
     # pass even if the file has the same size and restored mtime.
     return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
             info.st_mtime_ns, info.st_ctime_ns)
+
+
+def require_no_rollback_journal(path, journal):
+    require(journal is None or journal[4] == 0,
+            f'Nonempty SQLite rollback journal for {path}; keep the server stopped.')
+
+
+def preflight_migration_source(path):
+    stamps = {suffix: snapshot_stamp(file) for suffix, file in sqlite_files(path).items()}
+    require(stamps[''] is not None, f'Missing SQLite file {path}; keep the server stopped.')
+    require_no_rollback_journal(path, stamps['-journal'])
 
 
 def copy_snapshot_file(source, target, expected, message):
@@ -277,9 +292,7 @@ def verify_migration(home, archive, previous, plan):
     # VACUUM INTO can change page layout and implicit rowids. Compare stored
     # values in table scan order, including history and per-worker settings.
     databases = (archive / 'tracker.sqlite', automatic, home / 'trk.db')
-    suffixes = ('', '-wal', '-shm', '-journal')
-    files = {path: {suffix: path.with_name(path.name + suffix) for suffix in suffixes}
-             for path in databases}
+    files = {path: sqlite_files(path) for path in databases}
     changed = 'SQLite files changed during migration verification. Keep the server stopped.'
 
     # The caller fences the server. Check the complete set across the copy to
@@ -300,9 +313,7 @@ def verify_migration(home, archive, previous, plan):
         copies = []
         for source, companions in files.items():
             require(before[source] is not None, message)
-            journal = before[companions['-journal']]
-            require(journal is None or journal[4] == 0,
-                    f'Nonempty SQLite rollback journal for {source}; keep the server stopped.')
+            require_no_rollback_journal(source, before[companions['-journal']])
             wal = before[companions['-wal']]
             require(source == databases[-1] or wal is None or wal[4] == 0,
                     f'Uncheckpointed backup {source}; keep the server stopped.')
@@ -443,8 +454,10 @@ def upgrade(binary, candidate, home, pending, version):
                     and after['database']['current_version'] == db['target_version']
                     and all(after['semantic_migration']['identities'][key] == identities[key]
                             for key in ('issues_sha256', 'files')), 'Storage, data or configuration changed.')
-            # Even stopped server status reads SQLite and can create WAL/SHM
-            # sidecars. Finish that read before taking the verification baseline.
+            # Even stopped status opens SQLite. Reject unsafe files before
+            # that read, then stamp the WAL/SHM files it may have created.
+            if migrating:
+                preflight_migration_source(home / 'trk.db')
             state = status(binary, home)
             require(not state['running'], 'Unexpected server during offline installation.')
             verify_intent(state, before)

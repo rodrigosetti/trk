@@ -480,6 +480,44 @@ cp "$HOME/candidate" "$6/bin/trk"
         self.assertTrue((new / 'after.json').exists())
         self.assertTrue(self.queue and self.workers[REPO])
 
+    def test_status_creates_sidecars_before_migration_verification(self):
+        self.pending_storage()
+        response = self.response
+        wal = self.tracker / 'trk.db-wal'
+        shm = self.tracker / 'trk.db-shm'
+
+        def status_with_sidecars(args, owner):
+            if args == ['server', 'status'] and owner == 'new' and not self.server:
+                # Model the first stopped status initializing an empty WAL
+                # and its index, without changing any committed data.
+                wal.touch(exist_ok=False)
+                shm.write_bytes(bytes(32768))
+            return response(args, owner)
+
+        with patch.object(self, 'response', side_effect=status_with_sidecars):
+            self.install()
+        self.assertTrue(wal.exists() and shm.exists())
+        self.assertTrue(self.server)
+        self.assertFalse(self.pending.exists())
+
+    def test_unsafe_migration_sidecar_is_rejected_before_status(self):
+        self.pending_storage()
+        migrate = self.migrate
+        unrelated = self.root / 'unrelated'
+        unrelated.write_bytes(b'keep')
+
+        def migrate_with_unsafe_shm(path):
+            migrate(path)
+            os.link(unrelated, path.with_name(path.name + '-shm'))
+
+        with patch.object(self, 'migrate', side_effect=migrate_with_unsafe_shm), \
+                self.assertRaisesRegex(RuntimeError, 'unsafe SQLite file .*trk.db-shm'):
+            self.install(answers=['upgrade'])
+        self.assertNotIn('new server status', self.commands)
+        self.assertFalse(self.server)
+        self.assertEqual(unrelated.read_bytes(), b'keep')
+        self.check_pending()
+
     def test_missing_automatic_snapshot_prevents_restart(self):
         self.pending_storage()
         self.snapshot = False
