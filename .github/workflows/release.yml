@@ -3,26 +3,6 @@ name: Release archives
 on:
   push:
     tags: ['v*']
-    # Exercise release plumbing before a human tags it; these runs never publish.
-    branches: ['**']
-    paths:
-      - '.github/workflows/release.yml'
-      - 'CHANGELOG.md'
-      - 'scripts/release.py'
-      - 'scripts/test_release.py'
-      - 'scripts/install-release.sh'
-      - 'scripts/test_install_release.py'
-      - 'scripts/packaged_bundle.py'
-      - 'scripts/packaged_client.mjs'
-      - 'scripts/packaged_session.py'
-      - 'scripts/build_predecessors.py'
-      - 'scripts/exercise_upgrade.py'
-      - 'scripts/qualify_cutover.py'
-      - 'docs/install-upgrade.md'
-      - 'bundles/standard/**'
-      - 'skills/trk/**'
-      - 'crates/trk-cli/src/server/openapi.json'
-      - 'web/**'
   workflow_dispatch:
     inputs:
       tag:
