@@ -7,12 +7,14 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from unittest.mock import patch
@@ -21,6 +23,10 @@ import install_source as installer
 
 
 RUN = subprocess.run
+REAL_BINARY = os.environ.get('TRK_TEST_BINARY')
+REAL_PREVIOUS = os.environ.get('TRK_TEST_PREVIOUS')
+REAL_MIGRATION = REAL_BINARY and REAL_PREVIOUS
+MIGRATION_BUILDS = 'set TRK_TEST_BINARY and TRK_TEST_PREVIOUS to disposable SQLite 31 and 30 builds'
 LOCAL = 'build'
 REPO = 'repo:projects:build'
 DISABLED = 'repo:projects:other'
@@ -747,9 +753,7 @@ os._exit(0)
         shutil.copy2(installer.ROOT / 'install.sh', self.repo)
         shutil.copy2(installer.__file__, self.repo / 'scripts')
 
-    @unittest.skipUnless(os.environ.get('TRK_TEST_BINARY') and os.environ.get('TRK_TEST_PREVIOUS'),
-                         'set TRK_TEST_PREVIOUS to a disposable SQLite 30 server build')
-    def test_real_interrupted_30_to_31_upgrade(self):
+    def real_interrupted_upgrade(self):
         self.copy_installer()
         shutil.copy2(REAL_PREVIOUS, self.binary)
         shutil.copy2(REAL_BINARY, self.home / 'candidate')
@@ -769,10 +773,6 @@ os._exit(0)
         self.assertTrue(before['running'])
         self.assertEqual(before['storage'], 30)
         old('server', 'stop')
-        config = (self.tracker / 'config.toml').read_bytes()
-        work = self.tracker / 'worktrees/keep'
-        work.parent.mkdir(exist_ok=True)
-        work.write_text('uncommitted')
 
         # Recreate the previous installer's exact boundary: complete backup,
         # pending preview without activity or inventory, no install receipt.
@@ -790,18 +790,58 @@ os._exit(0)
             legacy = json.loads(report.read_bytes())
             del legacy['data']['offline_blockers']
             report.write_text(json.dumps(legacy))
-        evidence = {p: installer.digest(p) for p in archive.iterdir()}
         old('note', issue, 'after first backup')
         old('server', 'start')
+        return issue, archive, before
+
+    def consent_at_restart(self, before_restart):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        os.write(master, b'upgrade\nrestart\n')
-        RUN([self.repo / 'install.sh'], cwd=self.repo, stdin=slave, check=True, timeout=45)
-        self.assertTrue(old('server', 'status')['running'])
-        self.assertEqual(old('server', 'status')['storage'], 31)
-        self.assertEqual(old('show', issue)['title'], 'preserve me')
-        self.assertIn('after first backup', json.dumps(old('show', issue, '--with', 'notes')))
+        with subprocess.Popen([self.repo / 'install.sh'], cwd=self.repo, stdin=slave,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+            deadline = time.monotonic() + 120
+            output = bytearray()
+            try:
+                os.write(master, b'upgrade\n')
+                while b'Type restart to start the server: ' not in output:
+                    ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
+                    self.assertTrue(ready, output.decode(errors='replace'))
+                    chunk = os.read(child.stdout.fileno(), 65536)
+                    self.assertTrue(chunk, output.decode(errors='replace'))
+                    output.extend(chunk)
+                self.assertIn(b'Verified automatic pre-migration backup:', output)
+                before_restart()
+                os.write(master, b'restart\n')
+                rest, _ = child.communicate(timeout=max(0, deadline - time.monotonic()))
+                return child.returncode, (output + rest).decode(errors='replace')
+            finally:
+                if child.returncode is None:
+                    child.kill()
+
+    @unittest.skipUnless(REAL_MIGRATION, MIGRATION_BUILDS)
+    def test_real_interrupted_30_to_31_upgrade(self):
+        issue, archive, before = self.real_interrupted_upgrade()
+        evidence = {p: installer.digest(p) for p in archive.iterdir()}
+        config = (self.tracker / 'config.toml').read_bytes()
+        work = self.tracker / 'worktrees/keep'
+        work.parent.mkdir(exist_ok=True)
+        work.write_text('uncommitted')
+
+        def stopped():
+            # Calling server status here would open SQLite and could itself
+            # mutate the sidecars whose stability the installer is checking.
+            self.assertFalse((self.tracker / 'server/api.sock').exists())
+            self.assertTrue(self.pending.exists())
+
+        code, output = self.consent_at_restart(stopped)
+        self.assertEqual(code, 0, output)
+        state = installer.cli(self.binary, 'server', 'status')
+        self.assertTrue(state['running'])
+        self.assertEqual(state['storage'], 31)
+        installer.verify_intent(state, before)
+        self.assertEqual(installer.cli(self.binary, 'show', issue)['title'], 'preserve me')
+        self.assertIn('after first backup', json.dumps(installer.cli(self.binary, 'show', issue, '--with', 'notes')))
         self.assertFalse(self.pending.exists())
         self.assertEqual(config, (self.tracker / 'config.toml').read_bytes())
         self.assertEqual(work.read_text(), 'uncommitted')
@@ -811,9 +851,40 @@ os._exit(0)
         self.assertEqual(json.loads((fresh / 'review.json').read_bytes())['data']['offline_blockers'], [])
         self.assertEqual(json.loads((fresh / 'after.json').read_bytes())['data']['database']['status'], 'current')
         automatic, = installer.snapshots(self.tracker)
+        for backup in (fresh / 'tracker.sqlite', automatic):
+            with closing(sqlite3.connect(backup)) as db:
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (30,))
+                self.assertEqual(db.execute('SELECT title FROM issue').fetchone(), ('preserve me',))
+        installer.cli(self.binary, 'server', 'stop')
+        self.assertEqual(installer.cli(archive / 'trk', 'upgrade')['database']['status'], 'newer')
+
+    @unittest.skipUnless(REAL_MIGRATION, MIGRATION_BUILDS)
+    def test_real_interrupted_30_to_31_upgrade_refuses_post_review_drift(self):
+        _, archive, before = self.real_interrupted_upgrade()
+        evidence = {p: installer.digest(p) for p in archive.iterdir()}
+
+        def change_backup():
+            automatic, = installer.snapshots(self.tracker)
+            # A genuine committed change to a verified image, invisible to
+            # the live tracker's repeated semantic review.
+            with closing(sqlite3.connect(automatic)) as db:
+                db.executescript("UPDATE issue SET title='changed after verification';")
+
+        code, output = self.consent_at_restart(change_backup)
+        self.assertEqual(code, 1, output)
+        self.assertIn('SQLite files changed during migration verification', output)
+        state = installer.cli(self.binary, 'server', 'status')
+        self.assertFalse(state['running'])
+        self.assertEqual(state['storage'], 31)
+        installer.verify_intent(state, before)
+        self.assertEqual(evidence, {p: installer.digest(p) for p in archive.iterdir()})
+        fresh = Path(self.pending.read_text())
+        self.assertEqual((fresh / 'previous-pending').read_text(), str(archive))
+        self.assertEqual((fresh / 'SHA256SUMS').read_text(), installer.checksums(fresh))
+        self.assertTrue(all((fresh / name).is_file() for name in ('publishing', 'install.json', 'after.json')))
+        automatic, = installer.snapshots(self.tracker)
         with closing(sqlite3.connect(automatic)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (30,))
-            self.assertEqual(db.execute('SELECT title FROM issue').fetchone(), ('preserve me',))
+            self.assertEqual(db.execute('SELECT title FROM issue').fetchone(), ('changed after verification',))
 
     @unittest.skipUnless(os.environ.get('TRK_TEST_BINARY'), 'set TRK_TEST_BINARY to a disposable build')
     def test_real_stopped_and_running_homes_with_custom_guidance(self):
@@ -863,7 +934,3 @@ os._exit(0)
         self.assertTrue(state['running'])
         self.assertFalse(state['automation']['queue']['enabled'])
         self.assertEqual(state['automation']['workers_enabled'], 0)
-
-
-REAL_BINARY = os.environ.get('TRK_TEST_BINARY')
-REAL_PREVIOUS = os.environ.get('TRK_TEST_PREVIOUS')

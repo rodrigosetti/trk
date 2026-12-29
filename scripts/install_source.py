@@ -443,11 +443,13 @@ def upgrade(binary, candidate, home, pending, version):
                     and after['database']['current_version'] == db['target_version']
                     and all(after['semantic_migration']['identities'][key] == identities[key]
                             for key in ('issues_sha256', 'files')), 'Storage, data or configuration changed.')
-            if migrating:
-                check_migration_unchanged = verify_migration(home, archive, previous, db)
+            # Even stopped server status reads SQLite and can create WAL/SHM
+            # sidecars. Finish that read before taking the verification baseline.
             state = status(binary, home)
             require(not state['running'], 'Unexpected server during offline installation.')
             verify_intent(state, before)
+            if migrating:
+                check_migration_unchanged = verify_migration(home, archive, previous, db)
             print(f"Shared skill: {result['skill']['state']}. Automation: {state['automation']}")
             if before['running']:
                 require(input('Enabled work may run immediately. Type restart to start the server: ') == 'restart',
