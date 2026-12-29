@@ -315,6 +315,131 @@ fn shutdown_keeps_control_available_during_a_background_stream_refresh() {
     assert!(server.0.wait().unwrap().success());
 }
 
+#[test]
+fn shutdown_drains_non_runtime_runs_probes() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    let config = repo.join(".trk/config.toml");
+    let binary = env!("CARGO_BIN_EXE_trk");
+    fs::write(&config, fs::read_to_string(&config).unwrap().replace(
+        "touch probed",
+        &format!("test -f probe-arm || exit 0; touch probe-entered; \
+                 for i in $(seq 300); do if [ -f probe-release ]; then \
+                 '{binary}' --json show 00001 > run-probe.json; exit $?; fi; sleep 0.02; done; exit 1"),
+    )).unwrap();
+    e.create(&repo, ".", "Live run", &["--id", "00001"]);
+    let (mut server, _) = serve(&e);
+    let run = e.trk(&e.root, &["run", "00001"]);
+    fs::write(repo.join("probe-arm"), "").unwrap();
+    let runs = e
+        .cli(&e.root)
+        .args(["runs", "00001"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || repo.join("probe-entered").exists());
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || {
+        let status = e.trk(&e.root, &["server", "status"]);
+        status["shutdown"]["store_jobs"] == 1
+    });
+    assert!(stop.try_wait().unwrap().is_none());
+    fs::write(repo.join("probe-release"), "").unwrap();
+    let status = data(&runs.wait_with_output().unwrap());
+    assert_eq!(status[0]["id"], run["run_id"]);
+    assert_eq!(status[0]["terminal_presence"], true);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn shutdown_drains_admitted_queue_and_worker_start_requests() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    e.create(
+        &repo,
+        ".",
+        "Must not dispatch during drain",
+        &["--id", "00001"],
+    );
+    let (mut server, _) = serve(&e);
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(e.root.join("tracker/queue-control.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let [queue, worker] = [
+        &["queue", "start", "--no-gc"][..],
+        &["worker", "start", "default"],
+    ]
+    .map(|args| {
+        e.cli(&e.root)
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+
+    // Both request executors already belong to this listener and are held
+    // behind the control lock before saving any new automation settings.
+    let pid = server.0.id().to_string();
+    until_shutdown(&mut || {
+        let output = Command::new("ps")
+            .args(["-ax", "-o", "ppid=,command="])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| {
+                line.split_whitespace().next() == Some(pid.as_str())
+                    && line.ends_with(" server request")
+            })
+            .count()
+            == 2
+    });
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || {
+        let status = e.trk(&e.root, &["server", "status"]);
+        status["shutdown"]["store_jobs"] == 2 && status["shutdown"]["force"] == false
+    });
+    assert!(stop.try_wait().unwrap().is_none());
+    drop(lock);
+    let queue = data(&queue.wait_with_output().unwrap());
+    let worker = data(&worker.wait_with_output().unwrap());
+    assert_eq!(queue["enabled"], true);
+    assert_eq!(queue["deferred"], true);
+    assert_eq!(worker["workers"][0]["enabled"], true);
+    assert_eq!(worker["deferred"], true);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
+    assert!(server.0.wait().unwrap().success());
+    let status = e.trk(&e.root, &["server", "status"]);
+    assert_eq!(status["running"], false);
+    assert_eq!(status["automation"]["queue"]["enabled"], true);
+    assert_eq!(status["automation"]["workers_enabled"], 1);
+    assert!(!repo.join("launches").exists());
+}
+
 fn until_shutdown(condition: &mut dyn FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !condition() {

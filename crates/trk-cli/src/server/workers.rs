@@ -73,9 +73,31 @@ pub(crate) fn require(home: &Path) -> Result<i64> {
     }
 }
 
-pub(crate) fn ensure(env: &Env) -> Result<i64> {
+pub(crate) struct CoordinatorStatus {
+    pub pid: i64,
+    pub draining: bool,
+}
+
+pub(crate) fn ensure(env: &Env) -> Result<CoordinatorStatus> {
+    if let Some(owner) = super::tracking::executor_owner() {
+        // This child has verified its executor parent. A start that was
+        // admitted there can save intent, but cannot start a replacement.
+        let client = Client::status(env)?
+            .ok_or_else(|| super::client::incompatible("executor owner exited"))?;
+        let pid = require(&env.loc.home.dir)?;
+        if pid != i64::from(owner) {
+            return Err(super::client::incompatible("executor owner changed"));
+        }
+        return Ok(CoordinatorStatus {
+            pid,
+            draining: client.hello.shutdown.is_some(),
+        });
+    }
     let _client = Client::ensure(env, Mode::Local)?;
-    require(&env.loc.home.dir)
+    Ok(CoordinatorStatus {
+        pid: require(&env.loc.home.dir)?,
+        draining: false,
+    })
 }
 
 struct Admission {

@@ -1321,8 +1321,9 @@ fn server_shutdown_drains_trusted_handler_and_its_wake_launcher() {
         &format!(
             "touch \"$TRK_REPO/started\"; \
          while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done; \
-         '{}' --json show \"$TRK_ISSUE\" > \"$TRK_REPO/handler-read.json\"",
-            binary.display(),
+         if '{binary}' --json server stop --force > \"$TRK_REPO/nested-stop.json\"; then exit 1; fi; \
+         '{binary}' --json show \"$TRK_ISSUE\" > \"$TRK_REPO/handler-read.json\"",
+            binary = binary.display(),
         ),
         &[],
     );
@@ -1344,6 +1345,15 @@ fn server_shutdown_drains_trusted_handler_and_its_wake_launcher() {
         assert_eq!(output["data"]["id"], id, "{name}: {output}");
     }
     assert_eq!(std::fs::read_to_string(wake).unwrap(), "once\n");
+    let nested: Value =
+        serde_json::from_slice(&std::fs::read(e.repo().join("nested-stop.json")).unwrap()).unwrap();
+    assert_eq!(nested["error"]["code"], "busy");
+    assert!(
+        nested["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("admitted task")
+    );
     let store = trk_core::Store::open_read_only(
         &e.trk_dir().join("trk.db"),
         trk_core::StoreOpts::default(),
@@ -1351,6 +1361,41 @@ fn server_shutdown_drains_trusted_handler_and_its_wake_launcher() {
     .unwrap();
     let restored = store.read(None, |c| c.issue(&id)).unwrap();
     assert_eq!(restored.state, trk_core::model::State::Claimed);
+}
+
+#[test]
+fn server_shutdown_drains_automatic_cleanup_and_its_terminal_probe() {
+    let e = Env::new();
+    let id = e.create(&["Terminal to clean up"]);
+    e.claim_gate(&id);
+    let binary = assert_cmd::cargo::cargo_bin("trk");
+    let entered = e.repo().join("gc-probe-entered");
+    let release = e.repo().join("gc-probe-release");
+    let closed = e.repo().join("gc-terminal-closed");
+    e.configure(|config| {
+        config["queue"]["gc"] = true.into();
+        config["queue"]["gc_grace"] = "0s".into();
+        config["launcher"]["profiles"]["gate-fixture"] = toml::Value::try_from(json!({
+            "exists": ["sh", "-c",
+                "touch \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.02; done; \"$3\" --json show \"$4\" > /dev/null",
+                "exists", entered, release, binary, id],
+            "close": ["sh", "-c", "echo once >> \"$1\"", "close", closed],
+        })).unwrap();
+    });
+    e.ok(&["close", &id]);
+    queue_enabled(&e, true);
+    e.ok(&["server", "start"]);
+    check_wait_until("automatic cleanup entering a terminal probe", || {
+        entered.exists()
+    });
+    let mut stop = queue_stop_client(&e, false);
+    check_wait_until(
+        "shutdown before the terminal probe's dependent CLI call",
+        || e.ok(&["server", "status"])["shutdown"]["force"] == false,
+    );
+    std::fs::write(&release, "").unwrap();
+    assert_eq!(stop_receipt(&mut stop), json!({"running":false}));
+    assert_eq!(std::fs::read_to_string(closed).unwrap(), "once\n");
 }
 
 fn queue_stop_client(e: &Env, force: bool) -> QueueCommand {

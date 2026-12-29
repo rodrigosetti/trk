@@ -484,7 +484,7 @@ struct Pass {
 
 /// Cleanup is advisory and separate from recording gate outcomes. Real passes
 /// already own the queue lock; previews only inspect queue ownership.
-fn sweep(env: &Env, a: &CheckArgs) -> Option<Value> {
+fn sweep(env: &Env, a: &CheckArgs, drain: Option<&crate::server::drain::Drain>) -> Option<Value> {
     if a.id.is_some() || a.no_gc || !env.user.check.gc {
         return None;
     }
@@ -500,6 +500,8 @@ fn sweep(env: &Env, a: &CheckArgs) -> Option<Value> {
     };
     let result = if a.dry_run {
         with_gc_lock(env, true, collect)
+    } else if let Some(drain) = drain {
+        drain.with_launcher(collect)
     } else {
         collect()
     };
@@ -693,7 +695,7 @@ fn pass(
             }
             return Ok(Ok(Pass {
                 results: out,
-                gc: collect_gc.then(|| sweep(env, a)).flatten(),
+                gc: collect_gc.then(|| sweep(env, a, None)).flatten(),
             }));
         };
         interrupt.check()?;
@@ -716,7 +718,7 @@ fn pass(
                 .as_ref()
                 .map_or(Ok(true), |p| p.watch.enabled(&store))?
         {
-            pass.gc = sweep(env, a);
+            pass.gc = sweep(env, a, progress.as_ref().and_then(|p| p.watch.drain));
         }
         Ok(Ok(pass))
     })();

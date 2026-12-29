@@ -245,6 +245,14 @@ fn exchange<T: DeserializeOwned>(
     let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(io("read", ErrorKind::UnexpectedEof));
     };
+    if matches!(route, "server/stop" | "server/stop/force") && buf.starts_with(b"HTTP/1.0 409 ") {
+        return Err(Error::new(
+            Code::Busy,
+            "an admitted task cannot stop the server that is waiting for it",
+        )
+        .with_hint("Use `trk server stop` from another terminal.")
+        .into());
+    }
     if buf.starts_with(b"HTTP/1.0 503 ") {
         return Err(busy_draining().into());
     }
@@ -258,6 +266,12 @@ fn exchange<T: DeserializeOwned>(
             invalid()
         }
     })
+}
+
+fn continuation_from_env() -> Option<Uuid> {
+    std::env::var(super::drain::CONTINUATION_ENV)
+        .ok()
+        .and_then(|token| Uuid::try_parse(&token).ok())
 }
 
 pub(super) fn busy_draining() -> Error {
@@ -455,9 +469,10 @@ impl Client {
         } else {
             "server/stop"
         };
+        let continuation = continuation_from_env();
         let mut unconfirmed = match socket::connect(&client.dir) {
             Ok(stream) => {
-                match exchange::<String>(stream, route, Some(id), &[], None, None, None) {
+                match exchange::<String>(stream, route, Some(id), &[], None, None, continuation) {
                     Ok(receipt) if receipt == *id => None,
                     Ok(_) => return Err(incompatible("shutdown owner changed")),
                     Err(e) if e.disconnected() => Some(Error::from(e)),

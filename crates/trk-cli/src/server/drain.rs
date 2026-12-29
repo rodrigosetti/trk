@@ -139,6 +139,27 @@ impl Drain {
         run()
     }
 
+    pub(crate) fn launcher_scope_draining() -> bool {
+        LAUNCHER_SCOPE
+            .with_borrow(|scope| scope.as_ref().is_some_and(|scope| scope.drain.stopping()))
+    }
+
+    pub(super) fn active_continuation(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Option<watch::Receiver<bool>> {
+        let token: Uuid = super::auth::single(headers, CONTINUATION_HEADER)
+            .ok()??
+            .parse()
+            .ok()?;
+        self.0
+            .continuations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&token)
+            .cloned()
+    }
+
     fn dependent(&self, req: &Request, browser: bool) -> Option<watch::Receiver<bool>> {
         if browser
             || req.method() != Method::POST
@@ -149,16 +170,7 @@ impl Drain {
         {
             return None;
         }
-        let token: Uuid = super::auth::single(req.headers(), CONTINUATION_HEADER)
-            .ok()??
-            .parse()
-            .ok()?;
-        self.0
-            .continuations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&token)
-            .cloned()
+        self.active_continuation(req.headers())
     }
 
     pub(super) fn admit_worker(&self, name: &str) -> bool {

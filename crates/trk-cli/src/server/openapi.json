@@ -59,14 +59,14 @@
       "post": {
         "operationId": "stopServer", "security": [], "x-transport": "socket", "summary": "Local private socket only. Request graceful shutdown of this instance.",
         "parameters": [{"name":"If-Match","in":"header","required":true,"description":"Quoted instance UUID","schema":{"type":"string"}}],
-        "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "412":{"description":"Missing or different instance"}}
+        "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "409":{"description":"An admitted task cannot wait for its own server to stop"}, "412":{"description":"Missing or different instance"}}
       }
     },
     "/api/v1/server/stop/force": {
       "post": {
         "operationId": "forceStopServer", "security": [], "x-transport": "socket", "summary": "Local private socket only. Request shutdown and interrupt this instance's gate checks.",
         "parameters": [{"name":"If-Match","in":"header","required":true,"description":"Quoted instance UUID","schema":{"type":"string"}}],
-        "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "412":{"description":"Missing or different instance"}}
+        "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "409":{"description":"An admitted task cannot wait for its own server to stop"}, "412":{"description":"Missing or different instance"}}
       }
     },
     "/api/v1/scheduler": {

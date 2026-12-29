@@ -131,9 +131,7 @@ pub(in crate::server) fn send_to<T: DeserializeOwned>(
 ) -> Result<T> {
     // Keep the negotiated instance, not the start lock, through long polls.
     client.transition = None;
-    let continuation = std::env::var(crate::server::drain::CONTINUATION_ENV)
-        .ok()
-        .and_then(|token| Uuid::try_parse(&token).ok());
+    let continuation = super::continuation_from_env();
     if client.hello.shutdown.is_some() && continuation.is_none() {
         return Err(super::busy_draining());
     }

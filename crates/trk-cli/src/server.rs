@@ -483,18 +483,26 @@ fn routes(auth: &Auth, reads: Router, hello: Hello, drain: &Drain) -> (Router, R
                 let instance = instance.clone();
                 private = private.route(
                     path,
-                    post(move |body: axum::body::Bytes| {
-                        let state = state.clone();
-                        let instance = instance.clone();
-                        async move {
-                            if !body.is_empty() {
-                                return Err(axum::http::StatusCode::BAD_REQUEST);
+                    post(
+                        move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                            let state = state.clone();
+                            let instance = instance.clone();
+                            async move {
+                                if !body.is_empty() {
+                                    return Err(axum::http::StatusCode::BAD_REQUEST);
+                                }
+                                // A task cannot wait for the instance that is waiting
+                                // for it. Validate the capability at this owner; a
+                                // session with an expired inherited token may stop it.
+                                if state.active_continuation(&headers).is_some() {
+                                    return Err(axum::http::StatusCode::CONFLICT);
+                                }
+                                state.stop(force);
+                                state.wait_for_gate_reservation().await;
+                                Ok(axum::Json(instance))
                             }
-                            state.stop(force);
-                            state.wait_for_gate_reservation().await;
-                            Ok(axum::Json(instance))
-                        }
-                    }),
+                        },
+                    ),
                 );
             }
             private

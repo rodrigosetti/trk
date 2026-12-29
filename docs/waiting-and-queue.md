@@ -789,6 +789,10 @@ still works during the drain. There is no automatic escalation. If you need to
 interrupt server-owned gates, use `trk server stop --force`, either initially
 or from a second terminal. It still waits for store work and admitted launches
 to settle. It does not interrupt separate foreground watches or manual passes.
+A launcher or gate cannot synchronously stop the server that is waiting for
+it; use another terminal. A queue or worker start already admitted when the
+server drains can save enabled intent for the next server start without
+dispatching any work in the draining instance.
 This is not a maintenance mode. **Every local server start resumes enabled
 automation**, including after an upgrade, crash or reboot. No boot service is
 installed. `trk server start`, `trk server run` and opening the local web dashboard

@@ -1,5 +1,6 @@
 //! Tracking uses a separate credential namespace. Neither browser bearers nor
 //! delegated sessions can select CLI attribution or use these private routes.
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -47,6 +48,14 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
             detail: serde_json::Map::new(),
         }),
     })
+}
+
+thread_local! {
+    static EXECUTOR_OWNER: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+pub(super) fn executor_owner() -> Option<u32> {
+    EXECUTOR_OWNER.get()
 }
 
 /// Process-local cwd, launcher placement, `SQLite` snapshot locks and signal
@@ -158,6 +167,7 @@ pub(crate) fn serve_request() {
             {
                 return Err(super::client::incompatible("executor owner changed"));
             }
+            EXECUTOR_OWNER.set(Some(pid));
         } else if let Some(client) = super::Client::status(&env)? {
             // Another process may have started the listener after discovery.
             return super::client::tracking::send_to(client, &mut { caller }, &request);
@@ -298,7 +308,6 @@ async fn call(
     let work = drain.job();
     let drain = drain.clone();
     tokio::task::spawn_blocking(move || {
-        let _work = work;
         let result = if matches!(
             request,
             Request::Read(Read::Runtime(_))
@@ -317,9 +326,12 @@ async fn call(
                 )
             })
         } else {
-            crate::env::Env::installation(&crate::Global::default())
-                .and_then(|env| execute(env, caller, request, false))
+            work.with_launcher(|| {
+                crate::env::Env::installation(&crate::Global::default())
+                    .and_then(|env| execute(env, caller, request, false))
+            })
         };
+        drop(work);
         Json(reply(result))
     })
     .await

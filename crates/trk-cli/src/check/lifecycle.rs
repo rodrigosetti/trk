@@ -295,10 +295,21 @@ pub(crate) fn start_runner(
         return Ok(started(env, Some(watch.pid), &watch.host, true, None));
     }
     bound_log(&env.loc.home.dir)?;
-    if !in_server {
-        workers::ensure(env)?;
-    }
+    let draining = if in_server {
+        crate::server::drain::Drain::launcher_scope_draining()
+    } else {
+        workers::ensure(env)?.draining
+    };
     let home = &env.loc.home.dir;
+    if draining {
+        return Ok(Out::Text(
+            "Queue enabled; it will resume on the next server start.".into(),
+            json!({
+                "enabled": true, "deferred": true, "pid": null, "supervisor_pid": null,
+                "host": hostname(), "log_path": home.join("queue.log"), "adopted": false,
+            }),
+        ));
+    }
     let mut owner = match workers::health(home)? {
         workers::Health::Running(owner) => owner,
         workers::Health::Conflict => return Err(Error::new(Code::Busy, workers::CONFLICT)),
