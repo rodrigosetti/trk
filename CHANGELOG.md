@@ -2,9 +2,9 @@
 
 ## Unreleased
 
+- `trk server stop` drains active gates, launches and requests, showing progress without disabling automation or ending sessions. Use `--force` only to interrupt server-owned checks; a later read can restart enabled automation.
 - Routine GitHub CI runs on Linux only. Validate both native release archives with a manual run; only a `v*` tag push can publish them after both trials and assembly succeed.
 - Attended source upgrades from SQLite 30 to 31 no longer mistake the installer's own status check for database changes. The installer still refuses to restart if verified files change before restart.
-- `trk server stop` drains active gates, launches and requests, showing progress without disabling automation or ending sessions. Use `--force` only to interrupt server-owned checks; a later read can restart enabled automation.
 
 ## 1.0.0
 
