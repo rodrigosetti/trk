@@ -147,11 +147,13 @@ try {
   }, 'landing leaves the next session running');
   assert.deepEqual(read(root + '/launched').trim().split('\n'), [first, next]);
 
-  // Refresh the worker after the gate closes the waiting issue so the
-  // revision-bound dialog reviews the remaining owner.
+  // The next session was already started before landing. Wait for the browser
+  // to drop the first owner before opening the revision-bound pause dialog.
   await openTab(page, 'Workers');
   await page.getByRole('button', { name: 'Refresh automation' }).click();
-  await page.getByRole('article', { name: 'Workers' }).getByRole('link').filter({ hasText: next })
+  const workers = page.getByRole('article', { name: 'Workers' });
+  await workers.getByText('· 1 owned · 0 available for new launches').waitFor();
+  await workers.getByRole('link').filter({ hasText: next })
     .locator('..').filter({ hasText: /· started/ }).waitFor();
   assert.equal((await confirm(page, 'Pause worker')).outcome, 'paused');
   const paused = worker();
