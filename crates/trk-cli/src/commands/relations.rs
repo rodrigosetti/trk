@@ -4,56 +4,89 @@ use trk_core::error::Result;
 
 use crate::Cmd;
 use crate::env::Env;
-use crate::render::Out;
+use crate::render::{Out, Renderer};
+use crate::{DepArgs, DepCmd, server};
 
-use crate::{DepCmd, server};
+use super::receipt::Receipt;
 
-pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
+pub(super) fn run(env: &Env, cmd: Cmd, renderer: &Renderer) -> Result<Out> {
     env.actor()?;
-    let (mut message, change, changed) = match cmd {
+    match cmd {
         Cmd::Dep {
             cmd: DepCmd::Add(args),
-        } => {
-            let (blocker, dependent) = args.endpoints()?;
-            (
-                format!("{blocker} is a blocker for {dependent}"),
-                Change::DepAdd {
-                    blocker,
-                    blocked: dependent,
-                },
-                Some("added"),
-            )
-        }
+        } => dependency(env, args, true, renderer),
         Cmd::Dep {
             cmd: DepCmd::Remove(args),
+        } => dependency(env, args, false, renderer),
+        Cmd::Link {
+            id,
+            url,
+            label,
+            full,
         } => {
-            let (blocker, dependent) = args.endpoints()?;
-            (
-                format!("{blocker} is no longer a blocker for {dependent}"),
-                Change::DepRemove {
-                    blocker,
-                    blocked: dependent,
-                },
-                None,
-            )
+            let change = Change::Link {
+                id: id.clone(),
+                url: url.clone(),
+                label,
+            };
+            let data = server::write(env, change, false)?;
+            let changed = bool::deserialize(&data["changed"])?;
+            let outcome = if changed {
+                url.trim().to_owned()
+            } else {
+                format!("{} already present", url.trim())
+            };
+            let action = if changed { "Linked" } else { "Kept link on" };
+            Ok(Receipt { renderer, full }.related(env, data, &id, action, &outcome))
         }
-        Cmd::Link { id, url, label } => (
-            format!("linked {id} to {}", url.trim()),
-            Change::Link { id, url, label },
-            Some("changed"),
-        ),
-        Cmd::Unlink { id, url } => (
-            format!("unlinked {id} from {}", url.trim()),
-            Change::Unlink { id, url },
-            None,
-        ),
+        Cmd::Unlink { id, url, full } => {
+            let change = Change::Unlink {
+                id: id.clone(),
+                url: url.clone(),
+            };
+            let data = server::write(env, change, false)?;
+            Ok(Receipt { renderer, full }.related(env, data, &id, "Unlinked", url.trim()))
+        }
         _ => unreachable!(),
-    };
-    let result = server::write(env, change, false)?;
-    if let Some(key) = changed
-        && !bool::deserialize(&result[key])?
-    {
-        message.push_str(" (already present)");
     }
-    Ok(Out::Text(message, result))
+}
+
+fn dependency(env: &Env, args: DepArgs, add: bool, renderer: &Renderer) -> Result<Out> {
+    let full = args.full;
+    let outgoing = args.blocks.is_some();
+    let (blocker, dependent) = args.endpoints()?;
+    let change = if add {
+        Change::DepAdd {
+            blocker,
+            blocked: dependent,
+        }
+    } else {
+        Change::DepRemove {
+            blocker,
+            blocked: dependent,
+        }
+    };
+    let data = server::write(env, change, false)?;
+    let added = !add || bool::deserialize(&data["added"])?;
+    let receipt = Receipt { renderer, full };
+    if !receipt.pretty() {
+        return Ok(Out::Data(data));
+    }
+    let (key, direction, other) = if outgoing {
+        ("blocker", "blocks", "blocked")
+    } else {
+        ("blocked", "blocked by", "blocker")
+    };
+    let id = data[key].as_str().unwrap_or_default().to_owned();
+    let other = data[other].as_str().unwrap_or_default();
+    let action = if !add {
+        "Removed dependency for"
+    } else if added {
+        "Added dependency for"
+    } else {
+        "Kept dependency for"
+    };
+    let existing = if added { "" } else { "; already present" };
+    let outcome = format!("{direction} #{other}{existing}");
+    Ok(receipt.related(env, data, &id, action, &outcome))
 }

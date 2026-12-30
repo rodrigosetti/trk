@@ -3,8 +3,8 @@
 Use `--json` for scripts. It is shorthand for `--format json` and takes precedence
 if both options are present. `--format pretty|json|jsonl` can also be set through
 `TRK_FORMAT`; without either option, stdout being a terminal selects pretty,
-otherwise JSON. JSON and JSONL do not contain ANSI styling. Pretty output is a
-view of the same command result, not a separate query.
+otherwise JSON. JSON and JSONL do not contain ANSI styling. Issue mutation
+receipts and `--full` are presentation choices; neither changes the JSON result.
 
 This chapter covers ordinary CLI command results, not every invocation with
 `--json`. These paths do not produce the success envelope:

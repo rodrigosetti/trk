@@ -43,13 +43,17 @@ async function pair(browser) {
   return page;
 }
 
-async function confirm(page, tab, action) {
-  await page.getByRole('navigation', { name: 'Dashboard' }).getByRole('link', { name: tab, exact: true }).click();
+function openTab(page, tab) {
+  return page.getByRole('navigation', { name: 'Dashboard' }).getByRole('link', { name: tab, exact: true }).click();
+}
+
+async function confirm(page, action) {
   const click = name => page.getByRole('button', { name, exact: true }).click();
   await click(action);
   const [result] = await Promise.all([page.waitForResponse('**/api/v1/automation/actions'),
     click('Confirm ' + action.toLowerCase())]);
-  assert.equal(result.status(), 200, action);
+  if (result.status() !== 200) assert.fail(`${action}: HTTP ${result.status()} ${await result.text()}`);
+  return result.json();
 }
 
 mkdirSync(root);
@@ -108,7 +112,8 @@ try {
   let page = await pair(browser);
   await page.locator(`.row[data-id="${first}"]`).getByText('First delivery').waitFor();
   assert(!worker().enabled && !cli('queue', 'status').enabled);
-  await confirm(page, 'Workers', 'Start worker');
+  await openTab(page, 'Workers');
+  await confirm(page, 'Start worker');
   await until(() => show(first).state === 'waiting', 'managed wait');
   const [run] = show(first).runs;
   assert.equal(show(first).notes[0].actor, run.actor);
@@ -126,16 +131,32 @@ try {
   await page.locator(`.row[data-id="${first}"]`).click();
   await page.locator('aside').getByText('MCP reviewed First delivery', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
-  await confirm(page, 'Queue', 'Start queue');
+  await openTab(page, 'Queue');
+  await confirm(page, 'Start queue');
   await until(() => show(first).state === 'closed', 'published gate');
   assert.equal(show(first).close_reason, 'done');
   assert.equal(read(repo + '/delivery'), first);
   assert.equal(git('rev-parse', 'HEAD'), read(root + '/verified').trim());
-  await until(() => show(next).notes.some(n => n.body === 'MCP reviewed Next delivery'), 'next admission');
-  assert.equal(worker().attempts[0].issue, next);
+  await until(() => {
+    const [owner] = worker().attempts;
+    return owner?.issue === next && owner.phase === 'started' &&
+      show(next).notes.some(n => n.body === 'MCP reviewed Next delivery');
+  }, 'next admission');
   assert.deepEqual(read(root + '/launched').trim().split('\n'), [first, next]);
-  await confirm(page, 'Workers', 'Pause worker');
-  await confirm(page, 'Queue', 'Stop queue');
+
+  // Workers and Queue can share a view from before the slot handoff. Review
+  // the new, fully started owner in Chrome before opening the revision-bound dialog.
+  await openTab(page, 'Workers');
+  await page.getByRole('button', { name: 'Refresh automation' }).click();
+  await page.getByRole('article', { name: 'Workers' }).getByRole('link').filter({ hasText: next })
+    .locator('..').filter({ hasText: /· started/ }).waitFor();
+  assert.equal((await confirm(page, 'Pause worker')).outcome, 'paused');
+  const paused = worker();
+  assert.equal(paused.intent, 'paused');
+  assert.deepEqual(paused.attempts.map(owner => owner.issue), [next]);
+
+  await openTab(page, 'Queue');
+  await confirm(page, 'Stop queue');
   put('finish', '');
   await until(() => show(next).state === 'open' && worker().occupied === 0, 'session release');
   await page.close();

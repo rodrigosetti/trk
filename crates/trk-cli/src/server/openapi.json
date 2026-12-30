@@ -435,6 +435,7 @@
         "issues":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
           "create_editor":{"type":"object","additionalProperties":false,"properties":{"repository":{"$ref":"#/components/schemas/OptionalCheckout"},"issue_type":{"$ref":"#/components/schemas/OptionalText"}}},
           "edit_editor":{"$ref":"#/components/schemas/IssueId"},"edit_repository":{"$ref":"#/components/schemas/IssueId"},
+          "mutation_issue":{"type":"object","additionalProperties":false,"required":["id","full"],"properties":{"id":{"type":"string"},"full":{"type":"boolean"}}},
           "epics":{"type":"object","additionalProperties":false,"required":["all","query"],"properties":{"all":{"type":"boolean"},"query":{"type":"string"},"repository":{"$ref":"#/components/schemas/OptionalCheckout"},"sort":{"$ref":"#/components/schemas/OptionalText"},"limit":{"$ref":"#/components/schemas/OptionalCount"}}}
         }},
         "lifecycle":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{"gates":{"$ref":"#/components/schemas/IssueId"},"gate_origin":{"type":"object","additionalProperties":false,"required":["id","name"],"properties":{"id":{"type":"string"},"name":{"type":"string"}}}}},

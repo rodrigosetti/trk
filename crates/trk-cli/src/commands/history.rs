@@ -2,13 +2,18 @@ use trk_core::error::Result;
 
 use crate::Cmd;
 use crate::env::Env;
-use crate::render::Out;
+use crate::render::{Out, Renderer};
 
-use super::read_value;
+use super::{read_value, receipt::Receipt};
 
-pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
+pub(super) fn run(env: &Env, cmd: Cmd, renderer: &Renderer) -> Result<Out> {
     match cmd {
-        Cmd::Note { id, text, amends } => {
+        Cmd::Note {
+            id,
+            text,
+            amends,
+            full,
+        } => {
             env.actor()?;
             let body = match text {
                 Some(text) if text != "-" => text,
@@ -16,10 +21,18 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             };
             let data = crate::server::write(
                 env,
-                trk_app::tracking::Change::Note { id, body, amends },
+                trk_app::tracking::Change::Note {
+                    id: id.clone(),
+                    body,
+                    amends,
+                },
                 false,
             )?;
-            Ok(Out::Text(format!("note #{} added", data["seq"]), data))
+            let outcome = match amends {
+                Some(previous) => format!("note #{} amends note #{previous}", data["seq"]),
+                None => format!("note #{}", data["seq"]),
+            };
+            Ok(Receipt { renderer, full }.related(env, data, &id, "Noted", &outcome))
         }
         Cmd::Log { id } => {
             let events = crate::server::read(

@@ -98,7 +98,9 @@ For prerequisites and the path through local landing, see
 
 Add `--run` to a valid `trk create` command to create an issue and
 immediately launch its agent, equivalent to `trk run <new-ID>` with default routing
-and launcher settings. It returns the run result (JSON `data.issue` is the new ID).
+and launcher settings. The receipt reports whether the session started;
+`--full` shows launch details. JSON still returns the run result (`data.issue`
+is the new ID).
 `--run` cannot be combined with `--dry-run`. If launching fails, the issue stays saved
 and the error identifies it. Fix the cause, then inspect `trk show <ID> --json`
 (`state`, `derived.ready`, and the claim's `host`, `launcher` and `terminal`).
@@ -119,6 +121,15 @@ Herdr launch errors include `run_id` and `launch_outcome` (`not_launched` or
 `trk sessions --json`, `herdr-app ls`, and `hc ls --json` on the recorded host before
 reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a completed
 managed session reacquire its old authority.
+
+Issue mutations print an outcome receipt on a terminal or with `--format pretty`, for example
+`Closed #04kq7 — Add claim leases (done).` This applies to `create`, `edit`,
+`claim`, `renew`, `release`, `wait`, `resume`, `close`, `reopen`, `note`,
+`link`, `unlink`, `dep add` and `dep remove`. Add `--full` for issue details.
+`--dry-run` on `create`, `edit`, `wait` or `close` describes a proposed change,
+not a saved one. A resume receipt reports the session outcome, not an agent's
+acknowledgement. Redirected output still defaults to JSON; `--full` does not
+change the structured response.
 
 For structured results, pass `--json` (or `--format pretty|json|jsonl` to choose
 a format). The [JSON API](json.md) uses `schema_version: 14`; command errors

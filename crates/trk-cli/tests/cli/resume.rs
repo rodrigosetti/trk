@@ -290,6 +290,42 @@ fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
 }
 
 #[test]
+fn resume_receipt_distinguishes_original_delivery_and_chat_report() {
+    let ui = WaitingUi::new();
+    let id = ui.e.create(&["Continue the work", "--id", "04kq7"]);
+    let original = original_claim(&ui, &id, Some("exact-origin"));
+
+    leave_waiting(&ui, &id, None);
+    ui.cmd()
+        .args([
+            "--format",
+            "pretty",
+            "resume",
+            &id,
+            "--message",
+            "Private human instructions",
+        ])
+        .assert()
+        .success()
+        .stdout("Resumed #04kq7 — Continue the work (original session in exact-origin).\n");
+    assert!(ui.text("messages").contains("Private human instructions"));
+
+    leave_waiting(&ui, &id, None);
+    ui.cmd()
+        .env("TRK_ACTOR", original.actor)
+        .args([            "--format", "pretty",
+            "resume",
+            &id,
+            "--chat-reply",
+            "--message",
+            "Private chat reply",])
+        .assert()
+        .success()
+        .stdout("Resumed #04kq7 — Continue the work (original session from reported human chat reply).\n");
+    assert!(!ui.text("messages").contains("Private chat reply"));
+}
+
+#[test]
 fn human_and_chat_resume_preserve_a_nonzero_exhausted_automatic_wake_budget() {
     let ui = WaitingUi::new();
     ui.e.set_config("max_wakes = 5", "max_wakes = 1");
