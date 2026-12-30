@@ -66,7 +66,11 @@ pub(crate) fn continue_worker(env: &Env, name: &str, seq: i64) -> Result<Out> {
         Continuation::Chat { message } => resume_chat(env, &mut store, &pending, message),
     };
     if let Err(error) = result {
-        if error.code() == Code::Busy {
+        // No disposition was committed. A signal before restoration must
+        // release the execution fence, not retire the waiting session.
+        if error.code() == Code::Busy
+            || matches!(&error, Error::Io(e) if e.kind() == std::io::ErrorKind::Interrupted)
+        {
             return Ok(Out::Silent(json!({"busy":true})));
         }
         // Route disappeared or policy was revoked before restoration. Do not

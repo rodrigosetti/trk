@@ -1268,13 +1268,16 @@ impl Proposal<'_> {
             started.output = output.text;
         }
         store.write(actor, false, |c| {
-            if !original_admission(c, run)? {
-                return Ok(());
+            let original = original_admission(c, run)?;
+            if original {
+                c.bind_terminal(id, &started.terminal)?;
             }
-            c.bind_terminal(id, &started.terminal)?;
             if let Some(attempt) = attempt {
+                // A fast wait releases the claim before the launcher returns.
+                // Confirm only this immutable attempt; worker_phase verifies
+                // its actor and current run, and ignores retired attempts.
                 c.worker_phase(&attempt.id, "started")?;
-            } else {
+            } else if original {
                 c.run_phase(&run.id, "started")?;
             }
             Ok(())

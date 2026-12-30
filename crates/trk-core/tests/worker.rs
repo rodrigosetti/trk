@@ -322,6 +322,40 @@ fn phases_require_the_exact_actor_and_order_but_allow_a_fast_wait() {
 }
 
 #[test]
+fn chat_restoration_does_not_confirm_a_pending_launch() {
+    let (_dir, mut store) = setup();
+    store.opts.worker_capacity = Some(2);
+    store.opts.worker_limits = std::sync::Arc::new(2usize);
+    let issue = create(&mut store);
+    let attempt = reserve(&mut store, &issue);
+    phase(&mut store, &attempt, "launching");
+    wait(&mut store, &issue, None);
+    let restored = store
+        .write(OWNER, false, |c| c.request_chat_resume(&issue, "Continue"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.authority_generation.unwrap().get(), 2);
+    assert_eq!(attempts(&store)[0].claim, restored.id);
+    wait(&mut store, &issue, None);
+    store
+        .read(None, |c| {
+            assert_eq!(c.worker_attempts("bugs")?[0].phase, "launching");
+            assert_eq!(c.worker_occupied("bugs")?, 1);
+            assert_eq!(c.worker_capacity_remaining()?, Some(1));
+            Ok(())
+        })
+        .unwrap();
+    assert!(phase(&mut store, &attempt, "started"));
+    store
+        .read(None, |c| {
+            assert_eq!(c.worker_occupied("bugs")?, 0);
+            assert_eq!(c.worker_capacity_remaining()?, Some(2));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn waits_retain_ownership_and_chat_reacquires_the_slot_only_after_release() {
     let (_dir, mut store) = setup();
     let issue = create(&mut store);

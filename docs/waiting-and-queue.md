@@ -1052,8 +1052,9 @@ to start another session.
 
 ### Waiting for worker capacity
 
-A manual wait, timer or other gate frees the worker slot and any installation
-slot without giving up the session. Gate checks, retries and closing without
+After startup is confirmed, a manual wait, timer or other gate frees the worker
+slot and any installation slot without giving up the session. A new claim
+does not confirm an uncertain launch. Gate checks, retries and closing without
 agent work need no worker slot. Manual `trk run` sessions use neither limit.
 
 When a worker-owned continuation cannot get both slots, human resume and
@@ -1063,6 +1064,11 @@ that needs follow-up or repair reports `result: "deferred"` and
 Check `waiting.resumption` in `trk show ID --json` for `human`, `chat` or
 `gate`, and `trk worker status NAME --json` for pending issue IDs. Do not
 repeat the request, run the gate again or start another session.
+
+If the original worker definition or its checkout is unavailable, restore it
+in its original scope. The queued request remains pending and cannot use a
+different worker. Interrupting a gate wake before claim restoration also
+leaves the saved result pending for the next admission.
 
 Queuing a continuation can start the local server without enabling a worker or
 the queue. The server retains the request across restarts and admits eligible

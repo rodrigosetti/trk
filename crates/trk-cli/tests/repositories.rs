@@ -1345,6 +1345,61 @@ fn worker_scopes_keep_selection_capacity_and_control_routes_separate() {
 }
 
 #[test]
+fn worker_resume_waits_for_its_original_checkout_without_global_fallback() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    worker_catalog(&e, &[&api], 1);
+    let issue = e.create(&api, ".", "Decision", &[]);
+    let id = issue["id"].as_str().unwrap();
+    let tick = e.trk(&e.root, &["worker", "tick", "default", "--repo", "api"]);
+    let attempt = &tick["attempts"][0];
+    data(
+        &e.cli(&e.root)
+            .env("TRK_ACTOR", attempt["actor"].as_str().unwrap())
+            .args(["wait", id, "--reason", "Choose"])
+            .output()
+            .unwrap(),
+    );
+    let moved = e.root.join("moved");
+    fs::rename(&api, &moved).unwrap();
+    let request = e.trk(&e.root, &["resume", id, "--message", "Proceed"]);
+    assert_eq!(request["outcome"], "queued");
+    assert!(e.trk(&e.root, &["show", id])["claim"].is_null());
+    assert_eq!(
+        e.trk(&e.root, &["worker", "tick", "default", "--dry-run"])["available"],
+        1
+    );
+    e.trk(&e.root, &["server", "stop"]);
+    let store = trk_core::Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    let pending = store.read(None, |c| c.resumption(id)).unwrap().unwrap();
+    assert_eq!(pending.worker, attempt["worker"]);
+    assert!(!moved.join("deliveries").exists());
+    fs::rename(moved, &api).unwrap();
+    e.trk(
+        &e.root,
+        &[
+            "worker",
+            "admit",
+            &pending.worker,
+            "--resumption",
+            &pending.seq.to_string(),
+        ],
+    );
+    let restored = e.trk(&e.root, &["show", id]);
+    assert_eq!(restored["claim"]["run_id"], attempt["run_id"]);
+    assert_eq!(restored["claim"]["authority_generation"], 2);
+    assert!(
+        fs::read_to_string(api.join("deliveries"))
+            .unwrap()
+            .contains("Proceed")
+    );
+}
+
+#[test]
 fn worker_admission_uses_saved_scope_and_isolates_missing_checkout_backoff() {
     let e = Fixture::new();
     let api = e.init("api", "main");

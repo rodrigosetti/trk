@@ -199,9 +199,7 @@ impl Ctx<'_> {
         for pending in self.candidates(None)? {
             let pending = pending?;
             let run = self.run_record(&pending.run_id)?;
-            if let Ok(slots) = self.original_slots(&run)
-                && self.worker_slot_blocker(&pending.worker, slots)?.is_none()
-            {
+            if self.resume_blocker(&run, &pending.worker)?.is_none() {
                 return Ok(Some(pending));
             }
         }
@@ -245,45 +243,59 @@ impl Ctx<'_> {
         Ok(free.min(global))
     }
 
-    pub(crate) fn resume_worker(
-        &self,
-        previous: &Claim,
-    ) -> Result<Option<(String, OriginalSlots)>> {
-        let Some(id) = &previous.run_id else {
-            return Ok(None);
-        };
-        let run = self.run_record(id)?;
-        if run.worker.is_none() {
-            return Ok(None);
+    fn resume_worker(&self, previous: &Claim) -> Result<Option<RunRecord>> {
+        previous
+            .run_id
+            .as_deref()
+            .map(|id| self.run_record(id))
+            .transpose()
+            .map(|run| run.filter(|r| r.worker.is_some()))
+    }
+
+    /// A missing original checkout can also prevent looking up the pinned
+    /// launcher. Do not classify that as a permanently lost delivery route.
+    ///
+    /// # Errors
+    /// Fails if the recorded run cannot be read.
+    pub fn worker_policy_unavailable(&self, previous: &Claim) -> Result<bool> {
+        Ok(self
+            .resume_worker(previous)?
+            .is_some_and(|run| self.original_slots(&run).is_err()))
+    }
+
+    fn resume_blocker(&self, run: &RunRecord, name: &str) -> Result<Option<&'static str>> {
+        match self.original_slots(run) {
+            Ok(slots) => self.worker_slot_blocker(name, slots),
+            Err(_) => Ok(Some("the original worker policy is unavailable")),
         }
-        let slots = self.original_slots(&run)?;
-        Ok(run.worker.map(|worker| (worker, slots)))
     }
 
     pub(crate) fn require_capacity(&self, previous: &Claim) -> Result<Option<String>> {
-        let Some((name, slots)) = self.resume_worker(previous)? else {
+        let Some(run) = self.resume_worker(previous)? else {
             return Ok(None);
         };
-        if let Some(reason) = self.worker_slot_blocker(&name, slots)? {
+        if let Some(name) = &run.worker
+            && let Some(reason) = self.resume_blocker(&run, name)?
+        {
             return Err(Error::new(Code::Busy, reason)
                 .with_issue(previous.issue_id.as_str())
                 .with_detail("worker_full", true));
         }
-        Ok(Some(name))
+        Ok(run.worker)
     }
 
     /// Reserve priority, not capacity or authority. The caller has validated
     /// the request and holds the issue's execution fence. Idempotent for an
     /// exact gate result; manual requests cannot overwrite an earlier one.
     pub(crate) fn defer(&self, previous: &Claim, request: &Continuation) -> Result<bool> {
-        let Some((name, slots)) = self.resume_worker(previous)? else {
-            return Ok(false);
-        };
-        if self.worker_slot_blocker(&name, slots)?.is_none() {
-            return Ok(false);
+        if let Some(run) = self.resume_worker(previous)?
+            && let Some(name) = &run.worker
+            && self.resume_blocker(&run, name)?.is_some()
+        {
+            self.enqueue(previous, request)?;
+            return Ok(true);
         }
-        self.enqueue(previous, request)?;
-        Ok(true)
+        Ok(false)
     }
 
     // Publish priority in the observation transaction, before liveness

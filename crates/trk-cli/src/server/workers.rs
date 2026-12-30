@@ -145,10 +145,14 @@ pub(crate) fn ensure(env: &Env) -> Result<(QueueSupervisor, ListenerInstance)> {
 /// A one-shot admission may have no enabled worker or queue. Never turn
 /// a committed authorization into a retryable error if startup fails.
 pub(crate) fn schedule_resume(env: &Env) {
-    if super::tracking::executor_owner().is_none()
-        && let Err(error) = Client::ensure(env, Mode::Local)
+    if super::tracking::executor_owner().is_some()
+        || matches!(health(&env.loc.home.dir), Ok(Health::Running(_)))
     {
-        eprintln!("trk: continuation saved; local server unavailable: {error}");
+        return;
+    }
+    // Darwin socket discovery changes the process-wide working directory.
+    if !super::reads::start_local(env).unwrap_or(false) {
+        eprintln!("trk: continuation saved; local server unavailable");
     }
 }
 

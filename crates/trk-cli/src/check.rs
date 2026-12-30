@@ -611,6 +611,7 @@ fn pass(
             Err(holder) => return Ok(Err(holder)),
         }
     };
+    let in_server = progress.as_ref().is_some_and(|p| p.watch.drain.is_some());
     let result = (|| {
         let mut store = env.store()?;
         // Observations must be durable before applying a result or delivering it.
@@ -727,7 +728,8 @@ fn pass(
     if let Some(lock) = queue_lock.as_mut() {
         lock.release()?;
     }
-    if let Ok(Ok(pass)) = &result
+    if !in_server
+        && let Ok(Ok(pass)) = &result
         && pass
             .results
             .iter()
@@ -835,7 +837,18 @@ fn run_gate(
     } else {
         None
     };
-    let replacement = if env.user.check.start_if_gone
+    // A terminal probe can outlive a shutdown request. Stop before either
+    // restoring authority or handing off to a replacement launcher.
+    interrupt.check()?;
+    let replacement = if wake.status == WakeStatus::LauncherUnavailable
+        && let Some(previous) = previous
+        && store.read(None, |c| c.worker_policy_unavailable(previous))?
+    {
+        // The checkout needed to resolve the worker can also own its launcher.
+        // Retain the observation instead of declaring the session gone.
+        wake = deferred_wake();
+        Some(CheckResult::Deferred)
+    } else if env.user.check.start_if_gone
         && wake.status == WakeStatus::GoneTerminal
         && let Some(previous) = previous.filter(|claim| claim.run_id.is_some())
         && let Some(record) = &gate_record

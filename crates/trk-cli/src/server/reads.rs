@@ -153,7 +153,7 @@ fn encode(value: &impl Serialize) -> Result<Bytes> {
 
 // Tailnet listeners never schedule. Local socket discovery changes the process
 // working directory on Darwin, so keep it outside this threaded server.
-fn start_local(env: &Env) -> std::io::Result<bool> {
+pub(super) fn start_local(env: &Env) -> std::io::Result<bool> {
     Ok(Command::new(std::env::current_exe()?)
         .args(["server", "start"])
         .env("TRK_HOME", &env.loc.home.dir)

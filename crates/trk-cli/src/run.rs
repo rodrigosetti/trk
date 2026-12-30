@@ -1322,7 +1322,17 @@ pub(crate) fn resume_locked(
         c.defer_human_resume(&previous, wait_id, message, allow_pass_wake, start_if_gone)
     };
     let queued_receipt = || json!({"issue":id,"outcome":"queued","delivered":false});
-    let launcher = session_launcher(env, &previous)?.ok_or_else(unavailable)?;
+    let launcher = match session_launcher(env, &previous) {
+        Ok(launcher) => launcher.ok_or_else(unavailable)?,
+        Err(error) => {
+            if store.write(&actor, false, |c| {
+                Ok(c.worker_policy_unavailable(&previous)? && defer(c)?)
+            })? {
+                return Ok(queued_receipt());
+            }
+            return Err(error);
+        }
+    };
     let session = match session_terminal(&previous)
         .and_then(|name| routed_session(env, &previous, launcher, name))
     {

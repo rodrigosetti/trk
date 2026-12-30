@@ -220,6 +220,8 @@ slot. `available` and previews account for eligible resumptions before fresh
 launches. The local server processes them even after restart or worker pause.
 A blocked delivery or a continuation in retry backoff does not reserve a
 free slot. Check issue notes for the retry time; do not repeat the request.
+If the worker or checkout is unavailable, restore the original policy and
+route rather than submitting another wake or switching workers.
 Changing the query does not evict owners. Closing, releasing, session exit
 or normal started-claim expiry ends ownership.
 

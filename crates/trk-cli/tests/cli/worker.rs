@@ -617,6 +617,49 @@ fn worker_wait_frees_capacity_and_immediate_wake_reuses_the_same_session() {
 }
 
 #[test]
+fn external_launcher_success_confirms_an_already_waiting_attempt() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[capacity]\nslots=1\n[workers.pool]\nquery='state=open'\nslots=1\n",
+    );
+    let id = e.create(&["Fast wait"]);
+    let entered = e.repo().join("entered");
+    let finish = e.repo().join("finish");
+    launcher_argv(
+        &e,
+        "start",
+        &[
+            "sh",
+            "-ec",
+            "touch \"$1\"; n=0; while [ ! -f \"$2\" ]; do n=$((n+1)); [ \"$n\" -lt 1000 ]; sleep 0.01; done",
+            "launch",
+            entered.to_str().unwrap(),
+            finish.to_str().unwrap(),
+        ],
+    );
+    let mut command = e.std_cmd();
+    command
+        .args(["--json", "worker", "tick", "pool"])
+        .stdout(Stdio::null());
+    let mut runner = CheckRunner::spawn_command(&e, command);
+    check_wait_until("launch entered", || entered.exists());
+    let owner = actor(&e, &id);
+    as_actor(&e, &owner, &["wait", &id, "-r", "Decide"]);
+    let pending = worker_status(&e, "pool");
+    assert_eq!(pending["occupied"], 1);
+    assert_eq!(pending["attempts"][0]["phase"], "launching");
+    std::fs::write(finish, "").unwrap();
+    assert!(runner.wait().success());
+    let confirmed = worker_status(&e, "pool");
+    assert_eq!(confirmed["attempts"][0]["id"], pending["attempts"][0]["id"]);
+    assert_eq!(confirmed["attempts"][0]["phase"], "started");
+    assert_eq!(confirmed["occupied"], 0);
+    assert_eq!(confirmed["available"], 1);
+    assert_eq!(e.ok(&["show", &id])["state"], "waiting");
+}
+
+#[test]
 fn worker_supervised_harness_wait_frees_its_slot_before_exit_without_closing_the_issue() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
@@ -3402,6 +3445,124 @@ fn server_slot_follows_failed_landing_exact_repair_and_next_dispatch() {
             &["rev-parse", "HEAD"]
         ),
         verified
+    );
+}
+
+#[test]
+fn removed_worker_defers_human_and_chat_requests_until_policy_returns() {
+    for chat in [false, true] {
+        let e = Env::new();
+        configure(&e, "[workers.pool]\nquery='state=open'\nslots=1\n");
+        let messages = record_deliveries(&e);
+        let id = e.create(&["Pending decision"]);
+        e.ok(&["worker", "tick", "pool"]);
+        let owner = actor(&e, &id);
+        as_actor(&e, &owner, &["wait", &id, "-r", "Decide"]);
+        let path = e.trk_dir().join("config.toml");
+        let policy = std::fs::read(&path).unwrap();
+        e.configure(|config| {
+            config.remove("workers");
+        });
+        let request = if chat {
+            as_actor(&e, &owner, &["resume", &id, "--chat-reply", "Proceed"])
+        } else {
+            e.ok(&["resume", &id, "--message", "Proceed"])
+        };
+        assert_eq!(request["outcome"], "queued");
+        let pending = e.ok(&["show", &id]);
+        assert_eq!(
+            pending["waiting"]["resumption"],
+            if chat { "chat" } else { "human" }
+        );
+        assert!(pending["claim"].is_null());
+        assert!(!messages.exists());
+        std::fs::write(path, policy).unwrap();
+        check_wait_until("delivery after worker policy returns", || messages.exists());
+        let resumed = e.ok(&["show", &id, "--with", "claims"]);
+        assert_eq!(resumed["claim"]["actor"], owner);
+        assert_eq!(resumed["claim"]["authority_generation"], 2);
+        assert_eq!(resumed["claims"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn interrupted_gate_admission_preserves_the_exact_result_until_restart() {
+    let e = Env::new();
+    configure(&e, "[workers.pool]\nquery='state=open'\nslots=1\n");
+    let messages = record_deliveries(&e);
+    let signal = e.repo().join("signal");
+    // Only the explicit admission child below sees this test variable. Its
+    // liveness probe signals its own parent before claim restoration.
+    launcher_argv(
+        &e,
+        "exists",
+        &[
+            "sh",
+            "-ec",
+            "if [ -n \"$TRK_TEST_INTERRUPT\" ]; then echo \"$TRK_TEST_INTERRUPT\" >> \"$1\"; kill -s \"$TRK_TEST_INTERRUPT\" \"$PPID\"; fi",
+            "probe",
+            signal.to_str().unwrap(),
+        ],
+    );
+    let id = e.create(&["Gate repair"]);
+    let gate = e.gate(&id, "echo checked >> observations; exit 1");
+    e.ok(&["worker", "tick", "pool"]);
+    e.wait_named(&id, &gate, &[]);
+    let path = e.trk_dir().join("config.toml");
+    let policy = std::fs::read(&path).unwrap();
+    e.configure(|config| {
+        config.remove("workers");
+    });
+    let pass = e.ok(&["queue", "run", &id, "--no-gc"]);
+    assert_eq!(pass["results"][0]["result"], "deferred", "{pass}");
+    let waiting = e.ok(&["show", &id]);
+    let result = &waiting["waiting"]["result"]["result_id"];
+    assert!(result.is_string());
+    e.ok(&["server", "stop"]);
+    std::fs::write(path, policy).unwrap();
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let request = store.read(None, |c| c.resumption(&id)).unwrap().unwrap();
+    for sig in ["INT", "TERM", "HUP"] {
+        e.cmd()
+            .env("TRK_TEST_INTERRUPT", sig)
+            .env("TRK_ACTOR", &request.actor)
+            .args([
+                "--json",
+                "worker",
+                "admit",
+                "pool",
+                "--resumption",
+                &request.seq.to_string(),
+            ])
+            .assert()
+            .success();
+        assert_eq!(
+            std::fs::read_to_string(&signal).unwrap().lines().last(),
+            Some(sig)
+        );
+        store
+            .read(None, |c| {
+                assert_eq!(c.next_resumption()?.unwrap().seq, request.seq);
+                assert!(c.active_claim(&id)?.is_none());
+                assert_eq!(c.issue(&id)?.wake_count, 0);
+                assert_eq!(c.executions()?, [] as [trk_core::execution::Execution; 0]);
+                assert!(c.check_lock()?.is_none());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!messages.exists());
+    }
+    e.ok(&["server", "start"]);
+    check_wait_until("retained wake delivered", || messages.exists());
+    let resumed = e.ok(&["show", &id, "--with", "claims"]);
+    assert_eq!(&resumed["gate_result"]["result_id"], result);
+    assert_eq!(resumed["claim"]["authority_generation"], 2);
+    assert_eq!(resumed["claims"].as_array().unwrap().len(), 2);
+    assert_eq!(resumed["wake_count"], 1);
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("observations")).unwrap(),
+        "checked\n"
     );
 }
 

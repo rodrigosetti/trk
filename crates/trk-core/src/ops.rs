@@ -2229,6 +2229,17 @@ impl Ctx<'_> {
         self.check_gc_overlap(previous.worktree.as_deref(), previous.terminal.as_deref())?;
         let generation = self.restore_run_generation(previous)?;
         let lease_until = self.lease_deadline(self.opts.agent_lease)?;
+        // The v31 claim trigger rebinds the worker and assumes a confirmed
+        // start. Preserve any outstanding launch across that same transaction.
+        let pending: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT phase FROM worker_attempt WHERE claim = ?1 AND run_id = ?2
+             AND phase IN ('reserved', 'launching')",
+                params![previous.id, previous.run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
         self.conn.execute(
             "INSERT INTO claim
              (issue_id, actor, claimed_at, lease_until, worktree, host, agent, terminal, launcher, run_id, authority_generation)
@@ -2249,10 +2260,21 @@ impl Ctx<'_> {
         )?;
         let claim = self.conn.last_insert_rowid();
         if let Some(run_id) = &previous.run_id {
+            if let Some(phase) = &pending {
+                self.conn.execute(
+                    "UPDATE worker_attempt SET phase = ?3 WHERE claim = ?1 AND run_id = ?2",
+                    params![claim, run_id, phase],
+                )?;
+            }
             self.conn.execute(
-                "UPDATE run SET current_claim = ?2, authority_generation = ?3, phase = 'started'
+                "UPDATE run SET current_claim = ?2, authority_generation = ?3, phase = ?4
                  WHERE id = ?1 AND ended_at IS NULL",
-                params![run_id, claim, generation],
+                params![
+                    run_id,
+                    claim,
+                    generation,
+                    pending.as_deref().unwrap_or("started")
+                ],
             )?;
         }
         let mut payload = json!({
