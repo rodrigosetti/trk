@@ -971,7 +971,12 @@ esac
         &["commit", "--allow-empty", "-m", "not accepted"],
     );
     f.ok(&["server", "start"]);
-    until(&|| f.ok(&["show", &f.id])["state"] == "closed");
+    // Closure commits before the queue finishes delivery and releases its
+    // execution. Require both within the same recovery deadline.
+    until(&|| {
+        f.ok(&["show", &f.id])["state"] == "closed"
+            && f.ok(&["queue", "list"])["executions"] == json!([])
+    });
     let record = f
         .store()
         .read(None, |c| c.latest_gate_result(&wait))
