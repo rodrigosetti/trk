@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
@@ -81,8 +82,7 @@ pub(super) fn router(
                     stopping.stop(false);
                     if let Some(workers) = &mut coordinator {
                         while workers.has_admission() && !crate::fixture_lifetime::ended() {
-                            if let Err(error) =
-                                workers.poll(&reader.env, &mut reader.store, &stopping)
+                            if let Err(error) = workers.poll(&reader.env, &reader.store, &stopping)
                             {
                                 eprintln!("trk worker coordinator: {error}");
                             }
@@ -95,7 +95,7 @@ pub(super) fn router(
             }
             if Instant::now() >= next {
                 if let Some(workers) = &mut coordinator
-                    && let Err(error) = workers.poll(&reader.env, &mut reader.store, &stopping)
+                    && let Err(error) = workers.poll(&reader.env, &reader.store, &stopping)
                 {
                     eprintln!("trk worker coordinator: {error}");
                 }
@@ -149,6 +149,20 @@ struct Reader {
 
 fn encode(value: &impl Serialize) -> Result<Bytes> {
     Ok(serde_json::to_vec(value)?.into())
+}
+
+// Tailnet listeners never schedule. Local socket discovery changes the process
+// working directory on Darwin, so keep it outside this threaded server.
+fn start_local(env: &Env) -> std::io::Result<bool> {
+    Ok(Command::new(std::env::current_exe()?)
+        .args(["server", "start"])
+        .env("TRK_HOME", &env.loc.home.dir)
+        .current_dir(&env.loc.home.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?
+        .success())
 }
 
 impl Reader {

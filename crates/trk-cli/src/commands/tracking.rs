@@ -112,7 +112,7 @@ pub(crate) fn execute(
             } else {
                 write(&env, key, change, dry_run)
             }?;
-            if standalone && resume && data["outcome"] == "queued" {
+            if standalone && !dry_run && resume && data["outcome"] == "queued" {
                 crate::server::workers::schedule_resume(&env);
             }
             Ok(data)

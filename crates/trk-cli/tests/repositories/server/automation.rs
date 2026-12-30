@@ -15,7 +15,7 @@ fn read(e: &Fixture, token: &str) -> Value {
     request(&mut curl(e, SOCKET, "automation"), token, 200)
 }
 
-fn configure(e: &Fixture, config: &str) {
+pub(super) fn configure(e: &Fixture, config: &str) {
     let path = e.root.join("tracker/config.toml");
     let mut text = fs::read_to_string(&path).unwrap();
     text.push_str(config);
@@ -677,42 +677,7 @@ fn automation_reports_worker_release_backoff() {
 
 #[test]
 fn automation_distinguishes_queued_resumption_from_running_owner() {
-    let e = setup();
-    configure(&e, "\n[workers.review]\nquery='type=change'\nslots=1\n");
-    let mut store = Store::open(
-        &e.root.join("tracker/trk.db"),
-        trk_core::StoreOpts::default(),
-    )
-    .unwrap();
-    for (actor, id) in [(AGENT, "00001"), ("agent:omp:running", "00002")] {
-        store
-            .write(actor, false, |c| {
-                let attempt = c
-                    .reserve_worker(
-                        "review",
-                        1,
-                        id,
-                        ClaimOpts {
-                            terminal: Some(format!("fixture-{id}")),
-                            ..Default::default()
-                        },
-                    )?
-                    .unwrap();
-                c.worker_phase(&attempt.id, "launching")?;
-                c.worker_phase(&attempt.id, "started")?;
-                if id == "00001" {
-                    c.wait(
-                        id,
-                        WaitOpts {
-                            reason: Some("Human review".into()),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-                Ok(())
-            })
-            .unwrap();
-    }
+    let (e, mut store) = sessions::full_worker();
     store
         .write(AGENT, false, |c| {
             assert!(

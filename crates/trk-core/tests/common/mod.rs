@@ -104,8 +104,11 @@ pub(crate) fn record_evidence(
         .record_attested_gate_result(
             id,
             &accepted.wait_id,
-            &attempt,
-            &ctx.now.to_string(),
+            trk_core::waits::GateAttempt {
+                id: &attempt,
+                started_at: &ctx.now.to_string(),
+                duration_ms: None,
+            },
             evidence,
             attestations,
         )?

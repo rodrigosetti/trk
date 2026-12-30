@@ -11,7 +11,7 @@ use crate::queue::QueueFailure;
 use crate::store::Ctx;
 
 mod resume;
-pub use resume::{Continuation, Resumption, WorkerLimits, has_resumptions};
+pub use resume::{Continuation, OriginalSlots, Resumption, WorkerLimits, has_resumptions};
 
 /// Persisted worker intent and diagnostics, independent of waiting-queue intent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -426,13 +426,32 @@ impl Ctx<'_> {
             .collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Whether a lease sweep could free capacity without another admission.
+    /// The write transaction still decides expiry and protects uncertain starts.
+    ///
+    /// # Errors
+    /// Fails if the worker or claim records cannot be read.
+    pub fn expired_worker_claim(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM worker_attempt w JOIN claim c ON c.id=w.claim
+             WHERE w.phase='started' AND c.released_at IS NULL AND c.lease_until < ?1)",
+            )?
+            .query_row([self.ts()], |row| row.get(0))?)
+    }
+
     /// Free installation slots, including all scopes and even removed workers'
     /// outstanding attempts. Lowering the limit does not evict existing owners.
     ///
     /// # Errors
     /// Fails if the number of occupied slots cannot be read as a `usize`.
     pub fn worker_capacity_remaining(&self) -> Result<Option<usize>> {
-        let Some(limit) = self.opts.worker_capacity else {
+        self.remaining_at(self.opts.worker_capacity)
+    }
+
+    fn remaining_at(&self, limit: Option<usize>) -> Result<Option<usize>> {
+        let Some(limit) = limit else {
             return Ok(None);
         };
         let occupied: usize = self.conn.query_row(
@@ -458,12 +477,12 @@ impl Ctx<'_> {
     pub(crate) fn worker_slot_blocker(
         &self,
         name: &str,
-        slots: usize,
+        slots: OriginalSlots,
     ) -> Result<Option<&'static str>> {
-        if self.worker_occupied(name)? >= slots {
+        if self.worker_occupied(name)? >= slots.worker {
             return Ok(Some("the original worker has no free slots"));
         }
-        if self.worker_capacity_remaining()? == Some(0) {
+        if self.remaining_at(slots.installation)? == Some(0) {
             return Ok(Some("the installation has no free worker slots"));
         }
         Ok(None)

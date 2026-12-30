@@ -976,6 +976,7 @@ Named-gate `waiting.result` and optional issue-level `gate_result` use a
 | --- | --- |
 | `result_id`, `wait_id`, `attempt_id` | Exact durable result, accepted wait and runner attempt identities. |
 | `started_at`, `finished_at`, `last_checked_at` | Runner observation times; reading a view does not refresh them. |
+| `duration_ms` | Optional runner-measured observation duration in milliseconds, excluding time queued for resumption. |
 | `accepted` | The immutable acceptance snapshot, including `gate`, inputs, display schema, obligations and `pending_work`. |
 | `evidence.kind: "observation"` | `evidence.observation` contains the validated `outcome` (`pending`, `satisfied`, `needs_attention`), summary and typed facts. Unknown facts remain explicit; they are not inferred successes. |
 | `evidence.kind: "runner_error"` | `evidence.error` contains an execution/protocol `kind`, `code` and bounded `diagnostic` (`text`, `original_bytes`, `truncated`); no successful observation is fabricated. |

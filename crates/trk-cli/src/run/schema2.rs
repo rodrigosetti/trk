@@ -56,6 +56,32 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     selected.map_err(|error| error.with_detail("plan", plan.inspection()))
 }
 
+fn check_selected_launcher(
+    plan: &mut RunPlan,
+    launcher: &Launcher,
+    caller: Option<&trk_app::tracking::Caller>,
+) -> Result<()> {
+    if !launcher.is_rex() && !launcher.is_available(caller) {
+        return Err(Error::new(
+            Code::ConfigInvalid,
+            "selected launcher is unavailable",
+        ));
+    }
+    for candidate in &mut plan.launchers {
+        if Some(&candidate.name) == launcher.name.as_ref() {
+            candidate.availability = Availability::Available;
+        }
+    }
+    for candidate in &mut plan.availability {
+        if matches!(candidate.kind, AvailabilityKind::Launcher)
+            && Some(&candidate.name) == launcher.name.as_ref()
+        {
+            candidate.availability = Availability::Available;
+        }
+    }
+    Ok(())
+}
+
 fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String {
     // The host launcher can finish admitted work during a drain; its new
     // session has independent intake, even before the launcher returns.
@@ -617,37 +643,30 @@ impl Proposal<'_> {
         let mut selected = match browser {
             Some(request) => request
                 .destination
-                .map(|destination| launcher::explicit(env, destination))
+                .map(|destination| launcher::explicit(env, &destination.profile))
                 .transpose()?,
             None if !args.dry_run && !args.print && !args.foreground => {
+                if let Some(run_id) = self
+                    .admission
+                    .replacement
+                    .as_ref()
+                    .and_then(|r| r.previous().run_id.as_deref())
+                    && let Some(launcher) = read_store.read(None, |c| {
+                        launcher::worker_replacement(
+                            env,
+                            c,
+                            c.run_record(run_id)?,
+                            repository.map(|repo| repo.id.as_str()),
+                        )
+                    })?
+                {
+                    check_selected_launcher(decisions, &launcher, env.caller.as_ref())?;
+                    return Ok(Some(launcher));
+                }
                 Some(choose_launcher(decisions, env)?)
             }
             None => None,
         };
-        if let Some(run_id) = self
-            .admission
-            .replacement
-            .as_ref()
-            .and_then(|r| r.previous().run_id.as_deref())
-            && let Some(launcher) = selected.as_mut()
-        {
-            let prior = read_store.read(None, |c| c.run_record(run_id))?;
-            if prior.worker.is_some() {
-                if prior.launcher != launcher.name || prior.rex.is_some() != launcher.is_rex() {
-                    return Err(Error::new(
-                        Code::InvalidState,
-                        "replacement would change the worker launcher",
-                    )
-                    .with_issue(id));
-                }
-                launcher.replacement_target = prior.rex.map(|pin| trk_core::rex::RexTarget {
-                    endpoint: pin.endpoint,
-                    host_id: pin.host_id,
-                    instance_id: pin.instance_id,
-                    session_id: pin.session_id,
-                });
-            }
-        }
         let repository_worker = worker.as_ref().filter(|w| {
             w.rex_routing == trk_core::config_v2::settings::WorkerRexRouting::Repository
         });
@@ -773,6 +792,9 @@ impl Proposal<'_> {
                 launcher,
                 self.repository.as_ref().map(|repo| repo.id.as_str())
             )?);
+            if self.admission.worker.is_some() || self.admission.replacement.is_some() {
+                identity["replacement_pin"] = json!(launcher::replacement_pin(launcher)?);
+            }
         }
         if branch.is_some() {
             identity["verification"] = json!(crate::gates::verification_pin(env));
@@ -836,24 +858,7 @@ impl Proposal<'_> {
             // Do not let an unapproved launch run even a configured availability
             // probe. Unlike the CLI, an unavailable selection never falls through.
             let launcher = selected.as_ref().ok_or_else(stale_preview)?;
-            if !launcher.is_rex() && !launcher.is_available(None) {
-                return Err(Error::new(
-                    Code::ConfigInvalid,
-                    "selected launcher is unavailable",
-                ));
-            }
-            for candidate in &mut plan.launchers {
-                if Some(&candidate.name) == launcher.name.as_ref() {
-                    candidate.availability = Availability::Available;
-                }
-            }
-            for candidate in &mut plan.availability {
-                if matches!(candidate.kind, AvailabilityKind::Launcher)
-                    && Some(&candidate.name) == launcher.name.as_ref()
-                {
-                    candidate.availability = Availability::Available;
-                }
-            }
+            check_selected_launcher(plan, launcher, None)?;
         }
         if args.dry_run {
             let data = if args.full {

@@ -238,12 +238,7 @@ impl Coordinator {
         self.admission.is_some()
     }
 
-    pub(super) fn poll(
-        &mut self,
-        env: &Env,
-        store: &mut Store,
-        drain: &super::Drain,
-    ) -> Result<()> {
+    pub(super) fn poll(&mut self, env: &Env, store: &Store, drain: &super::Drain) -> Result<()> {
         if (!drain.stopping() || self.admission.is_none()) && Instant::now() < self.next {
             return Ok(());
         }
@@ -305,16 +300,25 @@ impl Coordinator {
         }
         // A paused or one-shot worker still owns its waiting sessions. Use
         // the author of the accepted request, never an enabling operator.
-        let pending = trk_core::worker::has_resumptions(store.conn())?;
+        let mut pending = trk_core::worker::has_resumptions(store.conn())?;
         if pending {
-            store.opts.worker_capacity = env
-                .reload()?
-                .schema2
-                .catalog
-                .settings
-                .capacity
-                .slots
-                .map(std::num::NonZeroUsize::get);
+            let (expired, lock) =
+                store.read(None, |c| Ok((c.expired_worker_claim()?, c.check_lock()?)))?;
+            // Keep the observer read-only. Open a writer for the normal lease
+            // sweep only when a started session could be holding a stale slot.
+            if expired {
+                Store::open(&home.db, store.opts.clone())?.write(
+                    trk_core::wake::QUEUE_WAKE_ACTOR,
+                    false,
+                    |_| Ok(()),
+                )?;
+            }
+            // A live queue pass excludes all resumes, not fresh launches.
+            // Leave stale-owner recovery and the authoritative check to lock().
+            if let Some((pid, host, _, _)) = lock {
+                pending = host.as_deref() == hostname()
+                    && trk_core::system::process_liveness(pid) == trk_core::system::Liveness::Gone;
+            }
         }
         let next = store.read(None, |c| {
             if pending && let Some(pending) = c.next_resumption()? {

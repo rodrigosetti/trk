@@ -791,8 +791,10 @@ fn run_gate(
             )
         },
     );
-    let duration_ms =
-        u64::try_from(started.elapsed().as_millis()).map_err(std::io::Error::other)?;
+    let duration_ms = match &gate_record {
+        Some(record) => record.observation_duration_ms()?,
+        None => u64::try_from(started.elapsed().as_millis()).map_err(std::io::Error::other)?,
+    };
     let execution = &lock.execution;
     interrupt.check()?;
     let pass_wake = gate_record.as_ref().is_some_and(|record| {

@@ -1337,19 +1337,57 @@ fn queue_replacement_needs_a_completion_wake_and_never_runs_manual_waits() {
     }
 }
 
+fn replacement_pool() -> Tmux {
+    let tmux = Tmux::new();
+    tmux.e.configure(|config| {
+        config.insert(
+            "workers".into(),
+            toml::Value::try_from(json!({
+                "pool": {"query": "type=research", "slots": 1}
+            }))
+            .unwrap(),
+        );
+        let profiles = config["launcher"]["profiles"].as_table_mut().unwrap();
+        profiles.insert("preferred".into(), profiles["tmux"].clone());
+        config["launcher"]["use"] = toml::Value::try_from(["tmux", "preferred"]).unwrap();
+    });
+    tmux
+}
+
+#[test]
+fn worker_replacement_refuses_removed_or_changed_profile_without_fallback() {
+    let tmux = replacement_pool();
+    let id = tmux.e.create(&["Worker waits", "--type", "research"]);
+    tmux.ok(&["worker", "tick", "pool"]);
+    tmux.e.ok(&["wait", &id, "--force", "-r", "Human decision"]);
+    gone_tmux(&tmux);
+    let before = tmux_start_count(&tmux);
+    let refused = || {
+        tmux.cmd()
+            .args(["--json", "resume", &id, "--start-if-gone", "Continue"])
+            .assert()
+            .failure();
+        assert_eq!(tmux_start_count(&tmux), before);
+        assert_eq!(tmux.e.ok(&["show", &id])["state"], "waiting");
+    };
+    tmux.e.configure(|config| {
+        config["launcher"]["use"] = toml::Value::try_from(["preferred"]).unwrap();
+    });
+    refused();
+    tmux.e.configure(|config| {
+        config["launcher"]["use"] = toml::Value::try_from(["tmux", "preferred"]).unwrap();
+        config["launcher"]["profiles"]["tmux"]["available"] =
+            toml::Value::try_from(["sh", "-c", "touch \"$TRK_TEST_LAUNCHER/wrong-probe\""])
+                .unwrap();
+    });
+    refused();
+    assert!(!tmux.e.dir.path().join("wrong-probe").exists());
+}
+
 #[test]
 fn queue_replacement_preserves_worker_ownership_and_respects_capacity() {
     for mode in ["immediate", "deferred", "human"] {
-        let tmux = Tmux::new();
-        tmux.e.configure(|config| {
-            config.insert(
-                "workers".into(),
-                toml::Value::try_from(json!({
-                    "pool": {"query": "type=research", "slots": 1}
-                }))
-                .unwrap(),
-            );
-        });
+        let tmux = replacement_pool();
         let id = tmux.e.create(&["Worker waits", "--type", "research"]);
         let gate = tmux.e.gate(&id, "exit 1");
         tmux.ok(&["worker", "tick", "pool"]);
@@ -1392,8 +1430,12 @@ fn queue_replacement_preserves_worker_ownership_and_respects_capacity() {
             assert!(issue["claim"].is_null());
             assert_eq!(issue["runs"].as_array().unwrap().len(), 1);
             assert_eq!(tmux_start_count(&tmux), before);
-            // Restart with the isolated fake launcher on the server's PATH.
+            // A different usable first choice must not redirect or prevent
+            // either kind of queued worker replacement.
             tmux.ok(&["server", "stop"]);
+            tmux.e.configure(|config| {
+                config["launcher"]["use"] = toml::Value::try_from(["preferred", "tmux"]).unwrap();
+            });
             tmux.ok(&["server", "start"]);
             let pool = tmux.ok(&["worker", "status", "pool"]);
             assert_eq!(pool["resumptions"], json!([id]));
@@ -1408,6 +1450,7 @@ fn queue_replacement_preserves_worker_ownership_and_respects_capacity() {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0]["phase"], "ended");
         assert_eq!(runs[1]["worker"], "pool");
+        assert_eq!(runs[1]["launcher"], "tmux");
         assert_eq!(runs[1]["id"], issue["claim"]["run_id"]);
         if mode == "human" {
             assert!(

@@ -246,6 +246,37 @@ impl Ctx<'_> {
         Ok(active)
     }
 
+    fn session_resources(
+        &self,
+        id: &str,
+        kind: Kind,
+        wait: Option<&AcceptedWait>,
+    ) -> Result<BTreeSet<String>> {
+        let mut resources = BTreeSet::from([format!("issue:{id}")]);
+        if let Some(wait) = wait {
+            wait_keys(&mut resources, wait);
+        }
+        if kind == Kind::Gc {
+            for claim in self.claims(id)? {
+                session(&mut resources, &claim);
+            }
+        } else if let Some(claim) = self.session_claim(id)? {
+            session(&mut resources, &claim);
+        }
+        Ok(resources)
+    }
+
+    // Sends and reconciliation fences survive queue lock acquisition. Use
+    // the same keys as reservation, including aliases for the same terminal.
+    pub(crate) fn resume_fenced(&self, id: &str, held: &[Execution]) -> Result<bool> {
+        let wait = self.accepted_wait(id)?;
+        let keys = self.session_resources(id, Kind::Resume, wait.as_ref())?;
+        Ok(held.iter().any(|e| {
+            (e.owner.kind == Kind::Send || e.phase == "reconcile")
+                && conflicts(&e.owner.resources, &keys)
+        }))
+    }
+
     /// Only the accepted capability policy and stored identities supply keys.
     /// An explicit wait is mandatory for gates. Legacy manual waits may lack one.
     ///
@@ -276,7 +307,6 @@ impl Ctx<'_> {
                 "waiting queue owner has no execution identity",
             ));
         }
-        let mut resources = BTreeSet::from([format!("issue:{id}")]);
         let mut is_landing = false;
         let wait = self.accepted_wait(id)?;
         if let Some(expected) = expected
@@ -284,16 +314,7 @@ impl Ctx<'_> {
         {
             return Err(lost());
         }
-        if let Some(wait) = &wait {
-            wait_keys(&mut resources, wait);
-        }
-        if kind == Kind::Gc {
-            for claim in self.claims(id)? {
-                session(&mut resources, &claim);
-            }
-        } else if let Some(claim) = self.session_claim(id)? {
-            session(&mut resources, &claim);
-        }
+        let mut resources = self.session_resources(id, kind, wait.as_ref())?;
         if kind == Kind::Gate {
             let wait = expected.ok_or_else(lost)?;
             gate_keys(&mut resources, wait)?;

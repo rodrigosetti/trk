@@ -176,6 +176,7 @@ async fn action(
             if !session.active() {
                 return Err(Error::new(Code::NotPermitted, "session ended"));
             }
+            let local = r.local;
             let (writer, base) = r.writer()?;
             let mut env = base.reload()?;
             env.actor = Some(actor.to_owned());
@@ -244,6 +245,15 @@ async fn action(
                         Err(e) => return Err(e),
                     };
                     writer.record_dispatch(id, &op.binding(principal), &data)?;
+                    // The authorization and receipt are durable. A failed start
+                    // must not invite the operator to repeat the resume.
+                    if !local
+                        && matches!(op, Action::Resume { .. })
+                        && data["outcome"] == "queued"
+                        && !super::start_local(&env).unwrap_or(false)
+                    {
+                        eprintln!("trk: continuation saved; local server unavailable");
+                    }
                     Ok(Json(data))
                 }
             })

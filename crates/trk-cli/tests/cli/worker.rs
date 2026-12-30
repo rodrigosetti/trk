@@ -1786,7 +1786,7 @@ fn queue_only_never_admits_workers_and_worker_only_never_checks_conditions() {
 #[test]
 fn mixed_supervision_dispatches_during_slow_checks_and_checks_when_slots_are_full() {
     let e = Env::new();
-    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 2\n");
     let _cleanup = SupervisedWorkers {
         env: &e,
         names: &["bugs"],
@@ -1806,6 +1806,14 @@ fn mixed_supervision_dispatches_during_slow_checks_and_checks_when_slots_are_ful
         &["queue", "start", "--pause", "1s", "--no-gc"],
     );
     check_wait_until("slow queue condition entering", || entered.exists());
+    // The watcher was started without a shared limit. The worker still has
+    // two slots, so only a current installation policy can defer this wake.
+    e.configure(|config| {
+        config.insert(
+            "capacity".into(),
+            toml::Value::try_from(json!({"slots":1})).unwrap(),
+        );
+    });
     let first = e.create(&["Dispatch during check", "--type", "bug"]);
     let gate = e.gate(&first, "exit 1");
     e.ok(&["worker", "start", "bugs"]);
@@ -3491,6 +3499,9 @@ fn deferred_gate_wake(pass: bool) {
     let pending = e.ok(&["show", &first, "--with", "claims"]);
     assert_eq!(pending["state"], "waiting");
     assert_eq!(pending["waiting"]["resumption"], "gate");
+    let duration = &wake["results"][0]["duration_ms"];
+    assert!(duration.is_u64());
+    assert_eq!(&pending["waiting"]["result"]["duration_ms"], duration);
     assert!(pending["claim"].is_null());
     assert_eq!(pending["claims"].as_array().unwrap().len(), 1);
     assert!(pending.get("wake_count").is_none());
@@ -3515,6 +3526,10 @@ fn deferred_gate_wake(pass: bool) {
     check_wait_until("saved gate delivery before fresh admission", || {
         e.ok(&["dashboard"])["condition_runs"][0]["result"] == "woken"
     });
+    assert_eq!(
+        &e.ok(&["dashboard"])["condition_runs"][0]["duration_ms"],
+        duration
+    );
     let repaired = e.ok(&["show", &first, "--with", "claims"]);
     let observed = &pending["waiting"]["result"]["result_id"];
     assert!(observed.is_string(), "{pending}");
@@ -3600,6 +3615,32 @@ fn record_deliveries(e: &Env) -> PathBuf {
 }
 
 #[test]
+fn one_shot_worker_resumes_after_lease_expiry_without_another_writer() {
+    let e = Env::new();
+    configure(&e, "[workers.pool]\nquery='state=open'\nslots=1\n");
+    let messages = record_deliveries(&e);
+    let first = e.create(&["Waiting", "-p", "P0"]);
+    let second = e.create(&["Short-lived claim", "-p", "P1"]);
+    // The CLI sees two live leases while the independent server clock is
+    // already past the second lease. Only observe after submitting resume.
+    let past = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(48)).to_string();
+    let tick = ["worker", "tick", "pool"];
+    assert_results(&e.at(&past, &tick), &[(&first, "started")]);
+    let owner = actor(&e, &first);
+    e.at(&past, &["--as", &owner, "wait", &first, "-r", "Choose"]);
+    assert_results(&e.at(&past, &tick), &[(&second, "started")]);
+    let request = e.at(&past, &["resume", &first, "--message", "Continue"]);
+    assert_eq!(request["outcome"], "queued");
+    check_wait_until("queued delivery after expiry", || messages.exists());
+    let now = jiff::Timestamp::now().to_string();
+    assert_eq!(e.at(&now, &["show", &second])["state"], "open");
+    assert_eq!(
+        e.at(&now, &["show", &first])["claim"]["authority_generation"],
+        2
+    );
+}
+
+#[test]
 fn worker_human_and_chat_resumes_preempt_fresh_work_across_installation_capacity() {
     for source in ["human", "chat", "rejected"] {
         let e = Env::new();
@@ -3649,7 +3690,14 @@ fn worker_human_and_chat_resumes_preempt_fresh_work_across_installation_capacity
         assert_eq!(queued["delivered"], false);
         let duplicate = e.run(&["resume", &first, "Supersede the first instructions"]);
         assert_ne!(duplicate.0, 0, "{duplicate:?}");
-        let pending = e.ok(&["show", &first, "--with", "claims"]);
+        let pending = e.ok(&["show", &first, "--with", "claims,notes"]);
+        assert!(
+            pending["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["body"].as_str().unwrap().ends_with(message))
+        );
         assert_eq!(pending["state"], "waiting");
         assert_eq!(
             pending["waiting"]["resumption"],

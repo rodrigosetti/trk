@@ -24,7 +24,7 @@ pub(crate) fn continue_worker(env: &Env, name: &str, seq: i64) -> Result<Out> {
     };
     let id = &pending.issue;
     let result = match &pending.request {
-        Continuation::Gate { result_id } => {
+        Continuation::Gate { result_id } => (|| {
             // Compare the exact undisposed observation under the same lock
             // used by normal passes. Never fall through to a fresh attempt.
             let job = store.write(actor, false, |c| {
@@ -48,7 +48,7 @@ pub(crate) fn continue_worker(env: &Env, name: &str, seq: i64) -> Result<Out> {
                 run_gate(&mut task, &Interrupt::new()?, &issue, &wait, revision)?;
             }
             Ok(())
-        }
+        })(),
         Continuation::Human {
             message,
             allow_pass_wake,

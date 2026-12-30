@@ -2,6 +2,7 @@ use std::path::Path;
 
 use trk_core::error::{Code, Error, Result, bad_args};
 use trk_core::repository::Checkout;
+use trk_core::worker::OriginalSlots;
 use trk_core::worker_scope::{key, split};
 use trk_core::{Ctx, Store};
 
@@ -111,10 +112,9 @@ impl Scope {
 pub(crate) struct Limits(pub trk_core::config::ConfigDir);
 
 impl trk_core::worker::WorkerLimits for Limits {
-    fn slots(&self, run: &trk_core::run::RunRecord) -> Result<usize> {
-        Ok(resolve_slots(&self.0, run)?
-            .ok_or_else(|| Error::new(Code::InvalidState, "missing worker identity"))?
-            .worker)
+    fn slots(&self, run: &trk_core::run::RunRecord, _: Option<usize>) -> Result<OriginalSlots> {
+        resolve_slots(&self.0, run)?
+            .ok_or_else(|| Error::new(Code::InvalidState, "missing worker identity"))
     }
 }
 
@@ -170,9 +170,4 @@ fn resolve_slots(
             .slots
             .map(std::num::NonZeroUsize::get),
     }))
-}
-
-pub(crate) struct OriginalSlots {
-    pub worker: usize,
-    pub installation: Option<usize>,
 }

@@ -11,16 +11,25 @@ use crate::model::Claim;
 use crate::run::RunRecord;
 use crate::{Code, Ctx, Error, Result};
 
+#[derive(Debug, Clone, Copy)]
+pub struct OriginalSlots {
+    pub worker: usize,
+    pub installation: Option<usize>,
+}
+
 /// Current policy of the worker's defining scope, including on restart.
 pub trait WorkerLimits: std::fmt::Debug + Send + Sync {
     /// # Errors
     /// Fails if the original definition or checkout is no longer available.
-    fn slots(&self, run: &RunRecord) -> Result<usize>;
+    fn slots(&self, run: &RunRecord, installation: Option<usize>) -> Result<OriginalSlots>;
 }
 
 impl WorkerLimits for usize {
-    fn slots(&self, _: &RunRecord) -> Result<usize> {
-        Ok(*self)
+    fn slots(&self, _: &RunRecord, installation: Option<usize>) -> Result<OriginalSlots> {
+        Ok(OriginalSlots {
+            worker: *self,
+            installation,
+        })
     }
 }
 
@@ -130,18 +139,34 @@ impl Ctx<'_> {
             .collect())
     }
 
+    // Long-lived queues can predate changes to either limit. Resolve both
+    // from the same policy inside the claim restoration transaction.
+    fn original_slots(&self, run: &RunRecord) -> Result<OriginalSlots> {
+        self.opts
+            .worker_limits
+            .slots(run, self.opts.worker_capacity)
+    }
+
     /// Oldest request whose worker and installation both have room. An
     /// unavailable worker cannot stall unrelated workers sharing the cap.
     /// # Errors
     /// Fails if occupancy, ownership or the wait journal cannot be read.
     pub fn next_resumption(&self) -> Result<Option<Resumption>> {
-        if self.worker_capacity_remaining()? == Some(0) {
+        let held = self.executions()?;
+        // Queue admission cannot take over an uncertain non-send execution.
+        if held
+            .iter()
+            .any(|e| e.owner.kind != crate::execution::Kind::Send && e.uncertain())
+        {
             return Ok(None);
         }
         for pending in self.resumptions()? {
+            if !held.is_empty() && self.resume_fenced(&pending.issue, &held)? {
+                continue;
+            }
             let run = self.run_record(&pending.run_id)?;
-            if let Ok(slots) = self.opts.worker_limits.slots(&run)
-                && self.worker_occupied(&pending.worker)? < slots
+            if let Ok(slots) = self.original_slots(&run)
+                && self.worker_slot_blocker(&pending.worker, slots)?.is_none()
             {
                 return Ok(Some(pending));
             }
@@ -168,7 +193,7 @@ impl Ctx<'_> {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         let run = self.run_record(&pending.run_id)?;
-                        let limit = self.opts.worker_limits.slots(&run).unwrap_or(0);
+                        let limit = self.original_slots(&run).map_or(0, |s| s.worker);
                         let occupied = self.worker_occupied(entry.key())?;
                         entry.insert(limit.saturating_sub(occupied))
                     }
@@ -185,7 +210,10 @@ impl Ctx<'_> {
         Ok(free.min(global))
     }
 
-    pub(crate) fn resume_worker(&self, previous: &Claim) -> Result<Option<(String, usize)>> {
+    pub(crate) fn resume_worker(
+        &self,
+        previous: &Claim,
+    ) -> Result<Option<(String, OriginalSlots)>> {
         let Some(id) = &previous.run_id else {
             return Ok(None);
         };
@@ -193,7 +221,7 @@ impl Ctx<'_> {
         if run.worker.is_none() {
             return Ok(None);
         }
-        let slots = self.opts.worker_limits.slots(&run)?;
+        let slots = self.original_slots(&run)?;
         Ok(run.worker.map(|worker| (worker, slots)))
     }
 
@@ -291,10 +319,22 @@ impl Ctx<'_> {
                 }
             }
         }
-        self.event(Some(id), "note", json!({
-            "body": format!("{} continuation requested; worker capacity required before restoration.", request.kind()),
-            "worker_resume": {"wait_id":wait.wait_id, "request":request},
-        }))?;
+        let mut body = format!(
+            "{} continuation requested; worker capacity required before restoration.",
+            request.kind()
+        );
+        if let Continuation::Human { message, .. } | Continuation::Chat { message } = request {
+            body.push_str("\n\n");
+            body.push_str(message);
+        }
+        self.event(
+            Some(id),
+            "note",
+            json!({
+                "body": body,
+                "worker_resume": {"wait_id":wait.wait_id, "request":request},
+            }),
+        )?;
         self.conn
             .execute("UPDATE issue SET next_check_at=NULL WHERE id=?1", [id])?;
         Ok(())

@@ -365,6 +365,52 @@ fn waits_retain_ownership_and_chat_reacquires_the_slot_only_after_release() {
 }
 
 #[test]
+fn a_fenced_send_does_not_block_an_independent_queued_session() {
+    let (_dir, mut store) = setup();
+    let first = create(&mut store);
+    let second = create(&mut store);
+    let busy = create(&mut store);
+    for id in [&first, &second] {
+        let attempt = store
+            .write(OWNER, false, |c| {
+                c.reserve_worker(
+                    "bugs",
+                    1,
+                    id,
+                    ClaimOpts {
+                        terminal: Some(format!("session-{id}")),
+                        host: trk_core::system::hostname().map(str::to_owned),
+                        launcher: Some("worker-launcher".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap()
+            .unwrap();
+        phase(&mut store, &attempt, "launching");
+        phase(&mut store, &attempt, "started");
+        wait(&mut store, id, None);
+    }
+    reserve(&mut store, &busy);
+    store
+        .write(OWNER, false, |c| {
+            for id in [&first, &second] {
+                assert!(c.request_chat_resume(id, "Continue")?.is_none());
+            }
+            c.release_claim(&busy, false, None)?;
+            let send = c.reserve_execution(&first, trk_core::execution::Kind::Send, None)?;
+            send.phase(c, "delivering", None)?;
+            assert_eq!(c.next_resumption()?.unwrap().issue, second);
+            assert_eq!(c.worker_available("bugs", 1)?, 0);
+            send.phase(c, "finished", None)?;
+            send.release(c)?;
+            assert_eq!(c.next_resumption()?.unwrap().issue, first);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn backed_up_gate_request_wins_once_against_concurrent_admissions() {
     for worker in ["bugs", "other"] {
         let (dir, mut store) = setup();

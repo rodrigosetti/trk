@@ -107,6 +107,80 @@ fn only_the_local_listener_resumes_the_enabled_queue() {
 }
 
 #[test]
+fn queued_tailnet_resume_starts_local_scheduler_and_preserves_receipt_on_start_failure() {
+    for block_start in [false, true] {
+        let (e, mut store) = writes::sessions::full_worker();
+        install(&e);
+        let (owner, target) = start_remote(&e);
+        let from = format!("Origin: {ORIGIN}");
+        let session = pair(
+            remote(&e, &target, "session").args(["-H", &from]),
+            bootstrap(&e)["code"].as_str().unwrap(),
+            200,
+        );
+        let token = session["token"].as_str().unwrap();
+        let history = request(&mut remote(&e, &target, "issues/00001/runs"), token, 200);
+        let current = &history["current"];
+        let body = json!({"resume": {
+            "issue":"00001", "run_id":current["run_id"], "generation":current["generation"],
+            "wait_id":current["wait_id"], "message":"Continue after review"
+        }})
+        .to_string();
+        let key = format!("Idempotency-Key: {}", uuid::Uuid::new_v4());
+        let submit = || {
+            request(
+                remote(&e, &target, "session-actions")
+                    .args(["-H", &from, "-H", &key])
+                    .args(json_body(&body)),
+                token,
+                200,
+            )
+        };
+        let status = || e.trk(&e.root, &["server", "status"]);
+        assert_eq!(status()["running"], false);
+        if block_start {
+            // A directory in place of the private start lock refuses startup.
+            let dir = e.root.join("tracker/server");
+            fs::create_dir_all(dir.join("start.lock")).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let receipt = submit();
+        assert_eq!(
+            receipt,
+            json!({"run_id":current["run_id"],"outcome":"queued","delivered":false})
+        );
+        assert_eq!(submit(), receipt);
+        assert_eq!(status()["running"], !block_start);
+        let pending = store
+            .read(None, |c| c.resumption("00001"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.actor, OWNER);
+        assert_eq!(pending.wait_id, current["wait_id"]);
+        stop(&e, owner);
+        if !block_start {
+            store
+                .write("agent:omp:running", false, |c| {
+                    c.release_claim("00002", false, Some("Capacity available"))
+                })
+                .unwrap();
+            // Read the local socket directly: a CLI show could start a missing listener.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let issue = local(&e, "issues/00001");
+                if issue["claim"]["authority_generation"] == 2 {
+                    assert_eq!(issue["claim"]["run_id"], current["run_id"]);
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "{issue}");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            e.trk(&e.root, &["server", "stop"]);
+        }
+    }
+}
+
+#[test]
 fn same_operator_separate_origins_and_credentials() {
     let e = writes::setup();
     install(&e);

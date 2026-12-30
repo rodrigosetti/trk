@@ -91,9 +91,8 @@ fn select_available<'a>(
 
 /// Only profiles in the effective launch order may be selected. Do not run a
 /// configured availability probe until the launch has matched its preview.
-pub(crate) fn explicit(env: &Env, destination: &trk_app::launch::Destination) -> Result<Launcher> {
+pub(crate) fn explicit(env: &Env, name: &str) -> Result<Launcher> {
     let profiles = &env.schema2.catalog.settings.launcher;
-    let name = destination.profile.as_str();
     if !profiles
         .use_profiles
         .iter()
@@ -194,18 +193,21 @@ pub(crate) fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher
 /// Preserve the original repository-only digest format. Startup, selection and
 /// naming rules are irrelevant once a terminal is bound. Never log argv or secrets.
 fn control_pin(p: &settings::LauncherProfile) -> Result<String> {
+    fingerprint(&(
+        &p.driver, &p.server, &p.attach, &p.send, &p.exists, &p.focus, &p.close, &p.rename,
+    ))
+}
+
+fn fingerprint(value: &impl serde::Serialize) -> Result<String> {
     use sha2::{Digest, Sha256};
 
-    let route = (
-        &p.driver, &p.server, &p.attach, &p.send, &p.exists, &p.focus, &p.close, &p.rename,
-    );
-    let bytes = serde_json::to_vec(&route)?;
+    let bytes = serde_json::to_vec(value)?;
     let mut pin = String::from("sha256:");
     data_encoding::HEXLOWER.encode_append(&Sha256::digest(bytes), &mut pin);
     Ok(pin)
 }
 
-#[derive(serde::Serialize, Deserialize)]
+#[derive(serde::Serialize, Deserialize, PartialEq)]
 #[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Pin {
     User {
@@ -241,6 +243,7 @@ pub(crate) fn pin(env: &Env, launcher: &Launcher, repository_id: Option<&str>) -
 struct Identity {
     launcher: String,
     launcher_pin: Option<Pin>,
+    replacement_pin: Option<String>,
     repository_launcher: Option<String>,
 }
 
@@ -248,7 +251,7 @@ fn recorded_pin(
     c: &trk_core::Ctx<'_>,
     run: &trk_core::run::RunRecord,
     name: &str,
-) -> Result<Option<Pin>> {
+) -> Result<(Option<Pin>, Option<String>)> {
     let mut stmt = c.conn.prepare(
         "SELECT json_extract(payload, '$.launch_plan.identity')
          FROM event WHERE issue_id = ?1 AND op = 'set'
@@ -259,7 +262,7 @@ fn recorded_pin(
         if run.launch_intent.is_some() {
             return Err(invalid("missing recorded launcher identity"));
         }
-        return Ok(None);
+        return Ok((None, None));
     };
     let identity: Identity = serde_json::from_str(
         row.get_ref(0)?
@@ -270,17 +273,57 @@ fn recorded_pin(
     if rows.next()?.is_some() || identity.launcher != name {
         return Err(invalid("ambiguous recorded launcher identity"));
     }
-    match (identity.launcher_pin, identity.repository_launcher) {
-        (pin, None) => Ok(pin),
-        (None, Some(control)) => Ok(Some(Pin::Repository {
+    let pin = match (identity.launcher_pin, identity.repository_launcher) {
+        (pin, None) => pin,
+        (None, Some(control)) => Some(Pin::Repository {
             repository_id: run
                 .repository_id
                 .clone()
                 .ok_or_else(|| invalid("missing recorded launcher repository"))?,
             control,
-        })),
-        (Some(_), Some(_)) => Err(invalid("ambiguous recorded launcher pins")),
+        }),
+        (Some(_), Some(_)) => return Err(invalid("ambiguous recorded launcher pins")),
+    };
+    Ok((pin, identity.replacement_pin))
+}
+
+// A replacement also executes the availability and start commands. Keep their
+// fingerprint separate so edits to startup never disable live terminal control.
+pub(crate) fn replacement_pin(launcher: &Launcher) -> Result<String> {
+    fingerprint(&launcher.profile)
+}
+
+pub(crate) fn worker_replacement(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    run: trk_core::run::RunRecord,
+    repository_id: Option<&str>,
+) -> Result<Option<Launcher>> {
+    if run.worker.is_none() {
+        return Ok(None);
     }
+    let name = run
+        .launcher
+        .as_deref()
+        .ok_or_else(|| invalid("missing worker launcher"))?;
+    let mut launcher = explicit(env, name)?;
+    let (recorded, replacement) = recorded_pin(c, &run, name)?;
+    if run.repository_id.as_deref() != repository_id
+        || run.rex.is_some() != launcher.is_rex()
+        || recorded != Some(pin(env, &launcher, repository_id)?)
+        || (replacement.is_some() && replacement != Some(replacement_pin(&launcher)?))
+    {
+        return Err(invalid(format!(
+            "recorded worker launcher {name} changed; restore the original profile"
+        )));
+    }
+    launcher.replacement_target = run.rex.map(|pin| trk_core::rex::RexTarget {
+        endpoint: pin.endpoint,
+        host_id: pin.host_id,
+        instance_id: pin.instance_id,
+        session_id: pin.session_id,
+    });
+    Ok(Some(launcher))
 }
 
 pub(crate) fn for_run(
@@ -301,7 +344,7 @@ pub(crate) fn for_run(
     let Some(name) = run.launcher.as_deref().filter(|name| !name.is_empty()) else {
         return Ok(None);
     };
-    let pin = recorded_pin(c, run, name)?;
+    let (pin, _) = recorded_pin(c, run, name)?;
     let cwd = match (&run.checkout, &run.repository_id) {
         (Some(checkout), Some(_)) => {
             checkout.check_metadata().map_err(invalid)?;
