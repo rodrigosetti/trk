@@ -16,7 +16,7 @@ not a `--repo` override. Selecting a repository at filing automatically trusts
 the primary checkout's optional `.trk/config.toml`, including executable gate
 and verification settings. Review those before selecting a checkout; there is
 no registration or trust prompt. Independent work ignores checkout settings.
-Manual waits and timers on such issues require no Git checkout.
+Manual waits, timers and blocker prerequisites on such issues require no Git checkout.
 
 Each gated wait records its issue, originating claim when present, workspace,
 gate, inputs and schedule. Associated waits retain the checkout identity.
@@ -252,6 +252,37 @@ self-reported permission or attestation does not authorize completion.
 deadline gate rejects it. Relative deadline inputs are resolved once at
 acceptance and retained across retries and restart, not extended by queue passes.
 Manual waits have no handler and remain unexecuted even with `queue run --all`.
+
+### Resume after blockers finish
+
+For work that hasn't started, just add the dependency. It controls whether an
+open issue is ready. If you're already working on `04kq7` and discover you need
+`0r9wh`, use the same edge to pause **this session**:
+
+```sh
+trk dep add 0r9wh --blocks 04kq7 --json
+trk gates --issue 04kq7 --json
+trk wait 04kq7 --gate blockers-satisfied --reason "Need 0r9wh before continuing" --json
+```
+
+Unlike `release`, this requests continuation, not a fresh dispatch. Unlike
+`observe`, it ends the claim without keeping a process blocked. A confirmed
+worker session frees its slot so the blocker can run. The queue checks the
+live predicate again before granting a wake, which needs worker capacity and
+the normal wake allowance. Success never closes the issue or replaces landing.
+
+The gate takes no parameters, `--every` or `--on-pass close`. It uses the
+current incoming edges across the installation, including other repositories.
+With `all`, every blocker must finish `done`; with `any`, one is enough.
+No blockers (including after removal) also satisfies either mode. Abandonment
+needs attention when it prevents success: any abandonment under `all`, or
+all blockers abandoned under `any`. Otherwise the gate stays pending.
+
+`trk show 04kq7 --json` exposes the observation in `waiting.result`. Pending
+has no next run. Closing or reopening a blocker, editing edges or changing
+`--blocker-mode` updates the observation even while the queue is offline.
+The queue recovers on restart; it doesn't poll the graph. A new blocker or a
+reopen can invalidate an undelivered success before the claim is restored.
 
 ### Timer prerequisites
 

@@ -38,6 +38,9 @@ pub(super) fn eligible(c: &Ctx<'_>, issue: &Issue) -> Result<Option<AcceptedWait
         }
         return Ok(Some(wait));
     }
+    if gate.observes_blockers() && issue.next_check_at.is_none() {
+        return Ok(None);
+    }
     if gate.handler.get("executor").is_some()
         && issue.last_check_at.is_some()
         && let Some(next) = issue.next_check_at.as_deref()

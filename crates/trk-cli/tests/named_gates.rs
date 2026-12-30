@@ -268,7 +268,7 @@ fn missing_git_locks_are_diagnosed_before_claim_release() {
 
 // Persist a real gate in the previous snapshot shape through the store's
 // acceptance boundary, without editing the database or invoking another CLI.
-fn pre_lock_wait(f: &Fixture, prior_fingerprint: Option<&str>) {
+fn historical_wait(f: &Fixture, prior_fingerprint: Option<&str>, pre_lock: bool) {
     f.store()
         .write(ACTOR, false, |c| {
             let wait = c.accepted_wait(&f.id)?.unwrap();
@@ -276,10 +276,12 @@ fn pre_lock_wait(f: &Fixture, prior_fingerprint: Option<&str>) {
                 unreachable!()
             };
             gate.obligations = wait.obligations;
-            gate.obligations
-                .as_object_mut()
-                .unwrap()
-                .remove("requirements");
+            if pre_lock {
+                gate.obligations
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("requirements");
+            }
             if let Some(previous) = prior_fingerprint {
                 previous.clone_into(&mut gate.definition_fingerprint);
                 gate.context["definition_fingerprint"] = json!(previous);
@@ -320,7 +322,7 @@ fn pre_lock_standard_timer_keeps_its_deadline_and_handler_across_upgrade() {
         "--param",
         "after=\"1h\"",
     ]);
-    pre_lock_wait(&f, Some(digest));
+    historical_wait(&f, Some(digest), true);
     let preview = &f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0];
     assert!(preview["problem"].is_null(), "{preview}");
     assert!(
@@ -334,6 +336,44 @@ fn pre_lock_standard_timer_keeps_its_deadline_and_handler_across_upgrade() {
         f.ok(&["show", &f.id])["waiting"]["definition_fingerprint"],
         *digest
     );
+}
+
+#[test]
+fn standard_300_unmanaged_timer_retains_its_lane_and_honors_revocation() {
+    let f = timer_fixture();
+    f.ok(&[
+        "wait",
+        &f.id,
+        "--gate",
+        "timer",
+        "--reason",
+        "later",
+        "--param",
+        "after=\"1h\"",
+    ]);
+    // Actual 3.0.0 timer fingerprint with lock requirements, no selected plan.
+    let digest = "sha256:83f3183bd2fdcc806966e63d86827a2e1d0507c891dcc98f3b68edbef278ce1d";
+    historical_wait(&f, Some(digest), false);
+    let config = std::fs::read_to_string(f.dir.path().join(".trk/config.toml")).unwrap();
+    f.write(
+        "config.toml",
+        &format!("{config}\n[exports.gates]\nready = 'std.gates.blockers-satisfied'\n"),
+    );
+    let preview = &f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0];
+    assert!(preview["problem"].is_null(), "{preview}");
+    assert!(
+        !preview["locks"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("global"))
+    );
+    assert_eq!(f.run()["result"], "retry");
+    assert_eq!(
+        f.ok(&["show", &f.id])["waiting"]["definition_fingerprint"],
+        digest
+    );
+    f.write("config.toml", CONFIG);
+    assert!(f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0]["problem"].is_string());
 }
 
 #[test]
@@ -924,6 +964,227 @@ fn wake_cap_and_delivery_failure_reopen_without_completion() {
     }
 }
 
+fn blocker_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.write(
+        "config.toml",
+        &format!(
+            "{}\n[imports]\nstd = \"builtin:standard@1\"\n",
+            CONFIG.replace(
+                "gates = [\"gates.report\"]",
+                "gates = [\"std.gates.blockers-satisfied\"]"
+            )
+        ),
+    );
+    f
+}
+
+fn blocker_wait(f: &Fixture) {
+    f.ok(&[
+        "wait",
+        &f.id,
+        "--gate",
+        "blockers-satisfied",
+        "--reason",
+        "Need the foundation",
+    ]);
+}
+
+fn blocker_result(f: &Fixture, outcome: &str) -> Value {
+    let shown = f.ok(&["show", &f.id]);
+    assert_eq!(shown["state"], "waiting");
+    assert_eq!(shown["derived"]["ready"], false);
+    let waiting = &shown["waiting"];
+    assert_eq!(waiting["due"], outcome != "pending");
+    assert_eq!(waiting["next_run_at"].is_null(), outcome == "pending");
+    assert_eq!(
+        waiting["result"]["evidence"]["observation"]["outcome"],
+        outcome
+    );
+    waiting["result"]["result_id"].clone()
+}
+
+#[test]
+fn blockers_satisfied_is_parameterless_wake_only_and_empty_is_immediate() {
+    let f = blocker_fixture();
+    let gates = f.ok(&["gates", "--issue", &f.id]);
+    let gate = &gates["gates"][0];
+    assert_eq!(gate["name"], "blockers-satisfied");
+    assert_eq!(gate["parameters"], json!({}));
+    assert_eq!(gate["purpose"], "prerequisite");
+    assert_eq!(gate["default_on_pass"], "wake");
+    for options in [
+        ["--param", "id=\"other\""],
+        ["--every", "1m"],
+        ["--on-pass", "close"],
+    ] {
+        let output = f
+            .command()
+            .args([
+                "wait",
+                &f.id,
+                "--gate",
+                "blockers-satisfied",
+                "-r",
+                "Continue",
+                "--json",
+            ])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+    }
+    blocker_wait(&f);
+    let result = blocker_result(&f, "satisfied");
+    assert_eq!(f.run()["result"], "pass_woken");
+    let shown = f.ok(&["show", &f.id]);
+    assert_eq!(shown["state"], "claimed");
+    assert_eq!(shown["gate_result"]["result_id"], result);
+    assert!(shown["close_reason"].is_null());
+    assert_eq!(f.calls(), "");
+}
+
+#[test]
+fn blockers_satisfied_tracks_live_modes_abandonment_and_reopening_without_polling() {
+    let f = blocker_fixture();
+    let a = f.ok(&["create", "First", "--blocks", &f.id]);
+    let a = a["id"].as_str().unwrap();
+    blocker_wait(&f);
+    let wait_id = f.wait_id();
+    let initial = blocker_result(&f, "pending");
+    f.store()
+        .read(None, |c| {
+            assert!(c.check_delay()?.is_none());
+            assert_eq!(c.check_queue(false)?, [] as [trk_core::model::Issue; 0]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(f.ok(&["list", "due"]), json!([]));
+    assert_eq!(
+        f.ok(&["queue", "run", "--all", "--no-gc"])["results"],
+        json!([])
+    );
+    assert_eq!(
+        timer_at(&f, "2030-01-01T00:00:00Z", &["queue", "run", "--no-gc"])["results"],
+        json!([])
+    );
+    assert_eq!(blocker_result(&f, "pending"), initial);
+    f.ok(&["close", a, "--abandoned"]);
+    blocker_result(&f, "needs_attention");
+    let b = f.ok(&["create", "Alternative", "--blocks", &f.id]);
+    let b = b["id"].as_str().unwrap();
+    blocker_result(&f, "needs_attention");
+    f.ok(&["edit", &f.id, "--blocker-mode", "any"]);
+    blocker_result(&f, "pending");
+    f.ok(&["close", b]);
+    let stale = blocker_result(&f, "satisfied");
+    f.ok(&["reopen", b]);
+    blocker_result(&f, "pending");
+    f.store()
+        .write(ACTOR, false, |c| {
+            let disposition = |result: &Value| {
+                c.gate_result(result.as_str().unwrap())
+                    .unwrap()
+                    .disposition
+                    .unwrap()
+            };
+            assert_eq!(disposition(&initial)["disposition"], "retry");
+            assert_eq!(disposition(&stale)["disposition"], "superseded");
+            assert_eq!(
+                c.restore_gate_result(&f.id, stale.as_str().unwrap(), None)?,
+                trk_core::ops::CheckResult::Skipped
+            );
+            Ok(())
+        })
+        .unwrap();
+    f.ok(&["close", b, "--abandoned"]);
+    blocker_result(&f, "needs_attention");
+    f.ok(&["reopen", a]);
+    blocker_result(&f, "pending");
+    f.ok(&["edit", &f.id, "--blocker-mode", "all"]);
+    blocker_result(&f, "needs_attention");
+    assert_eq!(f.wait_id(), wait_id);
+    assert_eq!(f.run()["result"], "woken");
+    let shown = f.ok(&["show", &f.id]);
+    assert_eq!(shown["wake_count"], 1);
+    assert_eq!(shown["state"], "claimed");
+}
+
+#[test]
+fn blockers_satisfied_concurrent_closes_and_repeated_recovery_deliver_once() {
+    let f = blocker_fixture();
+    let create = |title| {
+        f.ok(&["create", title, "--blocks", &f.id])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = create("First");
+    let b = create("Second");
+    blocker_wait(&f);
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for id in [&a, &b] {
+            let barrier = &barrier;
+            let mut store = f.store();
+            scope.spawn(move || {
+                barrier.wait();
+                store
+                    .write(ACTOR, false, |c| c.close(id, "done", None, false))
+                    .unwrap();
+            });
+        }
+    });
+    let result = blocker_result(&f, "satisfied");
+    for _ in 0..2 {
+        f.store()
+            .write(ACTOR, false, |c| {
+                let pid = i64::from(std::process::id());
+                c.check_watch_register(pid, None)?;
+                c.check_watch_release(pid, None)
+            })
+            .unwrap();
+        assert_eq!(blocker_result(&f, "satisfied"), result);
+    }
+    assert_eq!(f.run()["result"], "pass_woken");
+    assert_eq!(f.ok(&["queue", "run", "--no-gc"])["results"], json!([]));
+    let shown = f.ok(&["show", &f.id, "--with", "claims"]);
+    assert_eq!(shown["claims"].as_array().unwrap().len(), 2);
+    assert_eq!(shown["gate_result"]["result_id"], result);
+}
+
+#[test]
+fn blockers_satisfied_cannot_bypass_revocation_or_failed_delivery() {
+    for revoked in [true, false] {
+        let f = blocker_fixture();
+        if !revoked {
+            let path = f.dir.path().join(".trk/config.toml");
+            f.write(
+                "config.toml",
+                &std::fs::read_to_string(path)
+                    .unwrap()
+                    .replace("send = [\"/usr/bin/true\"", "send = [\"/usr/bin/false\""),
+            );
+        }
+        blocker_wait(&f);
+        if revoked {
+            f.write("config.toml", CONFIG);
+            assert_eq!(f.run()["result"], "woken");
+            assert_eq!(
+                f.ok(&["show", &f.id])["gate_result"]["evidence"]["error"]["code"],
+                "handler_revoked"
+            );
+        } else {
+            f.run();
+            let shown = f.ok(&["show", &f.id]);
+            assert_eq!(shown["state"], "open");
+            assert!(shown["claim"].is_null());
+            assert_eq!(shown["gate_result"]["wake"]["status"], "failed");
+        }
+    }
+}
+
 fn timer_fixture() -> Fixture {
     let f = Fixture::new();
     f.write(
@@ -1382,7 +1643,7 @@ fn legacy_wait_survives_upgrade_and_an_owner_lost_before_launch() {
     }
     let f = Fixture::new();
     f.accept();
-    pre_lock_wait(&f, None);
+    historical_wait(&f, None, true);
     let wait = f.wait_id();
     // Reproduce the previous installation shape with its real pinned wait.
     f.store()

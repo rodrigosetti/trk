@@ -3778,6 +3778,99 @@ fn interrupted_gate_admission_preserves_the_exact_result_until_restart() {
 }
 
 #[test]
+fn blockers_satisfied_releases_one_slot_and_invalidates_stale_worker_wakes() {
+    let e = Env::new();
+    configure(&e, "[workers.pool]\nquery='state=open'\nslots=1\n");
+    e.configure(|config| {
+        config["workflows"]["worker"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "gates".into(),
+                toml::Value::try_from(["std.gates.blockers-satisfied"]).unwrap(),
+            );
+    });
+    let messages = record_deliveries(&e);
+    let b = e.create(&["Continue B"]);
+    e.ok(&["worker", "tick", "pool"]);
+    let original = e.ok(&["show", &b])["claim"].clone();
+    let a = e.create(&["Finish A", "--blocks", &b]);
+    e.wait_named(
+        &b,
+        "blockers-satisfied",
+        &["--reason", "Need A before continuing"],
+    );
+    let tick = || {
+        e.at(
+            &jiff::Timestamp::now().to_string(),
+            &["worker", "tick", "pool"],
+        )
+    };
+    assert_results(&tick(), &[(&a, "started")]);
+    e.ok(&["dep", "remove", &a, "--blocks", &b]);
+    let pass = e.ok(&["queue", "run", &b, "--no-gc"]);
+    assert_eq!(pass["results"][0]["result"], "deferred", "{pass}");
+    let queued = e.ok(&["show", &b]);
+    assert_eq!(queued["waiting"]["resumption"], "gate");
+    assert!(queued["claim"].is_null());
+    e.ok(&["dep", "add", &a, "--blocks", &b]);
+    let pending = e.ok(&["show", &b]);
+    assert!(pending["waiting"]["resumption"].is_null());
+    assert_eq!(
+        pending["waiting"]["result"]["evidence"]["observation"]["outcome"],
+        "pending"
+    );
+    assert_eq!(worker_status(&e, "pool")["resumptions"], json!([]));
+    assert!(!messages.exists());
+    as_actor(&e, &actor(&e, &a), &["close", &a]);
+    let busy = e.create(&["Use capacity before queue admission"]);
+    assert_results(&tick(), &[(&busy, "started")]);
+    assert_eq!(
+        e.ok(&["queue", "run", &b, "--no-gc"])["results"][0]["result"],
+        "deferred"
+    );
+    e.ok(&["server", "stop"]);
+    e.ok(&["server", "start"]);
+    assert_eq!(worker_status(&e, "pool")["resumptions"], json!([b]));
+    assert!(!messages.exists());
+    as_actor(&e, &actor(&e, &busy), &["close", &busy]);
+    check_wait_until("blocker continuation", || {
+        std::fs::read_to_string(&messages).is_ok_and(|m| m.contains("gate-pass-wake"))
+    });
+    let resumed = e.ok(&["show", &b, "--with", "claims"]);
+    assert_eq!(resumed["claim"]["run_id"], original["run_id"]);
+    assert_eq!(resumed["claim"]["authority_generation"], 2);
+    assert_eq!(resumed["claims"].as_array().unwrap().len(), 2);
+    assert_ne!(
+        resumed["gate_result"]["result_id"],
+        queued["waiting"]["result"]["result_id"]
+    );
+    assert_eq!(worker_status(&e, "pool")["occupied"], 1);
+    assert_eq!(
+        std::fs::read_to_string(messages)
+            .unwrap()
+            .matches("gate-pass-wake")
+            .count(),
+        1
+    );
+    let denied = e.run(&[
+        "wait",
+        &b,
+        "--as",
+        &actor(&e, &b),
+        "--gate",
+        "blockers-satisfied",
+        "-r",
+        "repeat",
+    ]);
+    assert_ne!(denied.0, 0);
+    assert!(
+        denied.1.to_string().contains("--allow-pass-wake"),
+        "{denied:?}"
+    );
+}
+
+#[test]
 fn worker_timer_queues_until_capacity_returns_and_preserves_one_shot_allowance() {
     let e = Env::new();
     configure(&e, "[workers.pool]\nquery='state=open'\nslots=1\n");

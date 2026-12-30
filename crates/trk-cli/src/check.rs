@@ -1499,6 +1499,11 @@ pub(crate) fn list(env: &Env) -> Result<Out> {
                 });
             if let Some(phase) = waiting.phase {
                 state.push_str(phase.as_str());
+            } else if state.is_empty()
+                && matches!(waiting.accepted.as_ref().map(|wait| &wait.payload),
+                    Some(trk_core::waits::WaitPayload::Gated { gate }) if gate.observes_blockers())
+            {
+                state.push_str("waiting for blocker changes");
             }
             if let Some(admission) = &waiting.admission {
                 schedule::admission_state(&mut state, admission);

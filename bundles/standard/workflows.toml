@@ -20,21 +20,21 @@ description = "Implement in an issue Git branch/worktree and deliver a verified 
 workspace = "issue_worktree"
 deliverable = "branch"
 guidance = ["prompts.repository_change_workflow"]
-gates = ["gates.gates.timer"]
+gates = ["gates.gates.timer", "gates.gates.blockers-satisfied"]
 
 [workflows.notes]
 description = "Investigate read-only from the primary checkout or session scratch and deliver findings or a linked plan in notes"
 workspace = "repository_or_session"
 deliverable = "notes"
 guidance = ["prompts.notes_workflow"]
-gates = ["gates.gates.timer"]
+gates = ["gates.gates.timer", "gates.gates.blockers-satisfied"]
 
 [workflows.service_operation]
 description = "Perform authorized service operations from the primary checkout or session scratch and record verified results"
 workspace = "repository_or_session"
 deliverable = "service_operation"
 guidance = ["prompts.service_operation_workflow"]
-gates = ["gates.gates.timer"]
+gates = ["gates.gates.timer", "gates.gates.blockers-satisfied"]
 
 [workflows.project_configuration]
 description = "Validate scoped user or repository tracker configuration changes without branch landing"

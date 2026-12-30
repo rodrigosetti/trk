@@ -714,7 +714,8 @@ impl Ctx<'_> {
                 wait.reason = Some(accepted.pending_work.clone());
                 if let crate::waits::WaitPayload::Gated { gate } = &accepted.payload {
                     wait.result = self.latest_gate_result(&accepted.wait_id)?;
-                    wait.interval = Some(gate.schedule.interval_seconds);
+                    wait.interval =
+                        (!gate.observes_blockers()).then_some(gate.schedule.interval_seconds);
                 } else {
                     // Manual waits never inherit executable scheduling state.
                     wait.interval = None;
@@ -725,7 +726,8 @@ impl Ctx<'_> {
             }
             if wait.resumption.is_none()
                 && let Some(accepted) = &wait.accepted
-                && matches!(accepted.payload, crate::waits::WaitPayload::Gated { .. })
+                && let crate::waits::WaitPayload::Gated { gate } = &accepted.payload
+                && (!gate.observes_blockers() || wait.next_check_at.is_some())
             {
                 order.push(issue.id.clone());
                 let estimate = durations.get_mut(&issue.id).map_or(30_000, |samples| {

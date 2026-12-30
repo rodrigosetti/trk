@@ -108,6 +108,25 @@ never silently closes. Delivery is not acknowledgement or completion.
 Failed delivery compensates only the exact restored claim: it cannot end a
 replacement claim or overwrite a later session action.
 
+For an open issue, an edge alone controls readiness. For an **already started**
+session that needs another issue, check discovery and request continuation:
+
+```bash
+trk dep add 0r9wh --blocks 04kq7 --json
+trk gates --issue 04kq7 --json
+trk wait 04kq7 --gate blockers-satisfied --reason "Need 0r9wh before continuing" --json
+```
+
+Use exact IDs. Don't supply IDs as parameters, set `--every`, sleep or poll.
+The gate follows live incoming edges across repositories, including additions,
+removals, reopenings and mode edits. Only `done` counts: `all` needs every
+blocker, `any` needs one, and no blockers satisfies either. Abandonment needs
+attention only if success is impossible. A viable alternative stays pending.
+Waiting frees confirmed worker capacity; delivery must reacquire it and the
+predicate is checked again before restoration. This requests a wake, never
+completion. Use `release` instead for a fresh dispatch, or bounded `observe`
+to keep your claim without registering a continuation.
+
 The standard prerequisite `timer` gate resumes pending work at one durable deadline:
 `trk wait <ID> --gate timer --param 'after="20m"' --reason "inspect after cooldown" --json`.
 Alternatively supply `--param 'at="2026-12-06T14:00:00Z"'`; exactly one is required.

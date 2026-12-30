@@ -25,7 +25,7 @@ for every repository and independent issue. Only a human controls its supervisor
 It uses the existing open/claimed/waiting/closed lifecycle. An accepted wait is an explicit
 discriminated union: `manual` or `gated`; a gated wait selects exactly one gate.
 A gate is not a state, queue, workflow, agent or completion policy. Manual is a wait
-kind, not a gate, handler, fifth export or configurable permission. No named queues,
+kind, not a gate, handler, export or configurable permission. No named queues,
 gate chains, expression DSL, plugin service or implicit executable discovery are added.
 An implementation MAY expose gate filters on the existing queue; filters MUST NOT
 create independent merge lanes or circumvent the installation lock.
@@ -81,12 +81,12 @@ Resource fields:
 | `workflows.NAME` | `gates` list of optional gate refs; omission inherits, explicit list replaces whole list; default empty |
 | `landings.NAME` | `gate` single compatible branch-completion gate ref; required for gate-based branch delivery |
 
-Every handler uses `kind = "executable"`, fixed `argv`, required
+External handlers use `kind = "executable"`, fixed `argv`, required
 `protocol = "gate-v1"` and optional trusted `context` (nonsecret JSON-compatible
 data) and `brokers` for independently attested capabilities. Packaged bundles
 supply pinned artifacts through the same executable contract as filesystem
-bundles, not a privileged built-in
-handler kind or result path. Context is minimized per handler and cannot replace
+bundles. The `blockers_satisfied` handler observes only installation-owned
+graph changes, with no subprocess or completion authority. Context is minimized per handler and cannot replace
 runner-owned identity fields. Permissions declare required capabilities, not grants.
 
 The bundle owns the input schema, defaults, display field definitions, handler,
@@ -129,10 +129,10 @@ workflow. Optional lists cannot smuggle in a second branch completion policy.
 
 | Selected workflow/delivery | Completion gate | Optional standard gates | Restrictions |
 | --- | --- | --- | --- |
-| Repository change, local landing | `local-merged` | `timer` | Actual issue Git branch/worktree required |
-| Repository change, GitHub landing | `pr-merged` | `timer` | Recorded Git worktree and intended GitHub repository/base/head bound |
-| Notes/research/plan | None | `timer` | Findings still require explicit completion |
-| Service operation / ops | None | `timer`; `production-check` only by explicit policy | Production executor/context required |
+| Repository change, local landing | `local-merged` | `timer`, `blockers-satisfied` | Actual issue Git branch/worktree required |
+| Repository change, GitHub landing | `pr-merged` | `timer`, `blockers-satisfied` | Recorded Git worktree and intended GitHub repository/base/head bound |
+| Notes/research/plan | None | `timer`, `blockers-satisfied` | Findings still require explicit completion |
+| Service operation / ops | None | `timer`, `blockers-satisfied`; `production-check` only by explicit policy | Production executor/context required |
 | Tracker configuration (user or repository) | None | None | Scoped delivery unchanged |
 | Unassociated issue | No branch completion | Workflow-compatible prerequisites only | No checkout fallback; a timer needs no Git |
 
@@ -268,6 +268,7 @@ takes `NAME=JSON`; preserve JSON quotes around strings, durations and instants.
 | --- | --- | --- |
 | `local-merged`: verify and land the accepted issue revision | None | `trk wait 04kq7 --gate local-merged --reason "land verified document" --json` |
 | `timer`: resume pending work after a deadline | `after` duration or `at` instant; wait reason | `trk wait 04kq7 --gate timer --param 'after="20m"' --reason "inspect report after cooldown" --on-pass wake --json` |
+| `blockers-satisfied`: resume pending work from live incoming edges | Wait reason only | `trk wait 04kq7 --gate blockers-satisfied --reason "Need 0r9wh before continuing" --json` |
 | `report-ready`: observe the configured report service | `report` string | `trk wait 04kq7 --gate report-ready --param 'report="rpt-42"' --reason "read report and finish analysis" --on-pass wake --json` |
 
 Short names are accepted only when uniquely eligible; a qualified eligible
@@ -1074,14 +1075,12 @@ authorize no continuation. Automatic failure recovery cannot reset either guard/
 
 ## 10. Catalog rationale and upgrade boundary
 
-The standard bundle exports **exactly four initial gates**: `pr-merged`,
-`local-merged`, `timer`, `production-check`. Human input uses the explicit `manual`
-wait kind, not a fifth gate. Another issue's completion belongs to blocker edges.
+The standard bundle exports `pr-merged`, `local-merged`, `timer`,
+`production-check` and `blockers-satisfied`. Human input uses the explicit
+`manual` wait kind. The [blocker prerequisite](docs/waiting-and-queue.md#resume-after-blockers-finish)
+observes the existing dependency graph without polling or maintaining a second
+list. All five gates use the same evidence and delivery safeguards.
 PR review, CI and mergeability are states of the PR handler, not separate chained gates.
-A separate CI/build-complete gate for non-PR jobs is the strongest future candidate
-when a real workflow needs it; it is not an initial standard export. All gates,
-including the four standard resources, use the same executable contract without
-extending trk. Packaged artifacts are delivery convenience, not compiled dispatch.
 
 Only explicit `manual` and `gated` accepted payloads are supported. There is no
 legacy-shell admission, execution path or legacy-record link in accepted waits.

@@ -988,6 +988,9 @@ fn waiting_status(w: &Value) -> String {
     if w["kind"] != "gated" {
         return "needs a human".into();
     }
+    if w["handler"]["kind"] == "blockers_satisfied" && w["next_run_at"].is_null() {
+        return "waiting for blocker changes".into();
+    }
     let mut status = match w["phase"].as_str() {
         Some("running") => w["started_at"]
             .as_str()

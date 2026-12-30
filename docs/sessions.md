@@ -189,7 +189,7 @@ Each run has its own `TRK_HOME/sessions/<run-id>` directory. Workflows that
 use scratch start there, not in the user's home, the tracker root or the
 invoking directory. Standard research, plan and ops use `repository_or_session`
 and never acquire a branch landing. For example, an unassociated researcher
-can record notes and links, wait on an eligible `timer` discovered with
+can record notes and links, wait on `timer` or `blockers-satisfied` discovered with
 `trk gates --issue ID --json`, or close with its findings.
 
 For `trk_config`, only the target manifest is writable, not its directory,

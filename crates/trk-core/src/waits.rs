@@ -12,6 +12,8 @@ use crate::model::{Claim, OnPass, State};
 use crate::store::{CLAIM_COLS, Ctx, row_to_claim};
 use crate::{Code, Error, Result};
 
+mod blockers;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcceptedWait {
     pub wait_id: String,
@@ -89,7 +91,20 @@ impl GatedWait {
         if self.purpose == GatePurpose::Prerequisite && self.on_pass != OnPass::Wake {
             return Err(invalid("prerequisite gates require on_pass wake"));
         }
-        if self.schedule.interval_seconds <= 0 || self.schedule.timeout_ms == 0 {
+        if self.observes_blockers() {
+            if self.purpose != GatePurpose::Prerequisite
+                || self
+                    .inputs
+                    .as_object()
+                    .is_some_and(|inputs| !inputs.is_empty())
+                || self.schedule.deadline.is_some()
+                || self.schedule.interval_seconds != 0
+                || self.schedule.timeout_ms == 0
+                || !self.display.fields.is_empty()
+            {
+                return Err(invalid("invalid blocker prerequisite policy"));
+            }
+        } else if self.schedule.interval_seconds <= 0 || self.schedule.timeout_ms == 0 {
             return Err(invalid("gate interval and timeout must be positive"));
         }
         self.schedule
@@ -435,17 +450,29 @@ impl Ctx<'_> {
         evidence: GateEvidence,
         attestations: Value,
     ) -> Result<Option<GateResultRecord>> {
-        let GateAttempt {
-            id: attempt_id,
-            started_at,
-            duration_ms,
-        } = attempt;
         let Some(accepted) = self.accepted_wait(id)? else {
             return Ok(None);
         };
         if accepted.wait_id != wait_id {
             return Ok(None);
         }
+        let record = self.insert_gate_result(accepted, attempt, evidence, attestations)?;
+        self.stage_gate_wake(&record)?;
+        Ok(Some(record))
+    }
+
+    fn insert_gate_result(
+        &self,
+        accepted: AcceptedWait,
+        attempt: GateAttempt<'_>,
+        evidence: GateEvidence,
+        attestations: Value,
+    ) -> Result<GateResultRecord> {
+        let GateAttempt {
+            id: attempt_id,
+            started_at,
+            duration_ms,
+        } = attempt;
         let WaitPayload::Gated { gate } = &accepted.payload else {
             return Err(Error::new(
                 Code::InvalidState,
@@ -481,7 +508,7 @@ impl Ctx<'_> {
         };
         let record = GateResultRecord {
             result_id: format!("result-{}", uuid::Uuid::new_v4()),
-            wait_id: wait_id.into(),
+            wait_id: accepted.wait_id.clone(),
             attempt_id: attempt_id.into(),
             started_at: started_at.into(),
             finished_at: self.now.to_string(),
@@ -495,10 +522,9 @@ impl Ctx<'_> {
         };
         self.conn.execute(
             "INSERT INTO gate_result(result_id,wait_id,attempt_id,finished_at,snapshot) VALUES (?1,?2,?3,?4,?5)",
-            params![record.result_id, wait_id, attempt_id, record.finished_at, serde_json::to_string(&record)?],
+            params![record.result_id, record.wait_id, attempt_id, record.finished_at, serde_json::to_string(&record)?],
         )?;
-        self.stage_gate_wake(&record)?;
-        Ok(Some(record))
+        Ok(record)
     }
 
     /// Read a saved observation together with its latest disposition and delivery.
