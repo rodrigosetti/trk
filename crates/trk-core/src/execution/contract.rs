@@ -70,7 +70,10 @@ fn contracts(provider: &dyn ResourceProvider) -> Contracts {
         } = gate
             .handler
             .ok_or_else(|| format!("{name} has no handler"))?
-            .value;
+            .value
+        else {
+            return Err(format!("{name} requires an executable"));
+        };
         let path = Path::new(
             argv.first()
                 .ok_or_else(|| format!("{name} has no executable"))?,
@@ -277,7 +280,10 @@ mod tests {
             brokers,
             context,
             ..
-        } = gate.handler.unwrap().value;
+        } = gate.handler.unwrap().value
+        else {
+            unreachable!()
+        };
         let path = Path::new(&argv[0]);
         let bytes = BuiltinResources
             .bundle("builtin:standard@1")

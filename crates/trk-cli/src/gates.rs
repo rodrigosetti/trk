@@ -444,8 +444,10 @@ pub(crate) fn accept(
         .validate_inputs(&schema.catalog, name, inputs, requested_on_pass)
         .map_err(admission_error)?;
     let definition = gate_definition(env, selected)?;
+    let event_driven = matches!(selected.handler, GateHandler::BlockersSatisfied {});
     let interval = match definition.validate_every(every).map_err(admission_error)? {
         Some(interval) => interval,
+        None if event_driven => jiff::SignedDuration::ZERO,
         None => trk_core::config_v2::gates::parse_duration(
             selected
                 .interval
@@ -457,7 +459,7 @@ pub(crate) fn accept(
     // The durable queue uses whole seconds; reject subsecond polling rather than
     // silently accepting a zero interval or changing its requested meaning.
     let interval_ms = interval.as_millis();
-    if interval_ms < 1000 || interval_ms % 1000 != 0 {
+    if !event_driven && (interval_ms < 1000 || interval_ms % 1000 != 0) {
         return Err(admission_error(
             "gate intervals must be a whole number of seconds",
         ));
@@ -675,11 +677,13 @@ fn gate_context(
         branch_context.insert("verify".into(), json!(env.user.run.verify));
         branch_context.insert("provider".into(), provider);
     }
-    let GateHandler::Executable { context, .. } = &selected.handler;
-    let mut context: serde_json::Map<_, _> = context
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
+    let mut context: serde_json::Map<_, _> = match &selected.handler {
+        GateHandler::Executable { context, .. } => context
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+        GateHandler::BlockersSatisfied {} => serde_json::Map::new(),
+    };
     let Value::Object(trusted) = json!({
         "issue": discovery.issue, "workflow": discovery.workflow,
         "landing": discovery.landing, "repository": repository["git_common_dir"],
@@ -920,7 +924,10 @@ fn pin_handler(
         protocol,
         brokers,
         ..
-    } = &field.value;
+    } = &field.value
+    else {
+        return Ok(serde_json::to_value(&field.value)?);
+    };
     let origin = &field
         .origins
         .last()

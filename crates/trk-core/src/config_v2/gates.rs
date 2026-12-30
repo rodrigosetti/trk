@@ -382,6 +382,7 @@ pub struct GateConstraints {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GateHandler {
+    BlockersSatisfied {},
     Executable {
         argv: Vec<String>,
         protocol: GateProtocol,
@@ -590,6 +591,24 @@ impl EffectiveGate {
                 ));
             }
         }
+        if matches!(
+            required("handler", self.handler.as_ref())?,
+            GateHandler::BlockersSatisfied {}
+        ) && (*purpose != GatePurpose::Prerequisite
+            || !parameters.is_empty()
+            || !permissions.is_empty()
+            || !required("display", self.display.as_ref())?
+                .fields
+                .is_empty()
+            || self.interval.is_some()
+            || self.timeout.is_some()
+            || self.schedule.is_some())
+        {
+            return Err(invalid(
+                "handler",
+                "blockers_satisfied is a parameterless prerequisite without permissions, display fields or a schedule",
+            ));
+        }
         self.validate_handler(permissions)?;
         self.validate_display()?;
         self.validate_schedule(parameters)?;
@@ -608,7 +627,10 @@ impl EffectiveGate {
             context,
             brokers,
             ..
-        } = required("handler", self.handler.as_ref())?;
+        } = required("handler", self.handler.as_ref())?
+        else {
+            return Ok(());
+        };
         let executable = argv
             .first()
             .ok_or_else(|| invalid("handler", "argv must contain an explicit executable path"))?;
@@ -950,10 +972,13 @@ impl EffectiveGate {
         every: Option<&str>,
     ) -> Result<Option<jiff::SignedDuration>, GateValidationError> {
         if every.is_some()
-            && self
+            && (matches!(
+                self.handler.as_ref().map(|field| &field.value),
+                Some(GateHandler::BlockersSatisfied {})
+            ) || self
                 .schedule
                 .as_ref()
-                .is_some_and(|schedule| !schedule.value.repeat)
+                .is_some_and(|schedule| !schedule.value.repeat))
         {
             return Err(invalid(
                 "every",

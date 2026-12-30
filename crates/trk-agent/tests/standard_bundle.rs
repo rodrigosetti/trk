@@ -172,6 +172,22 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
         let catalog = Catalog::resolve(None, &graph).unwrap();
         assert_catalog_defaults(&catalog);
         for &(name, role, workflow) in ROUTES {
+            let selected = &catalog.types[name].route.value.workflow;
+            let discovery = trk_core::config_v2::gate_discovery::discover(
+                &catalog,
+                "04kq7",
+                selected,
+                catalog
+                    .bindings
+                    .get(&selected.identity)
+                    .map(|b| &b.value.landing),
+                &trk_core::config_v2::gate_discovery::GateWorkspace::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                discovery.select("blockers-satisfied").is_ok(),
+                name != "trk_config"
+            );
             for legacy in [false, true] {
                 let input = issue(&catalog, name, legacy);
                 let plan = compile(dir.path(), &graph, &catalog, &input, true).unwrap();

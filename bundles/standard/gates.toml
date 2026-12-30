@@ -4,6 +4,7 @@ schema = 2
 pr-merged = "gates.pr_merged"
 local-merged = "gates.local_merged"
 timer = "gates.timer"
+blockers-satisfied = "gates.blockers_satisfied"
 production-check = "gates.production_check"
 
 [gates.pr_merged]
@@ -32,6 +33,15 @@ timeout = "10m"
 handler = { kind = "executable", argv = ["./bin/local-merged"], protocol = "gate-v1", brokers = { "branch:land" = { argv = ["./bin/local-merged", "--reconcile"], recoverable = true } }, context = { policy = { delivery = "verified-local" } } }
 receipt = { bindings = ["wait_id", "revision", "repository_id", "repository", "base", "head"], evidence = { accepted_oid = "string", base_oid = "string", verified_oid = "string", published_oid = "string", operation_id = "string", verification = "string" }, attestations = ["branch:land"] }
 display = { link_hosts = [], fields = [{ key = "stage", label = "Landing stage", type = "string" }, { key = "base_oid", label = "Integrated base", type = "string" }, { key = "verified_oid", label = "Verified revision", type = "string" }, { key = "published_oid", label = "Published revision", type = "string" }] }
+
+[gates.blockers_satisfied]
+locks = []
+description = "Resume pending work when live blockers satisfy all/any; abandonment that prevents success needs attention. Event-driven, no polling."
+purpose = "prerequisite"
+permissions = []
+parameters = {}
+handler = { kind = "blockers_satisfied" }
+display = { link_hosts = [], fields = [] }
 
 [gates.timer]
 locks = []
