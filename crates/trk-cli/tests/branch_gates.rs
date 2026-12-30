@@ -341,6 +341,72 @@ fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt(
 }
 
 #[test]
+fn standard_300_session_can_still_land_but_cannot_acquire_new_gates() {
+    let f = Fixture::new("local", "test -f issue");
+    // Policy fields from `run --print --full` at c1b4794e. Do not derive
+    // these pins from the compatibility provider under test.
+    let identity = |manifest, kind, name| {
+        json!({"identity": {
+            "bundle": {"Builtin": {
+                "identifier": "builtin:standard@1",
+                "version": "sha256:7d190db1cecaecda9add01c7bc9e520f92e4c03cb24af11f29191a60d3cf56a7",
+                "binary": "trk/3.0.0",
+                "manifest": manifest,
+            }},
+            "kind": kind, "name": name,
+        }})
+    };
+    let plan = json!({
+        "workflow": {"reference": identity("workflows.toml", "Workflow", "repository_change")},
+        "landing": {"reference": identity("landings.toml", "Landing", "local_merge")},
+        "workspace": {"kind": "issue_worktree", "deliverable": "branch"},
+        "landing_kind": "local_merge",
+        "gates": {"gates": [
+            {"origins": [identity("gates.toml", "Gate", "timer")],
+             "definition_fingerprint": "sha256:83f3183bd2fdcc806966e63d86827a2e1d0507c891dcc98f3b68edbef278ce1d"},
+            {"origins": [identity("gates.toml", "Gate", "local_merged")],
+             "definition_fingerprint": "sha256:cf8b04e7b164b511bf23050f62379ea3f93c28bef9be3873a2e2f9f68cb87b0a"},
+        ]},
+    });
+    f.store()
+        .write(ACTOR, false, |c| {
+            let claim = c.active_claim(&f.id)?.unwrap();
+            c.event(
+                Some(&f.id),
+                "set",
+                json!({"claim": claim.id, "launch_plan": plan}),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let discovery = f.ok(&["gates", "--issue", &f.id]);
+    assert_eq!(discovery["landing"], "landings.local_merge", "{discovery}");
+    let names: Vec<_> = discovery["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|gate| gate["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["timer", "local-merged"]);
+    let accepted = f.accept();
+    assert_eq!(
+        accepted["waiting"]["definition_fingerprint"],
+        plan["gates"]["gates"][1]["definition_fingerprint"]
+    );
+    let config = f.dir.path().join(".trk/config.toml");
+    let local = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        local.replace("compositions.local", "compositions.github"),
+    )
+    .unwrap();
+    assert!(f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0]["problem"].is_string());
+    std::fs::write(config, local).unwrap();
+    assert_eq!(f.run()["result"], "passed");
+    assert_eq!(f.ok(&["show", &f.id])["state"], "closed");
+}
+
+#[test]
 fn linked_checkout_and_base_keys_survive_aliases_and_cannot_relax_publication() {
     let f = Fixture::new("local", "");
     let config = f.dir.path().join(".trk/config.toml");

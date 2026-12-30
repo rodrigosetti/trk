@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `trk wait ID --gate blockers-satisfied --reason TEXT` pauses an active session until its live blockers satisfy `all` or `any`. It follows dependency changes across repositories without polling and requests a wake, never completion.
+- `trk wait ID --gate blockers-satisfied --reason TEXT` pauses an active session until its live blockers satisfy `all` or `any`. It follows dependency changes across repositories without polling and requests a wake, never completion. Existing 3.0.0 sessions keep their original gates; start a new session to select the new gate.
 
 - Worker slots now limit concurrent execution, not outstanding sessions. Manual and gated waits free both worker and installation slots. Eligible resumptions take priority over new launches. When full, `resume` (including `--chat-reply`) returns `queued` without restoring authority; gate wakes report `deferred`. The local server picks these up across restarts, even for paused workers. Gate checks and closing without an agent remain independent.
 

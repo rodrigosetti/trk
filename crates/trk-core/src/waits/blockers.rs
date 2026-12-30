@@ -92,8 +92,21 @@ impl Ctx<'_> {
             return Ok(());
         }
         let observation = self.blocker_observation(id, self.issue(id)?.blocker_mode)?;
-        if let Some(previous) = self.latest_gate_result(&wait)? {
-            let GateEvidence::Observation { observation: prior } = previous.evidence else {
+        // A graph write needs neither the accepted plan nor delivery history.
+        // Only consult this issue's disposition journal when replacing evidence.
+        let previous = self
+            .conn
+            .prepare_cached(
+                "SELECT result_id, json_extract(snapshot,'$.evidence')
+                 FROM gate_result WHERE wait_id=?1 ORDER BY rowid DESC LIMIT 1",
+            )?
+            .query_row([&wait], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?;
+        if let Some((result_id, evidence)) = previous {
+            let GateEvidence::Observation { observation: prior } = serde_json::from_str(&evidence)?
+            else {
                 // A revoked handler is a runner failure, not a graph observation.
                 return Ok(());
             };
@@ -102,10 +115,18 @@ impl Ctx<'_> {
             if prior == observation || (queued.is_some() && prior.outcome == observation.outcome) {
                 return Ok(());
             }
-            if previous.disposition.is_none() {
+            let disposed: bool = self
+                .conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM event WHERE issue_id=?1 AND op='note'
+                 AND seq>(SELECT revision FROM accepted_wait WHERE wait_id=?2)
+                 AND json_extract(payload,'$.gate_disposition.result_id')=?3)",
+                )?
+                .query_row(params![id, wait, result_id], |row| row.get(0))?;
+            if !disposed {
                 self.record_gate_disposition(
                     id,
-                    &previous.result_id,
+                    &result_id,
                     "superseded",
                     None,
                     "blockers changed",

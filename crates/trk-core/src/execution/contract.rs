@@ -13,7 +13,9 @@ use crate::config_v2::gate_discovery::fingerprint;
 use crate::config_v2::gate_execution::GateExecutionBinding;
 use crate::config_v2::gates::{GateBroker, GateHandler};
 use crate::config_v2::graph::{ImportGraph, ResourceKind};
-use crate::config_v2::resources::{BuiltinResources, BundleId, PreLockResources, ResourceProvider};
+use crate::config_v2::resources::{
+    BuiltinResources, BundleId, PreLockResources, ResourceProvider, Standard300Resources,
+};
 use crate::waits::{AcceptedWait, GatePurpose, GatedWait, WaitPayload};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +44,7 @@ struct Contract {
 // defining lineage (including bundle version), not the public alias used to wait.
 type Contracts = Result<[Contract; 4], String>;
 static STANDARD: LazyLock<Contracts> = LazyLock::new(|| contracts(&BuiltinResources));
+static STANDARD_300: LazyLock<Contracts> = LazyLock::new(|| contracts(&Standard300Resources));
 static PRIOR: LazyLock<Contracts> = LazyLock::new(|| contracts(&PreLockResources));
 
 fn contracts(provider: &dyn ResourceProvider) -> Contracts {
@@ -116,23 +119,25 @@ pub(super) fn classify(wait: &AcceptedWait) -> crate::Result<GateClass> {
     let WaitPayload::Gated { gate } = &wait.payload else {
         return Ok(GateClass::Exclusive);
     };
-    let contracts = if wait.obligations.get("requirements").is_some() {
-        &*STANDARD
+    let releases: &[_] = if wait.obligations.get("requirements").is_some() {
+        &[&STANDARD, &STANDARD_300]
     } else {
-        &*PRIOR
+        &[&PRIOR]
+    };
+    for release in releases {
+        let contracts = release.as_ref().map_err(|message| {
+            crate::Error::new(
+                crate::Code::Internal,
+                format!("invalid embedded gate contracts: {message}"),
+            )
+        })?;
+        if let Some(contract) = contracts.iter().find(|contract| {
+            contract.fingerprint == gate.definition_fingerprint && contract.matches(wait, gate)
+        }) {
+            return Ok(contract.class);
+        }
     }
-    .as_ref()
-    .map_err(|message| {
-        crate::Error::new(
-            crate::Code::Internal,
-            format!("invalid embedded gate contracts: {message}"),
-        )
-    })?;
-    Ok(contracts
-        .iter()
-        .find(|contract| contract.fingerprint == gate.definition_fingerprint)
-        .filter(|contract| contract.matches(wait, gate))
-        .map_or(GateClass::Exclusive, |contract| contract.class))
+    Ok(GateClass::Exclusive)
 }
 
 impl Contract {

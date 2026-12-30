@@ -13,7 +13,8 @@ use trk_core::config_v2::gate_discovery::{self, DiscoveredGate, GateDiscovery, G
 use trk_core::config_v2::gates::{
     GateFirstCheck, GateHandler, GateOnPass, GateParameter, MAX_SCRIPT_BYTES, ScriptSubmission,
 };
-use trk_core::config_v2::graph::BundleId;
+use trk_core::config_v2::graph::{BundleId, ImportGraph};
+use trk_core::config_v2::resources::{PreLockResources, ResourceProvider, Standard300Resources};
 use trk_core::error::{Code, Error, Result};
 use trk_core::view::With;
 use trk_core::waits::{GateSchedule, GatedWait};
@@ -90,7 +91,7 @@ pub(crate) fn for_issue_from_store(
     store: &trk_core::Store,
 ) -> Result<GateDiscovery> {
     let origin = Origin::read(env, id, store)?;
-    let selected = env.for_issue(&origin.issue)?;
+    let selected = origin.environment(env)?;
     let env = selected.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     discover_origin(env, &origin, workflow)
@@ -163,6 +164,19 @@ impl Origin {
         })
     }
 
+    fn environment(&self, env: &Env) -> Result<Option<Env>> {
+        let mut selected = env.for_issue(&self.issue)?;
+        if self.plan.as_ref().is_some_and(uses_standard_300) {
+            let mut prior = match selected {
+                Some(env) => env,
+                None => env.reload()?,
+            };
+            resolve_prior_catalog(&mut prior, &Standard300Resources)?;
+            selected = Some(prior);
+        }
+        Ok(selected)
+    }
+
     fn workflow<'a>(
         &self,
         env: &'a Env,
@@ -186,6 +200,43 @@ impl Origin {
                 .get(&active.route.value.workflow.identity))
         }
     }
+}
+
+// A recorded reference selects a compatibility tree, never an authorization.
+// discover_plan still requires exact workflow, landing and gate fingerprints.
+fn uses_standard_300(plan: &Value) -> bool {
+    let prior = |reference: &Value| {
+        let builtin = &reference["identity"]["bundle"]["Builtin"];
+        builtin["identifier"] == "builtin:standard@1" && builtin["binary"] == "trk/3.0.0"
+    };
+    prior(&plan["workflow"]["reference"])
+        || prior(&plan["landing"]["reference"])
+        || plan["gates"]["gates"].as_array().is_some_and(|gates| {
+            gates.iter().any(|gate| {
+                gate["origins"]
+                    .as_array()
+                    .is_some_and(|origins| origins.iter().any(prior))
+            })
+        })
+}
+
+// Re-read imports from the trusted installation and repository roots. Never
+// execute recorded TOML, or reconstruct a historical catalog by dropping gates.
+fn resolve_prior_catalog(env: &mut Env, provider: &'static dyn ResourceProvider) -> Result<()> {
+    use trk_core::config_v2::catalog::Catalog;
+    let prior = |graph: &ImportGraph<'_>| {
+        let BundleId::File(path) = &graph.root else {
+            return Err(invalid("expected an installation or checkout manifest"));
+        };
+        ImportGraph::from_text(path, graph.source(&graph.root), provider).map_err(invalid)
+    };
+    let project = prior(&env.schema2.project)?;
+    env.schema2.catalog = match &env.schema2.user {
+        Some(user) => Catalog::for_repository(&prior(user)?, &project),
+        None => Catalog::resolve(None, &project),
+    }
+    .map_err(invalid)?;
+    Ok(())
 }
 
 fn recorded_workflow<'a>(
@@ -332,7 +383,7 @@ pub(crate) fn gate_origin(
     name: &str,
 ) -> Result<GateOrigin> {
     let origin = Origin::read(env, id, store)?;
-    let selected = env.for_issue(&origin.issue)?;
+    let selected = origin.environment(env)?;
     let env = selected.as_ref().unwrap_or(env);
     let discovery = discover_origin(env, &origin, origin.workflow(env)?)?;
     let gate = discovery.select(name).map_err(admission_error)?;
@@ -428,7 +479,7 @@ pub(crate) fn accept(
     {
         return Err(origin_changed(id));
     }
-    let selected_env = env.for_issue(&origin.issue)?;
+    let selected_env = origin.environment(env)?;
     let env = selected_env.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     let discovery = discover_origin(env, &origin, workflow)?;
@@ -1136,25 +1187,11 @@ pub(crate) fn check_pins(
         .map(trk_core::config_v2::gates::GateRequirements::deserialize)
         .transpose()
         .map_err(admission_error)?;
+    let plan = &accepted.obligations["selected_plan"];
     if requirements.is_none() {
-        // A new bundle digest would otherwise revoke even unchanged old
-        // launch plans. Re-resolve the same roots, never the recorded TOML.
-        use trk_core::config_v2::catalog::Catalog;
-        use trk_core::config_v2::graph::ImportGraph;
-        use trk_core::config_v2::resources::PreLockResources;
-        let prior = |graph: &ImportGraph<'_>| {
-            let BundleId::File(path) = &graph.root else {
-                return Err(invalid("expected an installation or checkout manifest"));
-            };
-            ImportGraph::from_text(path, graph.source(&graph.root), &PreLockResources)
-                .map_err(invalid)
-        };
-        let project = prior(&fresh.schema2.project)?;
-        fresh.schema2.catalog = match &fresh.schema2.user {
-            Some(user) => Catalog::for_repository(&prior(user)?, &project),
-            None => Catalog::resolve(None, &project),
-        }
-        .map_err(invalid)?;
+        resolve_prior_catalog(&mut fresh, &PreLockResources)?;
+    } else if uses_standard_300(plan) {
+        resolve_prior_catalog(&mut fresh, &Standard300Resources)?;
     }
     let workspace = if gate.purpose == trk_core::waits::GatePurpose::Completion
         || requirements.as_ref().is_some_and(|r| r.needs("worktree"))
@@ -1187,14 +1224,21 @@ pub(crate) fn check_pins(
     };
     // Reload the selected catalog only to detect revocation. Never reconstruct
     // a wait from today's claim, route, worktree defaults or launch history.
-    let plan = &accepted.obligations["selected_plan"];
     let discovery = if plan.is_null() {
-        discover_type(
-            &fresh,
-            &issue.id,
-            accepted.obligations["issue_type"].as_str(),
-            &workspace,
-        )?
+        // Unmanaged waits have no launch provenance. Only an eligible gate
+        // with an exact matching fingerprint can pass the checks below.
+        let issue_type = accepted.obligations["issue_type"].as_str();
+        let current = discover_type(&fresh, &issue.id, issue_type, &workspace)?;
+        if requirements.is_some()
+            && current.select(&gate.gate).is_ok_and(|selected| {
+                selected.definition_fingerprint != gate.definition_fingerprint
+            })
+        {
+            resolve_prior_catalog(&mut fresh, &Standard300Resources)?;
+            discover_type(&fresh, &issue.id, issue_type, &workspace)?
+        } else {
+            current
+        }
     } else {
         discover_plan(
             &fresh,

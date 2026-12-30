@@ -268,7 +268,7 @@ fn missing_git_locks_are_diagnosed_before_claim_release() {
 
 // Persist a real gate in the previous snapshot shape through the store's
 // acceptance boundary, without editing the database or invoking another CLI.
-fn pre_lock_wait(f: &Fixture, prior_fingerprint: Option<&str>) {
+fn historical_wait(f: &Fixture, prior_fingerprint: Option<&str>, pre_lock: bool) {
     f.store()
         .write(ACTOR, false, |c| {
             let wait = c.accepted_wait(&f.id)?.unwrap();
@@ -276,10 +276,12 @@ fn pre_lock_wait(f: &Fixture, prior_fingerprint: Option<&str>) {
                 unreachable!()
             };
             gate.obligations = wait.obligations;
-            gate.obligations
-                .as_object_mut()
-                .unwrap()
-                .remove("requirements");
+            if pre_lock {
+                gate.obligations
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("requirements");
+            }
             if let Some(previous) = prior_fingerprint {
                 previous.clone_into(&mut gate.definition_fingerprint);
                 gate.context["definition_fingerprint"] = json!(previous);
@@ -320,7 +322,7 @@ fn pre_lock_standard_timer_keeps_its_deadline_and_handler_across_upgrade() {
         "--param",
         "after=\"1h\"",
     ]);
-    pre_lock_wait(&f, Some(digest));
+    historical_wait(&f, Some(digest), true);
     let preview = &f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0];
     assert!(preview["problem"].is_null(), "{preview}");
     assert!(
@@ -334,6 +336,39 @@ fn pre_lock_standard_timer_keeps_its_deadline_and_handler_across_upgrade() {
         f.ok(&["show", &f.id])["waiting"]["definition_fingerprint"],
         *digest
     );
+}
+
+#[test]
+fn standard_300_unmanaged_timer_retains_its_lane_and_honors_revocation() {
+    let f = timer_fixture();
+    f.ok(&[
+        "wait",
+        &f.id,
+        "--gate",
+        "timer",
+        "--reason",
+        "later",
+        "--param",
+        "after=\"1h\"",
+    ]);
+    // Actual 3.0.0 timer fingerprint with lock requirements, no selected plan.
+    let digest = "sha256:83f3183bd2fdcc806966e63d86827a2e1d0507c891dcc98f3b68edbef278ce1d";
+    historical_wait(&f, Some(digest), false);
+    let preview = &f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0];
+    assert!(preview["problem"].is_null(), "{preview}");
+    assert!(
+        !preview["locks"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("global"))
+    );
+    assert_eq!(f.run()["result"], "retry");
+    assert_eq!(
+        f.ok(&["show", &f.id])["waiting"]["definition_fingerprint"],
+        digest
+    );
+    f.write("config.toml", CONFIG);
+    assert!(f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0]["problem"].is_string());
 }
 
 #[test]
@@ -1043,6 +1078,14 @@ fn blockers_satisfied_tracks_live_modes_abandonment_and_reopening_without_pollin
     blocker_result(&f, "pending");
     f.store()
         .write(ACTOR, false, |c| {
+            let disposition = |result: &Value| {
+                c.gate_result(result.as_str().unwrap())
+                    .unwrap()
+                    .disposition
+                    .unwrap()
+            };
+            assert_eq!(disposition(&initial)["disposition"], "retry");
+            assert_eq!(disposition(&stale)["disposition"], "superseded");
             assert_eq!(
                 c.restore_gate_result(&f.id, stale.as_str().unwrap(), None)?,
                 trk_core::ops::CheckResult::Skipped
@@ -1595,7 +1638,7 @@ fn legacy_wait_survives_upgrade_and_an_owner_lost_before_launch() {
     }
     let f = Fixture::new();
     f.accept();
-    pre_lock_wait(&f, None);
+    historical_wait(&f, None, true);
     let wait = f.wait_id();
     // Reproduce the previous installation shape with its real pinned wait.
     f.store()
