@@ -263,7 +263,7 @@ pub(crate) fn browser_preview(
         destination: request.destination.as_ref(),
         approval: None,
     }
-    .run(env, store, &request.issue)
+    .run(env, store, &request.issue, request.note.as_deref())
 }
 
 pub(crate) fn browser_launch(
@@ -275,11 +275,17 @@ pub(crate) fn browser_launch(
         destination: Some(&request.destination),
         approval: Some(&request.approval),
     }
-    .run(env, store, &request.issue)
+    .run(env, store, &request.issue, request.note.as_deref())
 }
 
 impl Browser<'_> {
-    fn run(self, env: &Env, store: &trk_core::Store, id: &str) -> Result<Value> {
+    fn run(
+        self,
+        env: &Env,
+        store: &trk_core::Store,
+        id: &str,
+        note: Option<&str>,
+    ) -> Result<Value> {
         if ActorId::parse(env.actor()?)?.is_agent() {
             return Err(Error::new(
                 Code::NotPermitted,
@@ -288,6 +294,9 @@ impl Browser<'_> {
         }
         let args = RunArgs {
             dry_run: self.approval.is_none(),
+            note: note
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned),
             ..Default::default()
         };
         let admission = Admission {
@@ -342,6 +351,8 @@ fn approval(
         reuse,
         &plan.base,
         &plan.execution,
+        // Send-mode harnesses don't include the briefing in their argv.
+        &plan.briefing,
         &plan.gates,
         identity,
         &launcher.project_session,

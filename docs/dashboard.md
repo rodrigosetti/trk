@@ -62,8 +62,11 @@ Tracking needs no agent, launcher, or separate frontend. A managed run needs
 an installed, authenticated coding agent and a configured launcher. See
 [Your first managed run](first-managed-run.md) for setup and a verified landing.
 
-On a ready issue, choose **Preview launch**, select a profile, then choose
-**Check destination**. Review the checkout, workspace, base and landing plan.
+On a ready issue, choose **Preview launch** and select a profile. Optionally
+enter a multiline **Launch message**. It is appended as written to the initial
+prompt for this run only, not saved as an issue note. Choose **Check destination**
+to review the checkout, workspace, base and landing plan. To edit the message
+during review, choose **Change destination** and check again.
 With Rex, check which named session will be created or reused. **Launch
 session** starts real work; its link selects that specific attempt. In the
 CLI, preview with `trk run ID --dry-run --full`.

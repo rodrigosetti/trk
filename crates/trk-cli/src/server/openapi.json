@@ -143,7 +143,10 @@
       "post": {
         "operationId": "previewRun", "summary": "Paired human only. Omit destination for choices. Submit the chosen destination for a bound preview; no claim or launch.",
         "requestBody": {"required": true, "content": {"application/json": {"schema": {
-          "type": "object", "additionalProperties": false, "required": ["issue"], "properties": {"issue": {"type": "string"}, "destination": {"$ref": "#/components/schemas/Destination"}}
+          "type": "object", "additionalProperties": false, "required": ["issue"], "properties": {
+            "issue": {"type": "string"}, "destination": {"$ref": "#/components/schemas/Destination"},
+            "note": {"type": "string", "description": "Optional literal text appended to the initial prompt for this run only. Blank text is ignored. Approval binds the reviewed text."}
+          }
         }}}},
         "responses": {"200": {"description": "Compact launch plan and trusted configuration sources", "content": {"application/json": {"schema": {
           "allOf": [{"$ref": "#/components/schemas/RunPlan"}], "required": ["profiles", "manifests"], "properties": {
@@ -598,7 +601,8 @@
       }},
       "SessionAction": {"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false, "properties": {
         "launch": {"type": "object", "additionalProperties": false, "required": ["issue", "destination", "approval"], "properties": {
-          "issue": {"type": "string"}, "destination": {"$ref": "#/components/schemas/Destination"}, "approval": {"type": "string", "description": "Opaque approval from an explicit run preview on this server"}
+          "issue": {"type": "string"}, "destination": {"$ref": "#/components/schemas/Destination"}, "approval": {"type": "string", "description": "Opaque approval from an explicit run preview on this server"},
+          "note": {"type": "string", "description": "Same optional one-time prompt text as in the approved run preview"}
         }},
         "send": {"allOf": [{"$ref": "#/components/schemas/RunTarget"}, {"$ref": "#/components/schemas/Message"}], "required": ["message"], "unevaluatedProperties": false},
         "resume": {"allOf": [{"$ref": "#/components/schemas/RunTarget"}, {"$ref": "#/components/schemas/Message"}], "required": ["message", "wait_id"], "properties": {

@@ -757,6 +757,68 @@ fn wait_is_generation_bound_and_only_a_human_may_resume_the_exact_accepted_wait(
 }
 
 #[test]
+fn launch_message_is_reviewed_literal_and_delivered_only_once() {
+    let e = fixture();
+    let _children = Children(&e);
+    let blank_issue = "00002";
+    e.create(
+        &e.root.join("primary"),
+        ".",
+        "Blank message",
+        &["--id", blank_issue],
+    );
+    let (_server, token) = server(&e);
+    let destination = json!({"profile":"rex"});
+    let note = "  First line: {{ issue.title }}\nSecond: {% include \"missing.j2\" %}  \n";
+    let review = post(
+        &e,
+        &token,
+        "run-preview",
+        &json!({"issue":ISSUE,"destination":destination,"note":note}),
+        200,
+    );
+    let mut launch = json!({"launch":{
+        "issue":ISSUE,"destination":destination,"approval":review["approval"],"note":"Changed"
+    }});
+    assert_eq!(
+        action(&e, &token, &key(), &launch, 409)["error"]["code"],
+        "stale_issue"
+    );
+    assert_eq!(state(&e)["windows"], json!([]));
+
+    launch["launch"]["note"] = note.into();
+    let id = key();
+    let started = action(&e, &token, &id, &launch, 200);
+    assert_eq!(action(&e, &token, &id, &launch, 200), started);
+    launch["launch"]["note"] = "Changed".into();
+    action(&e, &token, &id, &launch, 409);
+
+    // A blank note is equivalent to an omitted note, including for approval.
+    let mut blank = rex_preview(&e, &token, blank_issue, "primary", "reuse");
+    blank["launch"]["note"] = " \n\t ".into();
+    action(&e, &token, &key(), &blank, 200);
+
+    let now = state(&e);
+    let windows = now["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 2);
+    let prompt = |index: usize| {
+        windows[index]["payload"]["layout"]["block"]["options"]["command"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_str()
+            .unwrap()
+    };
+    assert!(prompt(0).ends_with(&format!("\n\n## One-time prompt note\n\n{note}")));
+    assert_eq!(prompt(0).matches(note).count(), 1);
+    assert!(prompt(1).contains("Blank message"));
+    assert!(!prompt(1).contains("One-time prompt note"));
+    assert!(now.get("terminal_inputs").is_none());
+    assert_eq!(local(&e, "issues/00001")["notes"], json!([]));
+}
+
+#[test]
 fn missing_changed_and_stale_destinations_do_not_admit_or_fall_back() {
     let e = fixture();
     let (_server, token) = server(&e);
