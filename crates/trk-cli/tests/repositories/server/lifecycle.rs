@@ -269,19 +269,23 @@ fn mismatches_never_receive_a_stop_or_disclose_peer_content() {
     assert_eq!(unknown.read(&mut [0]).unwrap(), 0);
     let lock = fs::File::open(&dir).unwrap();
     lock.try_lock().unwrap();
-    for (field, value) in [
-        ("binary", json!("secret-version")),
-        ("protocol", json!(3)),
-        ("protocol", json!(99)),
-        ("installation", json!("99")),
-        ("storage", json!(999)),
-        ("home", json!([0, 0])),
+    for (command, field, value) in [
+        ("stop", "binary", json!("secret-version")),
+        ("stop", "protocol", json!(3)),
+        ("stop", "protocol", json!(99)),
+        ("stop", "installation", json!("99")),
+        ("stop", "storage", json!(999)),
+        ("stop", "home", json!([0, 0])),
+        ("status", "binary", json!("secret-version")),
+        ("status", "home", json!([0, 0])),
+        ("status", "database", json!([0, 0])),
+        ("status", "instance", json!("not-a-uuid")),
     ] {
         let mut reply = actual.clone();
         reply[field] = value;
         let child = e
             .cli(&e.root)
-            .args(["server", "stop"])
+            .args(["server", command])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

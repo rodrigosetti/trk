@@ -398,7 +398,9 @@ requests before reporting success. While waiting, `status` still reports
 `running: true` and adds `shutdown` with request and store job counts, an
 admitted worker name, gate details when available, and whether force was
 requested. `trk server stop --force` interrupts only server-owned checks and
-does not cancel admitted store work. Progress goes to stderr in pretty mode or
+does not cancel admitted store work. Private `server status` remains available
+after editing the configured user; tracking and pairing still require the matching
+user or a restart. Progress goes to stderr in pretty mode or
 when stderr is a terminal, including when stdout is captured as JSON. JSON
 stdout contains only the final receipt with `{"running":false}` on success.
 Stop does not change intent, stop launched sessions, upgrade storage or

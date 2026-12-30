@@ -295,6 +295,22 @@ fn shutdown_keeps_control_available_during_a_background_stream_refresh() {
     });
     assert!(stream.1.0.wait().unwrap().success());
     assert!(stop.try_wait().unwrap().is_none());
+    let configured = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{configured}\n[user]\nemail = \"new@example.org\"\n"),
+    )
+    .unwrap();
+    let status = e.trk(&e.root, &["server", "status"]);
+    assert_eq!(status["running"], true);
+    assert_eq!(status["origin"], origin);
+    assert_eq!(status["shutdown"]["store_jobs"], 1);
+    assert!(
+        e.fail(&["show", "00001"], "invalid_state")["message"]
+            .as_str()
+            .unwrap()
+            .contains("configured user changed")
+    );
     let mut force = e
         .cli(&e.root)
         .args(["server", "stop", "--force"])

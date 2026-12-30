@@ -55,6 +55,13 @@ pub(super) struct Hello {
     pub(super) shutdown: Option<super::drain::Progress>,
 }
 
+#[derive(Clone, Copy)]
+enum IdentityCheck<'a> {
+    Configured(&'a Env),
+    Status,
+    Stop,
+}
+
 impl Hello {
     pub(super) fn new(env: &Env, mode: Mode) -> Result<Self> {
         let home = &env.loc.home;
@@ -73,7 +80,7 @@ impl Hello {
         })
     }
 
-    fn check(&self, home: &TrackerHome, mode: Mode, env: Option<&Env>) -> Result<()> {
+    fn check(&self, home: &TrackerHome, mode: Mode, check: IdentityCheck<'_>) -> Result<()> {
         if self.protocol != PROTOCOL || self.console != mode.console_version() {
             return Err(incompatible("protocol or console generation differs"));
         }
@@ -88,14 +95,15 @@ impl Hello {
         if self.storage != trk_core::store::schema_version() {
             return Err(incompatible("storage version differs"));
         }
-        // Stop must remain possible after a configuration edit or storage failure.
-        if let Some(env) = env {
-            if self.database != identity(&home.db)? {
-                return Err(incompatible("database replaced"));
-            }
-            if self.user != env.user.user.email {
-                return Err(incompatible("configured user changed"));
-            }
+        // Stop must remain possible after a storage failure. Status checks
+        // the database but does not authorize access as the configured user.
+        if !matches!(check, IdentityCheck::Stop) && self.database != identity(&home.db)? {
+            return Err(incompatible("database replaced"));
+        }
+        if let IdentityCheck::Configured(env) = check
+            && self.user != env.user.user.email
+        {
+            return Err(incompatible("configured user changed"));
         }
         if Uuid::try_parse(&self.instance).is_err() || !mode.valid_origin(&self.origin) {
             return Err(incompatible("invalid instance or origin"));
@@ -382,27 +390,41 @@ pub(super) struct Client {
 
 impl Client {
     pub(super) fn ensure(env: &Env, mode: Mode) -> Result<Self> {
-        Self::discover(&env.loc.home, mode, Some(env), mode == Mode::Local)?
-            .ok_or_else(|| incompatible("foreground owner exited"))
+        Self::discover(
+            &env.loc.home,
+            mode,
+            IdentityCheck::Configured(env),
+            mode == Mode::Local,
+        )?
+        .ok_or_else(|| incompatible("foreground owner exited"))
     }
 
     pub(super) fn status(env: &Env) -> Result<Option<Self>> {
-        Self::discover(&env.loc.home, Mode::Local, Some(env), false)
+        Self::discover(
+            &env.loc.home,
+            Mode::Local,
+            IdentityCheck::Configured(env),
+            false,
+        )
+    }
+
+    pub(super) fn inspect(home: &TrackerHome) -> Result<Option<Self>> {
+        Self::discover(home, Mode::Local, IdentityCheck::Status, false)
     }
 
     fn discover(
         home: &TrackerHome,
         mode: Mode,
-        env: Option<&Env>,
+        check: IdentityCheck<'_>,
         start: bool,
     ) -> Result<Option<Self>> {
-        Self::discover_with(home, mode, env, start, launch)
+        Self::discover_with(home, mode, check, start, launch)
     }
 
     fn discover_with(
         home: &TrackerHome,
         mode: Mode,
-        env: Option<&Env>,
+        check: IdentityCheck<'_>,
         start: bool,
         launch: impl Fn(&TrackerHome) -> Result<Child>,
     ) -> Result<Option<Self>> {
@@ -411,7 +433,7 @@ impl Client {
             result => result?,
         };
         let deadline = Instant::now() + TIMEOUT;
-        let transition = if start || env.is_none() {
+        let transition = if start || matches!(check, IdentityCheck::Stop) {
             let file = socket::private_file(&dir.join("start.lock"), true)?;
             loop {
                 let lock = if start {
@@ -440,7 +462,10 @@ impl Client {
                     {
                         Ok(hello) => hello,
                         Err(error) => {
-                            if !start && env.is_none() && error.lost_stop_receipt() {
+                            if matches!(check, IdentityCheck::Stop)
+                                && !start
+                                && error.lost_stop_receipt()
+                            {
                                 // Discovery was read-only and never established an
                                 // instance. Only observe retirement; a later hello
                                 // could name a replacement we must not stop.
@@ -459,7 +484,7 @@ impl Client {
                             return Err(error.into());
                         }
                     };
-                    hello.check(home, mode, env)?;
+                    hello.check(home, mode, check)?;
                     if start && hello.shutdown.is_some() {
                         return Err(busy_draining());
                     }
@@ -500,7 +525,8 @@ impl Client {
     }
 
     pub(super) fn stop(home: &TrackerHome, force: bool, show_progress: bool) -> Result<()> {
-        let Some(mut client) = Self::discover(home, Mode::Local, None, false)? else {
+        let Some(mut client) = Self::discover(home, Mode::Local, IdentityCheck::Stop, false)?
+        else {
             return Ok(());
         };
         let id = &client.hello.instance;
@@ -686,7 +712,7 @@ mod tests {
 
         let home = TrackerHome::new(std::env::current_dir().unwrap());
         let result = std::thread::scope(|scope| {
-            Client::discover_with(&home, Mode::Local, None, true, |home| {
+            Client::discover_with(&home, Mode::Local, IdentityCheck::Status, true, |home| {
                 let (owner, listener) = socket::Socket::bind(&home.dir, Mode::Local)?;
                 let mut child = Command::new("sh")
                     .args(["-c", "read -r line; exit 1"])

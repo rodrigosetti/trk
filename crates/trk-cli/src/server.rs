@@ -193,7 +193,7 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: &ServerCmd) -> Result<
             query(&env, Query::Automation {}, false).map_err(recovery)?;
             Some(Client::ensure(&env, Mode::Local)?)
         }
-        ServerCmd::Status => Client::status(&env)?,
+        ServerCmd::Status => Client::inspect(home)?,
         ServerCmd::Request | ServerCmd::Stop { .. } | ServerCmd::Logs => unreachable!(),
     };
     let automation = crate::commands::automation(&env).map_err(recovery)?;
