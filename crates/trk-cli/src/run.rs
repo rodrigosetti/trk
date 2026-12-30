@@ -93,15 +93,13 @@ fn herdr_launch_error(
         .with_hint(hint))
 }
 
-/// Rex owns the terminal; native harnesses keep their compiled CLI contracts.
-fn rex_start(
-    env: &Env,
-    store: &mut trk_core::Store,
-    run: &trk_core::run::RunRecord,
-    launcher: &Launcher,
-    cwd: &Path,
-    input: RexInput<'_>,
-) -> Result<String> {
+fn rex_bootstrap(
+    run_id: &str,
+    binary: &str,
+    issue: &str,
+    actor: &str,
+    argv: &[String],
+) -> Vec<String> {
     let mut bootstrap = vec![
         "env".into(),
         "-u".into(),
@@ -120,17 +118,36 @@ fn rex_start(
         ));
     }
     bootstrap.extend([
-        format!("TRK_RUN_ID={}", run.id),
-        trk_bin(),
+        format!("TRK_RUN_ID={run_id}"),
+        binary.to_owned(),
         "session".into(),
         "supervise".into(),
         "--issue".into(),
-        run.issue_id.to_string(),
+        issue.to_owned(),
         "--actor".into(),
-        run.actor.clone(),
+        actor.to_owned(),
         "--".into(),
     ]);
-    bootstrap.extend_from_slice(input.argv);
+    bootstrap.extend_from_slice(argv);
+    bootstrap
+}
+
+/// Rex owns the terminal; native harnesses keep their compiled CLI contracts.
+fn rex_start(
+    env: &Env,
+    store: &mut trk_core::Store,
+    run: &trk_core::run::RunRecord,
+    launcher: &Launcher,
+    cwd: &Path,
+    input: RexInput<'_>,
+) -> Result<String> {
+    let bootstrap = rex_bootstrap(
+        run.id.as_str(),
+        &trk_bin(),
+        run.issue_id.as_str(),
+        &run.actor,
+        input.argv,
+    );
     match crate::rex::start(
         env,
         store,

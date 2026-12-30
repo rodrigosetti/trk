@@ -67,6 +67,8 @@ enter a multiline **Launch message**. It is appended as written to the initial
 prompt for this run only, not saved as an issue note. Choose **Check destination**
 to review the checkout, workspace, base and landing plan. To edit the message
 during review, choose **Change destination** and check again.
+If the selected launcher cannot carry the message, shorten or edit it and
+check again; the issue is not claimed.
 With Rex, check which named session will be created or reused. **Launch
 session** starts real work; its link selects that specific attempt. In the
 CLI, preview with `trk run ID --dry-run --full`.

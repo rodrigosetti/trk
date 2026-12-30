@@ -219,6 +219,10 @@ impl From<&str> for LaunchFailure {
     }
 }
 
+pub(crate) fn shell_argv(shell_command: &str) -> serde_json::Result<String> {
+    serde_json::to_string(&["sh", "-c", shell_command])
+}
+
 /// Never retry creation: an uncertain reply may already have started the session.
 pub(crate) fn start(
     title: &str,
@@ -227,7 +231,7 @@ pub(crate) fn start(
     shared: bool,
     session_dir: &std::path::Path,
 ) -> Result<(String, Placement), LaunchFailure> {
-    let argv = serde_json::to_string(&["sh", "-c", shell_command]).map_err(|e| e.to_string())?;
+    let argv = shell_argv(shell_command).map_err(|e| e.to_string())?;
     let ui;
     let target = if shared {
         ui = json_command("herdr-app", &["ls"])?;

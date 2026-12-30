@@ -120,6 +120,49 @@ fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String
     shell
 }
 
+fn start_vars(shell: String, cwd: &str, title: &str, name: &str) -> BTreeMap<&'static str, String> {
+    BTreeMap::from([
+        ("shell_command", shell),
+        ("cwd", cwd.to_owned()),
+        ("title", title.to_owned()),
+        ("name", name.to_owned()),
+    ])
+}
+
+fn validate_message_transport<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Result<()> {
+    // Use a portable budget below common total exec limits, also respecting
+    // Linux's 128 KiB per-argument limit (including a trailing NUL on 4 KiB pages).
+    let mut remaining: usize = 128 * 1024;
+    for part in parts {
+        if part.contains(&0) {
+            return Err(trk_core::error::invalid_field(
+                "note",
+                "launch text contains a NUL byte",
+            ));
+        }
+        remaining = remaining.checked_sub(part.len() + 1).ok_or_else(|| {
+            trk_core::error::invalid_field(
+                "note",
+                "launch message is too large for the selected profile",
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn validate_message_command(
+    template: &[String],
+    vars: &BTreeMap<&str, String>,
+    cwd: Option<&Path>,
+) -> Result<()> {
+    let command = launcher::template_command(template, vars, cwd)?;
+    validate_message_transport(
+        std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(std::ffi::OsStr::as_encoded_bytes),
+    )
+}
+
 fn launch_worktree(
     checkout: &Path,
     worktree: &Path,
@@ -813,6 +856,89 @@ impl Proposal<'_> {
         Ok((identity, reuse_worktree, reuse))
     }
 
+    fn validate_browser_message(
+        &self,
+        plan: &RunPlan,
+        launcher: &Launcher,
+        actor: &str,
+        terminal: &str,
+    ) -> Result<()> {
+        let Some(note) = self.args.note.as_deref() else {
+            return Ok(());
+        };
+        if note.as_bytes().contains(&0) {
+            return Err(trk_core::error::invalid_field(
+                "note",
+                "launch message contains a NUL byte",
+            ));
+        }
+        let argv = &plan.execution.argv;
+        let env = &plan.execution.env;
+        let cwd = plan.workspace.cwd.to_string_lossy();
+        let title = plan.issue["title"].as_str().unwrap_or_default();
+        let briefing = plan
+            .execution
+            .send_briefing
+            .then(|| delivery("briefing", self.sponsor, &plan.briefing));
+        let environment = || {
+            env.iter()
+                .flat_map(|(key, value)| [key.as_bytes(), value.as_bytes()])
+        };
+        if launcher.is_rex() {
+            let bootstrap = super::rex_bootstrap(
+                &self.uuid,
+                &self.binary.to_string_lossy(),
+                self.id,
+                actor,
+                argv,
+            );
+            validate_message_transport(
+                bootstrap.iter().map(String::as_bytes).chain(environment()),
+            )?;
+            // Prospective Rex IDs use the same fixed length as the IDs returned at launch.
+            let session = format!("session:{}", self.uuid);
+            let window = crate::rex::window_request(
+                &session,
+                &self.uuid,
+                &cwd,
+                &bootstrap,
+                env,
+                Some((self.id, title)),
+            );
+            validate_message_transport([window.to_string().as_bytes()])?;
+            if let Some(text) = briefing {
+                let block = format!("block:{}", self.uuid);
+                let paste = crate::rex::paste_request(&session, &block, &text);
+                validate_message_transport([paste.to_string().as_bytes()])?;
+            }
+            return Ok(());
+        }
+        validate_message_transport(argv.iter().map(String::as_bytes).chain(environment()))?;
+        let shell = shell_command(plan, &self.binary, self.id, actor);
+        validate_message_transport([shell.as_bytes()])?;
+        if launcher.is_herdr() {
+            let serialized = crate::herdr::shell_argv(&shell)?;
+            validate_message_transport([serialized.as_bytes(), cwd.as_bytes(), title.as_bytes()])?;
+        }
+        let mut vars = start_vars(shell, &cwd, title, terminal);
+        if let Some(start) = &launcher.profile.start
+            && !launcher.is_herdr()
+        {
+            validate_message_command(start, &vars, launcher.cwd.as_deref())?;
+        }
+        if let Some(text) = briefing {
+            let send = launcher.profile.send.as_deref().ok_or_else(|| {
+                trk_core::error::invalid_field(
+                    "note",
+                    "the selected profile cannot deliver the initial briefing",
+                )
+            })?;
+            vars.insert("text", text);
+            validate_message_command(send, &vars, launcher.cwd.as_deref())?;
+        }
+        Ok(())
+    }
+
     /// Browser authorization must succeed before probing either launcher or harness.
     fn preflight(
         &self,
@@ -821,7 +947,12 @@ impl Proposal<'_> {
         reuse: bool,
     ) -> Result<Option<Out>> {
         let (env, args, id, browser) = (self.env, self.args, self.id, self.admission.browser);
-        let Prepared { selected, plan, .. } = prepared;
+        let Prepared {
+            selected,
+            plan,
+            actor,
+            terminal,
+        } = prepared;
         if let Some(request) = browser {
             let token = selected
                 .as_ref()
@@ -837,6 +968,12 @@ impl Proposal<'_> {
                     )
                 })
                 .transpose()?;
+            if !args.dry_run && request.approval != token.as_deref() {
+                return Err(stale_preview().with_issue(id));
+            }
+            if let Some(launcher) = selected.as_ref() {
+                self.validate_browser_message(plan, launcher, actor, terminal)?;
+            }
             if args.dry_run {
                 let mut data = receipt(plan, identity, "preview", "not_started");
                 data["manifests"] = json!(plan.provenance.manifests);
@@ -862,9 +999,6 @@ impl Proposal<'_> {
                     }
                 }
                 return Ok(Some(Out::Data(data)));
-            }
-            if request.approval != token.as_deref() {
-                return Err(stale_preview().with_issue(id));
             }
             // Do not let an unapproved launch run even a configured availability
             // probe. Unlike the CLI, an unavailable selection never falls through.
@@ -1235,12 +1369,9 @@ impl Proposal<'_> {
             started.placement = Some(placement);
         }
         if !herdr || plan.execution.send_briefing {
-            vars.insert("cwd", cwd.into_owned());
-            vars.insert("title", title.to_owned());
-            vars.insert("shell_command", shell);
+            *vars = start_vars(shell, &cwd, title, &started.terminal);
         }
         if !herdr {
-            vars.insert("name", started.terminal.clone());
             let output = match launcher::capture(
                 launcher.profile.start.as_deref().ok_or_else(|| {
                     Error::new(Code::ConfigInvalid, "launcher has no start operation")

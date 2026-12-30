@@ -454,18 +454,19 @@ pub(crate) fn send(record: &RexRun, text: &str) -> Result<()> {
     };
     // Raw typing triggers native paste-burst heuristics that can swallow Enter.
     // Let Rex deliver an explicit paste instead of guessing a settling delay.
-    rex.call(
-        "block.event",
-        &json!({
-            "session_id": session,
-            "block_id": block,
-            "event": {"type": "paste", "payload": {"text": text}},
-        }),
-    )
-    .map_err(uncertain)?;
+    rex.call("block.event", &paste_request(&session, block, text))
+        .map_err(uncertain)?;
     rex.output(&["send-key", "-s", &session, "-b", block, "enter"])
         .map_err(uncertain)?;
     Ok(())
+}
+
+pub(crate) fn paste_request(session: &str, block: &str, text: &str) -> Value {
+    json!({
+        "session_id": session,
+        "block_id": block,
+        "event": {"type": "paste", "payload": {"text": text}},
+    })
 }
 
 pub(crate) fn close(
@@ -946,6 +947,31 @@ fn terminal_env<'a>(
     vars
 }
 
+pub(crate) fn window_request(
+    session: &str,
+    run_id: &str,
+    cwd: &str,
+    argv: &[String],
+    environment: &BTreeMap<String, String>,
+    label: Option<(&str, &str)>,
+) -> Value {
+    let mut request = json!({
+        "session_id": session,
+        "idempotency_key": run_id,
+        "focus": false,
+        "layout": {"block": {"flavor": SHELL, "options": {
+            "command": argv,
+            "cwd": cwd,
+            "env": terminal_env(environment, run_id),
+            "shell": "none",
+        }}},
+    });
+    if let Some((issue, title)) = label {
+        request["window_label"] = json!(window_label(issue, title));
+    }
+    request
+}
+
 pub(crate) fn start(
     env: &crate::env::Env,
     store: &mut Store,
@@ -1065,23 +1091,24 @@ pub(crate) fn start(
                 )
             });
     }
-    let mut request = json!({
-        "session_id": session,
-        "idempotency_key": run.id,
-        "focus": false,
-        "layout": {"block": {"flavor": SHELL, "options": {
-            "command": argv,
-            "cwd": cwd,
-            "env": terminal_env(environment, &run.id),
-            "shell": "none",
-        }}},
-    });
     // Presentation is optional; never retry creation to repair metadata.
-    if supports_label
-        && let Ok(issue) = store.read(Some(&run.actor), |ctx| ctx.issue(&run.issue_id))
-    {
-        request["window_label"] = json!(window_label(&run.issue_id, &issue.title));
-    }
+    let issue = supports_label
+        .then(|| {
+            store
+                .read(Some(&run.actor), |ctx| ctx.issue(&run.issue_id))
+                .ok()
+        })
+        .flatten();
+    let request = window_request(
+        session,
+        run.id.as_str(),
+        cwd,
+        argv,
+        environment,
+        issue
+            .as_ref()
+            .map(|issue| (run.issue_id.as_str(), issue.title.as_str())),
+    );
     let reply = rex.call("session.new_window", &request).and_then(|reply| {
         let window = required_id(&reply, "window_id", "window")?;
         let blocks = reply["block_ids"]

@@ -983,6 +983,11 @@ async function exerciseRexLaunch(page, url, first, second) {
       await open.click();
       await message.waitFor();
       assert.equal(await message.inputValue(), '');
+      await dialog.getByLabel('Launcher profile').selectOption('tmux');
+      await message.fill("'".repeat(40_000));
+      await button('Check destination').click();
+      await dialog.getByRole('alert').filter({ hasText: 'shorten or edit it' }).waitFor();
+      assert.equal(cli('show', id).state, 'open');
       await message.fill(text);
     }
     const check = async () => {

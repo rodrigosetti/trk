@@ -56,7 +56,9 @@
       not_permitted: 'This action is not allowed for this session.',
       stale_issue: 'The issue, configuration or destination changed. Review a fresh preview before launching.',
       invalid_state: 'The issue or session is no longer eligible. Inspect the current attempt.',
-      invalid_field: 'Check the destination or gate inputs against the current configuration.',
+      invalid_field: kind === 'launch'
+        ? 'Check the destination and launch message. If the message is too large or contains unsupported characters, shorten or edit it and check again.'
+        : 'Check the gate inputs against the current configuration.',
       config_invalid: 'Check the selected repository, harness and launcher configuration.',
       not_found: 'The requested issue, session or destination was not found.',
       blocked: 'Unfinished blockers prevent this action.',
