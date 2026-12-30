@@ -624,6 +624,198 @@ fn intercept(e: &Fixture) -> (tempfile::TempDir, UnixListener, PathBuf) {
     (alias, listener, original)
 }
 
+fn accept_private(listener: &UnixListener) -> (UnixStream, String, Vec<u8>) {
+    let mut stream = None;
+    until_shutdown(&mut || match listener.accept() {
+        Ok((client, _)) => {
+            stream = Some(client);
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(e) => panic!("{e}"),
+    });
+    read_request(stream.unwrap())
+}
+
+#[test]
+fn worker_start_rechecks_drain_after_saving_intent() {
+    let e = Fixture::new();
+    worker_catalog(&e, &[], 1);
+    let (mut server, _) = serve(&e);
+    let (_alias, listener, original) = intercept(&e);
+    let start = e
+        .cli(&e.root)
+        .args(["worker", "start", "default"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut probe, headers, body) = accept_private(&listener);
+    let hello = forward(&original, &headers, &body);
+    probe.write_all(&hello).unwrap();
+    drop(probe);
+    let (mut session, headers, body) = accept_private(&listener);
+    assert!(headers.starts_with("POST /api/v1/tracking/session "));
+    session
+        .write_all(&forward(&original, &headers, &body))
+        .unwrap();
+    drop(session);
+
+    let (mut command, headers, body) = accept_private(&listener);
+    assert!(headers.starts_with("POST /api/v1/tracking/write "));
+    std::thread::scope(|scope| {
+        let upstream = &original;
+        scope.spawn(move || {
+            command
+                .write_all(&forward(upstream, &headers, &body))
+                .unwrap();
+        });
+        let (mut owner_check, headers, body) = accept_private(&listener);
+        assert!(headers.starts_with("GET /api/v1/server "));
+        let before = forward(&original, &headers, &body);
+        let (_, payload) = std::str::from_utf8(&before)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        let status: Value = serde_json::from_str(payload).unwrap();
+        assert!(status["shutdown"].is_null());
+        let instance = status["instance"].as_str().unwrap();
+        let receipt = forward(
+            &original,
+            &format!(
+                "POST /api/v1/server/stop HTTP/1.0\r\nHost: localhost\r\nIf-Match: \"{instance}\"\r\nContent-Length: 0\r\n\r\n"
+            ),
+            &[],
+        );
+        assert!(receipt.starts_with(b"HTTP/1.0 200 "));
+        owner_check.write_all(&before).unwrap();
+        drop(owner_check);
+
+        let (mut final_check, headers, body) = accept_private(&listener);
+        assert!(headers.starts_with("GET /api/v1/server "));
+        final_check
+            .write_all(&forward(&original, &headers, &body))
+            .unwrap();
+        drop(final_check);
+    });
+    let output = data(&start.wait_with_output().unwrap());
+    assert_eq!(output["workers"][0]["enabled"], true);
+    assert_eq!(output["deferred"], true);
+    assert_eq!(output["supervisor_pid"], Value::Null);
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn private_busy_is_not_always_a_shutdown() {
+    let e = writes::setup();
+    let (_server, _) = serve(&e);
+    let (_alias, listener, original) = intercept(&e);
+    for (header, expected) in [("", false), ("Trk-Draining: 1\r\n", true)] {
+        let child = e
+            .cli(&e.root)
+            .args(["show", "00001"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut probe, headers, body) = accept_private(&listener);
+        probe
+            .write_all(&forward(&original, &headers, &body))
+            .unwrap();
+        drop(probe);
+        let (mut request, headers, _) = accept_private(&listener);
+        assert!(headers.starts_with("POST /api/v1/tracking/session "));
+        write!(request, "HTTP/1.0 503 Service Unavailable\r\n{header}\r\n").unwrap();
+        drop(request);
+        let result = child.wait_with_output().unwrap();
+        let error = &envelope(&result)["error"];
+        assert_eq!(error["code"], "busy");
+        assert_eq!(
+            error["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("shutdown")),
+            expected
+        );
+    }
+}
+
+#[test]
+fn stop_observes_retirement_after_losing_initial_hello() {
+    let e = Fixture::new();
+    let (mut server, _) = serve(&e);
+    let (_alias, listener, _) = intercept(&e);
+    let lock = fs::File::open(e.root.join("tracker/server")).unwrap();
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    lock.try_lock().unwrap();
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (client, headers, _) = accept_private(&listener);
+    assert!(headers.starts_with("GET /api/v1/server "));
+    drop(client);
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        stop.try_wait().unwrap().is_none(),
+        "stop returned before ownership was released"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(lock);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
+}
+
+#[test]
+fn stop_observes_drain_after_receipt_timeout() {
+    let e = Fixture::new();
+    let (mut server, _) = serve(&e);
+    let (_alias, listener, original) = intercept(&e);
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut probe, headers, body) = accept_private(&listener);
+    let hello = forward(&original, &headers, &body);
+    probe.write_all(&hello).unwrap();
+    drop(probe);
+    let (receipt, headers, _) = accept_private(&listener);
+    assert!(headers.starts_with("POST /api/v1/server/stop/force "));
+    // Hold the receipt connection open while the CLI observes the shutdown
+    // state of the same still-owning instance through the status route.
+    let (_, payload) = std::str::from_utf8(&hello)
+        .unwrap()
+        .split_once("\r\n\r\n")
+        .unwrap();
+    let mut status: Value = serde_json::from_str(payload).unwrap();
+    status["shutdown"] =
+        json!({"pid":server.0.id(),"force":true,"requests":0,"jobs":1,"worker":null});
+    let first = Instant::now();
+    while first.elapsed() < Duration::from_secs(5) {
+        let (mut client, headers, _) = accept_private(&listener);
+        assert!(headers.starts_with("GET /api/v1/server "));
+        write!(client, "HTTP/1.0 200 OK\r\n\r\n{status}").unwrap();
+    }
+    assert!(stop.try_wait().unwrap().is_none());
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    drop(receipt);
+    // The last status connection can race the release; closing the proxy
+    // gives it EOF without introducing a replacement instance.
+    drop(listener);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
+}
+
 fn header<'a>(headers: &'a str, prefix: &str) -> Option<&'a str> {
     headers.lines().find_map(|line| line.strip_prefix(prefix))
 }

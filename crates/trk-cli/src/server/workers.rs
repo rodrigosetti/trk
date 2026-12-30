@@ -73,31 +73,33 @@ pub(crate) fn require(home: &Path) -> Result<i64> {
     }
 }
 
-pub(crate) struct CoordinatorStatus {
-    pub pid: i64,
-    pub draining: bool,
+pub(crate) fn draining_owner(env: &Env) -> Result<Option<i64>> {
+    let Some(owner) = super::tracking::executor_owner() else {
+        return Ok(None);
+    };
+    Ok(Client::status(env)?
+        .and_then(|client| client.hello.shutdown)
+        .filter(|shutdown| shutdown.pid == owner)
+        .map(|shutdown| i64::from(shutdown.pid)))
 }
 
-pub(crate) fn ensure(env: &Env) -> Result<CoordinatorStatus> {
+pub(crate) fn ensure(env: &Env) -> Result<i64> {
     if let Some(owner) = super::tracking::executor_owner() {
         // This child has verified its executor parent. A start that was
         // admitted there can save intent, but cannot start a replacement.
-        let client = Client::status(env)?
-            .ok_or_else(|| super::client::incompatible("executor owner exited"))?;
+        Client::status(env)?.ok_or_else(|| super::client::incompatible("executor owner exited"))?;
         let pid = require(&env.loc.home.dir)?;
         if pid != i64::from(owner) {
             return Err(super::client::incompatible("executor owner changed"));
         }
-        return Ok(CoordinatorStatus {
-            pid,
-            draining: client.hello.shutdown.is_some(),
-        });
+        return Ok(pid);
     }
     let _client = Client::ensure(env, Mode::Local)?;
-    Ok(CoordinatorStatus {
-        pid: require(&env.loc.home.dir)?,
-        draining: false,
-    })
+    require(&env.loc.home.dir)
+}
+
+fn next_heartbeat() -> Instant {
+    Instant::now() + Duration::from_secs(trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS)
 }
 
 struct Admission {
@@ -146,13 +148,8 @@ impl Coordinator {
                 return Ok(false);
             }
         }
-        if let Some(file) = &self.observation {
-            if Instant::now() < self.heartbeat {
-                return Ok(true);
-            }
-            // Keep one inode for this owner's lifetime; readers never race
-            // partial JSON writes or replacement during a heartbeat.
-            file.set_modified(std::time::SystemTime::now())?;
+        if self.observation.is_some() {
+            self.refresh()?;
         } else {
             let dir = home.join(Mode::Local.directory());
             let file = tempfile::NamedTempFile::new_in(&dir)?;
@@ -167,10 +164,20 @@ impl Coordinator {
                 },
             )?;
             self.observation = Some(file.persist(dir.join("workers")).map_err(|e| e.error)?);
+            self.heartbeat = next_heartbeat();
         }
-        self.heartbeat =
-            Instant::now() + Duration::from_secs(trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS);
         Ok(true)
+    }
+
+    fn refresh(&mut self) -> Result<()> {
+        if let Some(file) = &self.observation
+            && Instant::now() >= self.heartbeat
+        {
+            // Keep a single locked inode for this owner; don't rewrite JSON.
+            file.set_modified(std::time::SystemTime::now())?;
+            self.heartbeat = next_heartbeat();
+        }
+        Ok(())
     }
 
     pub(super) fn has_admission(&self) -> bool {
@@ -225,6 +232,9 @@ impl Coordinator {
             settled?;
         }
         if drain.stopping() {
+            if self.observation.is_some() && Instant::now() >= self.heartbeat && same_database() {
+                self.refresh()?;
+            }
             return Ok(());
         }
         if !same_database() {

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+pub(super) const DRAINING_HEADER: &str = "trk-draining";
+
 pub(super) const IDENTITY: &str = "/api/v1/server";
 pub(super) const STOP: &str = "/api/v1/server/stop";
 pub(super) const FORCE: &str = "/api/v1/server/stop/force";
@@ -310,7 +312,7 @@ pub(super) async fn intake(
     }
     let dependent = drain.dependent(&req, browser);
     if drain.stopping() && dependent.is_none() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return (StatusCode::SERVICE_UNAVAILABLE, [(DRAINING_HEADER, "1")]).into_response();
     }
     let _work = drain.request();
     let (mut parts, body) = req.into_parts();

@@ -519,7 +519,7 @@ fn start(
     }
     drop(validation);
     let launcher = crate::launcher::selected(&current.schema2, scope.cwd(env))?;
-    let coordinator = workers::ensure(env)?;
+    let supervisor_pid = workers::ensure(env)?;
     let mut store = env.store()?;
     scope.register(&mut store, actor)?;
     if let Some(launcher) = launcher.filter(crate::launcher::Launcher::is_rex) {
@@ -557,8 +557,8 @@ fn start(
             .collect::<Result<Vec<_>>>()
     })?;
     let mut text = format!("workers enabled: {}", names.join(", "));
-    let mut data = json!({"workers": workers, "supervisor_pid": coordinator.pid});
-    if coordinator.draining {
+    let mut data = json!({"workers": workers, "supervisor_pid": supervisor_pid});
+    if workers::draining_owner(env)? == Some(supervisor_pid) {
         text.push_str("; they will resume on the next server start");
         data["supervisor_pid"] = serde_json::Value::Null;
         data["deferred"] = json!(true);

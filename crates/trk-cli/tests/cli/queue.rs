@@ -1332,10 +1332,56 @@ fn server_shutdown_drains_trusted_handler_and_its_wake_launcher() {
     check_wait_until("trusted handler entering", || {
         e.repo().join("started").exists()
     });
+    let pid = e.ok(&["queue", "status"])["supervisor"]["pid"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(e.trk_dir().join("queue-control.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut start = QueueCommand(
+        e.std_cmd()
+            .args(["--json", "queue", "start", "--no-gc"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    check_wait_until("queue start admitted behind the control lock", || {
+        let processes = StdCommand::new("ps")
+            .args(["-ax", "-o", "ppid=,command="])
+            .output()
+            .unwrap();
+        assert!(processes.status.success());
+        String::from_utf8_lossy(&processes.stdout)
+            .lines()
+            .any(|line| {
+                line.split_whitespace().next() == Some(pid.as_str())
+                    && line.ends_with(" server request")
+            })
+    });
     let mut stop = queue_stop_client(&e, false);
     check_wait_until("graceful stop before handler reentry", || {
         e.ok(&["server", "status"])["shutdown"]["force"] == false
     });
+    let observation = std::fs::File::options()
+        .write(true)
+        .open(e.trk_dir().join("server/workers"))
+        .unwrap();
+    let expired = std::time::SystemTime::now() - Duration::from_secs(60);
+    observation.set_modified(expired).unwrap();
+    check_wait_until(
+        "idle coordinator renewing its owned observation during drain",
+        || observation.metadata().unwrap().modified().unwrap() > expired + Duration::from_secs(30),
+    );
+    drop(lock);
+    let request = stop_receipt(&mut start);
+    assert_eq!(request["deferred"], true);
+    assert_eq!(request["adopted"], false);
+    assert_eq!(request["supervisor_pid"], Value::Null);
     std::fs::write(e.repo().join("release"), "").unwrap();
     assert_eq!(stop_receipt(&mut stop), json!({"running":false}));
     assert!(!e.trk_dir().join("server/api.sock").exists());

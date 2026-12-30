@@ -123,6 +123,18 @@ enum ExchangeError {
 }
 
 impl ExchangeError {
+    fn lost_stop_receipt(&self) -> bool {
+        self.disconnected()
+            || matches!(
+                self,
+                Self::Io {
+                    operation: "read",
+                    kind: ErrorKind::TimedOut | ErrorKind::WouldBlock,
+                    ..
+                }
+            )
+    }
+
     fn disconnected(&self) -> bool {
         matches!(
             self,
@@ -188,7 +200,12 @@ fn exchange<T: DeserializeOwned>(
         operation,
         kind,
     };
-    let timeout = if token.is_some() {
+    let stop = matches!(route, "server/stop" | "server/stop/force");
+    let timeout = if stop {
+        // The reservation fence can delay acknowledgement after the state
+        // changes. Switch to observing progress instead of blocking on it.
+        STOP_UPDATE
+    } else if token.is_some() {
         // Runtime requests include bounded dashboard waits up to five minutes.
         Duration::from_secs(315)
     } else {
@@ -245,7 +262,7 @@ fn exchange<T: DeserializeOwned>(
     let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(io("read", ErrorKind::UnexpectedEof));
     };
-    if matches!(route, "server/stop" | "server/stop/force") && buf.starts_with(b"HTTP/1.0 409 ") {
+    if stop && buf.starts_with(b"HTTP/1.0 409 ") {
         return Err(Error::new(
             Code::Busy,
             "an admitted task cannot stop the server that is waiting for it",
@@ -254,7 +271,20 @@ fn exchange<T: DeserializeOwned>(
         .into());
     }
     if buf.starts_with(b"HTTP/1.0 503 ") {
-        return Err(busy_draining().into());
+        let draining = buf[..end].split(|byte| *byte == b'\n').any(|line| {
+            let mut fields = line.splitn(2, |byte| *byte == b':');
+            fields.next().is_some_and(|name| {
+                name.eq_ignore_ascii_case(super::drain::DRAINING_HEADER.as_bytes())
+            }) && fields
+                .next()
+                .is_some_and(|value| value.trim_ascii() == b"1")
+        });
+        return Err(if draining {
+            busy_draining()
+        } else {
+            Error::new(Code::Busy, "tracking service temporarily unavailable")
+        }
+        .into());
     }
     if !buf.starts_with(b"HTTP/1.0 200 ") {
         return Err(invalid());
@@ -410,6 +440,16 @@ impl Client {
                     {
                         Ok(hello) => hello,
                         Err(error) => {
+                            if !start && env.is_none() && error.lost_stop_receipt() {
+                                // Discovery was read-only and never established an
+                                // instance. Only observe retirement; a later hello
+                                // could name a replacement we must not stop.
+                                let deadline = Instant::now() + TIMEOUT;
+                                while socket::locked(&dir)? {
+                                    pause(deadline)?;
+                                }
+                                return Ok(None);
+                            }
                             if error.disconnected() {
                                 if !start && !socket::locked(&dir)? {
                                     return Ok(None);
@@ -470,12 +510,13 @@ impl Client {
             "server/stop"
         };
         let continuation = continuation_from_env();
+        let started = Instant::now();
         let mut unconfirmed = match socket::connect(&client.dir) {
             Ok(stream) => {
                 match exchange::<String>(stream, route, Some(id), &[], None, None, continuation) {
                     Ok(receipt) if receipt == *id => None,
                     Ok(_) => return Err(incompatible("shutdown owner changed")),
-                    Err(e) if e.disconnected() => Some(Error::from(e)),
+                    Err(e) if e.lost_stop_receipt() => Some(Error::from(e)),
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -484,9 +525,8 @@ impl Client {
         };
         client.transition = None;
 
-        let started = Instant::now();
         let store = pretty.then(|| progress_store(home)).flatten();
-        let mut last_seen = started;
+        let mut last_seen = Instant::now();
         let mut last_update = started;
         let mut previous = None;
         loop {
@@ -496,7 +536,7 @@ impl Client {
             let hello: Option<Hello> = match socket::connect(&client.dir) {
                 Ok(stream) => match exchange(stream, "server", None, &[], None, None, None) {
                     Ok(hello) => Some(hello),
-                    Err(e) if e.disconnected() => None,
+                    Err(e) if e.lost_stop_receipt() => None,
                     Err(e) => return Err(e.into()),
                 },
                 Err(e) if closing(&e) => None,

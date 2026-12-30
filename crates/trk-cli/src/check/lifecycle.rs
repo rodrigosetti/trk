@@ -272,8 +272,30 @@ pub(crate) fn start_runner(
     in_server: bool,
 ) -> Result<Out> {
     use crate::server::workers;
+    let home = &env.loc.home.dir;
+    let draining_owner = || {
+        if in_server {
+            Ok(crate::server::drain::Drain::launcher_scope_draining()
+                .then(|| i64::from(std::process::id())))
+        } else {
+            workers::draining_owner(env)
+        }
+    };
+    let deferred = || {
+        Out::Text(
+            "Queue enabled; it will resume on the next server start.".into(),
+            json!({
+                "enabled": true, "deferred": true, "pid": null, "supervisor_pid": null,
+                "host": hostname(), "log_path": home.join("queue.log"), "adopted": false,
+            }),
+        )
+    };
     let state = store.read(None, |c: &trk_core::Ctx<'_>| c.queue())?;
     if let Some(supervisor) = state.supervisor {
+        if Some(supervisor.host.as_str()) == hostname() && draining_owner()? == Some(supervisor.pid)
+        {
+            return Ok(deferred());
+        }
         return Ok(started(
             env,
             store.read(None, |c| {
@@ -292,23 +314,17 @@ pub(crate) fn start_runner(
         .into_iter()
         .next()
     {
+        if Some(watch.host.as_str()) == hostname() && draining_owner()? == Some(watch.pid) {
+            return Ok(deferred());
+        }
         return Ok(started(env, Some(watch.pid), &watch.host, true, None));
     }
-    bound_log(&env.loc.home.dir)?;
-    let draining = if in_server {
-        crate::server::drain::Drain::launcher_scope_draining()
-    } else {
-        workers::ensure(env)?.draining
-    };
-    let home = &env.loc.home.dir;
-    if draining {
-        return Ok(Out::Text(
-            "Queue enabled; it will resume on the next server start.".into(),
-            json!({
-                "enabled": true, "deferred": true, "pid": null, "supervisor_pid": null,
-                "host": hostname(), "log_path": home.join("queue.log"), "adopted": false,
-            }),
-        ));
+    if draining_owner()?.is_some() {
+        return Ok(deferred());
+    }
+    bound_log(home)?;
+    if !in_server {
+        workers::ensure(env)?;
     }
     let mut owner = match workers::health(home)? {
         workers::Health::Running(owner) => owner,
@@ -346,16 +362,22 @@ pub(crate) fn start_runner(
                 c.queue_failure()?,
             ))
         })?;
-        if !supervisor.is_some_and(|s| s.pid == owner.pid && s.started_at == owner.started_at) {
-            return Err(Error::new(
-                Code::InvalidState,
-                "queue coordinator exited during startup",
-            ));
-        }
-        if pid.is_some()
+        let still_owned =
+            supervisor.is_some_and(|s| s.pid == owner.pid && s.started_at == owner.started_at);
+        if !still_owned
+            || pid.is_some()
             || failure.is_some_and(|f| f.next_retry_at.is_some())
             || Instant::now() >= deadline
         {
+            if draining_owner()? == Some(owner.pid) {
+                return Ok(deferred());
+            }
+            if !still_owned {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "queue coordinator exited during startup",
+                ));
+            }
             return Ok(started(env, pid, &owner.host, false, Some(owner.pid)));
         }
         std::thread::sleep(Duration::from_millis(25));
