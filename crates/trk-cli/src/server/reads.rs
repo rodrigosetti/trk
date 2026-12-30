@@ -81,7 +81,8 @@ pub(super) fn router(
                     stopping.stop(false);
                     if let Some(workers) = &mut coordinator {
                         while workers.has_admission() && !crate::fixture_lifetime::ended() {
-                            if let Err(error) = workers.poll(&reader.env, &reader.store, &stopping)
+                            if let Err(error) =
+                                workers.poll(&reader.env, &mut reader.store, &stopping)
                             {
                                 eprintln!("trk worker coordinator: {error}");
                             }
@@ -94,7 +95,7 @@ pub(super) fn router(
             }
             if Instant::now() >= next {
                 if let Some(workers) = &mut coordinator
-                    && let Err(error) = workers.poll(&reader.env, &reader.store, &stopping)
+                    && let Err(error) = workers.poll(&reader.env, &mut reader.store, &stopping)
                 {
                     eprintln!("trk worker coordinator: {error}");
                 }

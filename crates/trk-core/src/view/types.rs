@@ -68,6 +68,7 @@ pub struct WaitingView {
     /// retained for Rust presentation callers, not serialized for manual waits.
     pub accepted: Option<crate::waits::AcceptedWait>,
     pub result: Option<crate::waits::GateResultRecord>,
+    pub resumption: Option<String>,
     pub reason: Option<String>,
     pub on_pass: OnPass,
     pub interval: Option<i64>,
@@ -111,12 +112,15 @@ impl Serialize for WaitingView {
             execution: Option<Execution<'a>>,
             #[serde(skip_serializing_if = "Option::is_none")]
             result: Option<&'a crate::waits::GateResultRecord>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            resumption: Option<&'a str>,
         }
         let accepted = self.accepted.as_ref().ok_or_else(|| {
             <S::Error as serde::ser::Error>::custom("waiting projection lacks an accepted wait")
         })?;
         Projection {
             accepted,
+            resumption: self.resumption.as_deref(),
             result: matches!(&accepted.payload, crate::waits::WaitPayload::Gated { .. })
                 .then_some(self.result.as_ref())
                 .flatten(),
@@ -175,6 +179,7 @@ impl<'de> Deserialize<'de> for WaitingView {
             started_at: take::<_, D::Error>(fields, "started_at")?,
             estimated_duration_ms: take::<_, D::Error>(fields, "estimated_duration_ms")?,
             result: take::<_, D::Error>(fields, "result")?,
+            resumption: take::<_, D::Error>(fields, "resumption")?,
             accepted: Some(accepted),
         })
     }

@@ -1125,6 +1125,84 @@ print(json.dumps({'protocol':'gate-v1','outcome':'satisfied','summary':'forged s
 }
 
 #[test]
+fn github_worker_wait_allows_another_launch_and_merges_need_no_slot() {
+    let mut f = Fixture::new("github", "");
+    let config = f.dir.path().join(".trk/config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        r#"
+[capacity]
+slots = 1
+[workers.pool]
+slots = 1
+query = "type=change"
+[launcher]
+use = ["fixture"]
+[launcher.profiles.fixture]
+start = ["/usr/bin/true"]
+exists = ["/usr/bin/true", "{name}"]
+send = ["/usr/bin/true", "{name}", "{text}"]
+send_delay = 0
+[compute]
+default = "compute.fixture"
+[compute.profiles.fixture]
+harness = "harnesses.fixture"
+[harnesses.fixture]
+command = "/usr/bin/true"
+args = []
+tool_policy = { unrestricted = [] }
+integrations = []
+briefing = "arg"
+"#,
+    );
+    std::fs::write(config, text).unwrap();
+    let launch = |f: &Fixture, title| {
+        let id = f.ok(&[
+            "create",
+            "--repo",
+            ".",
+            title,
+            "--type",
+            "change",
+            "--field",
+            "scope=land bound revision",
+            "--field",
+            "acceptance_criteria=verify exact revision",
+        ]);
+        let tick = f.ok(&["worker", "tick", "pool"]);
+        assert_eq!(tick["results"][0]["issue"], id["id"]);
+        assert_eq!(tick["results"][0]["status"], "started");
+        tick["results"][0]["data"].clone()
+    };
+    let first = launch(&f, "Await human PR merge");
+    f.id = first["issue"].as_str().unwrap().into();
+    f.worktree = PathBuf::from(first["worktree"].as_str().unwrap());
+    std::fs::write(f.worktree.join("change"), "ready").unwrap();
+    f.git(&f.worktree, &["add", "change"]);
+    f.git(&f.worktree, &["commit", "-m", "Submitted change"]);
+    f.github_snapshot("OPEN", "UNKNOWN", None);
+    f.ok(&[
+        "wait",
+        &f.id,
+        "--as",
+        first["actor"].as_str().unwrap(),
+        "--gate",
+        "pr-merged",
+        "--param",
+        "pr=42",
+        "-r",
+        "Await human merge",
+    ]);
+    let second = launch(&f, "Use idle capacity");
+    assert_eq!(f.run()["result"], "retry");
+    f.github_snapshot("MERGED", "UNKNOWN", None);
+    assert_eq!(f.run()["result"], "passed");
+    assert_eq!(f.ok(&["show", &f.id])["state"], "closed");
+    let active = f.ok(&["show", second["issue"].as_str().unwrap()]);
+    assert_eq!(active["claim"]["run_id"], second["run_id"]);
+}
+
+#[test]
 fn github_unknown_status_is_visible_until_authenticated_merge_completes() {
     let f = Fixture::new("github", "");
     f.github_snapshot("OPEN", "UNKNOWN", None);

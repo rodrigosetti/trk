@@ -18,7 +18,7 @@ use crate::server::workers::{self, Health};
 pub(crate) mod console;
 mod scope;
 use scope::Scope;
-pub(crate) use scope::original_slots;
+pub(crate) use scope::{Limits, original_slots};
 use trk_core::worker_scope::split;
 
 #[derive(Clone, Copy)]
@@ -138,7 +138,8 @@ fn describe(
                 attempt.issue, attempt.issue,
             )
         }
-        _ => "owned session occupies a slot, including while waiting".to_string(),
+        _ if attempt.occupies_slot => "owned session occupies a slot".to_string(),
+        _ => "waiting session remains owned without occupying a slot".to_string(),
     };
     let state = c.issue(&attempt.issue)?.state;
     let status = crate::run_status::inspect_with_probes(
@@ -218,10 +219,8 @@ fn tick_inner(
         })?;
     }
     let (occupied, available, issues, release_backoff) = store.read(Some(actor), |c| {
-        let occupied = c.worker_attempts(name)?.len();
-        let available = slots
-            .saturating_sub(occupied)
-            .min(c.worker_capacity_remaining()?.unwrap_or(usize::MAX));
+        let occupied = c.worker_occupied(name)?;
+        let available = c.worker_available(name, slots)?;
         let limit = if scope.unused() {
             0
         } else if supervised {
@@ -297,13 +296,19 @@ fn tick_inner(
             }
         }
     }
-    let attempts = store.read(Some(actor), |c| {
-        c.worker_attempts(name)?
+    let (occupied_after, resumptions, attempts) = store.read(Some(actor), |c| {
+        let attempts = c
+            .worker_attempts(name)?
             .into_iter()
             .map(|attempt| describe(env, c, attempt, !dry_run, None))
-            .collect::<Result<Vec<_>>>()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((
+            c.worker_occupied(name)?,
+            c.worker_resumptions(name)?,
+            attempts,
+        ))
     })?;
-    let occupied_after = attempts.len();
+    let owned = attempts.len();
     let decision = tick_decision(
         &results,
         available,
@@ -317,6 +322,7 @@ fn tick_inner(
     let data = json!({
         "worker": name, "slots": slots, "occupied": occupied,
         "available": available, "occupied_after": occupied_after,
+        "owned": owned, "resumptions": resumptions,
         "dry_run": dry_run, "attempts": attempts, "results": results,
         "query": worker.query, "decision": decision,
         "rex_routing": worker.rex_routing, "release_backoff": release_backoff,
@@ -335,10 +341,11 @@ fn tick_inner(
         .with_hint("inspect `trk worker status NAME`, `trk sessions` and the launcher before retrying an uncertain launch"));
     }
     let mut text = format!(
-        "Worker {name}: {occupied_after}/{slots} slots occupied; {decision}; query: {}{}",
+        "Worker {name}: {occupied_after}/{slots} slots occupied; {owned} owned; {available} available for new launches at selection; {decision}; query: {}{}",
         worker.query,
         if dry_run { " (preview)" } else { "" }
     );
+    describe_resumptions(&mut text, &resumptions);
     describe_release_backoff(&mut text, release_backoff.as_ref());
     for result in &results {
         let _ = write!(
@@ -759,7 +766,6 @@ fn fleet(
             names.insert(name);
         }
     }
-    let remaining = c.worker_capacity_remaining()?.unwrap_or(usize::MAX);
     let coordinator = workers::health(&env.loc.home.dir)?;
     // Resolve only scopes with retained ownership/intent, once each. An
     // unavailable checkout must not break the rest of the fleet.
@@ -783,9 +789,10 @@ fn fleet(
         let worker = context.ok().and_then(|(_, selected)| selected.user.workers.get(local));
         let attempts = c.worker_attempts(&name)?.into_iter()
             .map(|attempt| describe(env, c, attempt, true, schedule)).collect::<Result<Vec<_>>>()?;
-        let occupied = attempts.len();
+        let occupied = c.worker_occupied(&name)?;
+        let resumptions = c.worker_resumptions(&name)?;
         let slots = worker.map(|worker| worker.slots.get());
-        let available = slots.unwrap_or(0).saturating_sub(occupied).min(remaining);
+        let available = c.worker_available(&name, slots.unwrap_or(0))?;
         let selection = match context {
             Ok((owner, selected)) => selection(selected, c, owner, local, available),
             Err(error) => WorkerSelection { decision: "unavailable".into(), issues: vec![], error: Some(error.to_json()), release_backoff: None },
@@ -793,6 +800,12 @@ fn fleet(
         let (intent, status) = states(worker.is_some(), &setting, &coordinator);
         let next_action = if attempts.iter().any(|attempt| attempt["phase"] != "started") {
             "Inspect retained attempt diagnostics and the launcher before releasing or retrying an uncertain launch.".into()
+        } else if !resumptions.is_empty() && worker.is_none() {
+            format!("Restore worker {name} in its defining scope to resume queued work.")
+        } else if !resumptions.is_empty() && !matches!(coordinator, Health::Running(_)) {
+            "Inspect `trk server status`; queued work needs the local coordinator before it can resume.".into()
+        } else if !resumptions.is_empty() {
+            "The local server resumes queued work as capacity returns, ahead of new launches even when the worker is paused.".into()
         } else if let Some(action) = attempts.iter()
             .find_map(|attempt| attempt["diagnostics"]["recovery"].as_str())
         {
@@ -801,7 +814,7 @@ fn fleet(
             if !setting.enabled && attempts.is_empty() {
                 format!("Retire unused diagnostics with `trk worker forget {name}`; history and resources are retained.")
             } else {
-                format!("Restore [workers.{name}] or ask a human to `trk worker stop {name}`; existing sessions retain their slots.")
+                format!("Restore [workers.{name}] or ask a human to `trk worker stop {name}`; waiting sessions retain ownership without occupying slots.")
             }
         } else if selection.error.is_some() {
             format!("Fix worker {name}'s query or saved view; inspect selection.error.")
@@ -814,7 +827,7 @@ fn fleet(
         } else if setting.last_dispatch.as_ref().is_some_and(|dispatch| dispatch["decision"] == "failed") {
             "Inspect last_dispatch results and launcher/configuration errors before the next tick; do not retry uncertain launches blindly.".into()
         } else if selection.decision == "full" {
-            "Wait for owned sessions to close or release; waiting retains capacity. Inspect waiting-queue health separately.".into()
+            "No capacity for new launches. Check worker and installation limits; eligible resumptions take priority.".into()
         } else if selection.decision == "release_backoff" {
             "Wait for the release cooldown or explicitly run the issue once it is safe to continue.".into()
         } else if selection.decision == "no_match" {
@@ -829,12 +842,18 @@ fn fleet(
         Ok(WorkerStatus {
             worker: name, configured: worker.is_some(),
             query: worker.map(|worker| worker.query.clone()), slots, occupied,
-            available,
+            owned: attempts.len(), resumptions, available,
             intent: intent.into(), status: status.into(), selection, attempts,
             supervisor: coordinator.identity().cloned(), log_path: env.loc.home.dir.join("queue.log"),
             next_action, setting,
         })
     }).collect()
+}
+
+fn describe_resumptions(text: &mut String, resumptions: &[String]) {
+    if !resumptions.is_empty() {
+        let _ = write!(text, "\n  queued resumptions: {}", resumptions.join(", "));
+    }
 }
 
 fn describe_release_backoff(text: &mut String, backoff: Option<&ReleaseBackoff>) {
@@ -849,7 +868,7 @@ fn describe_release_backoff(text: &mut String, backoff: Option<&ReleaseBackoff>)
 
 fn worker_text(worker: &WorkerStatus) -> String {
     let mut text = format!(
-        "worker {}: {} / {}; {}/{} slots occupied\n  query: {}\n  selection: {}",
+        "worker {}: {} / {}; {}/{} slots occupied; {} owned; {} available for new launches\n  query: {}\n  selection: {}",
         worker.worker,
         worker.intent,
         worker.status,
@@ -857,6 +876,8 @@ fn worker_text(worker: &WorkerStatus) -> String {
         worker
             .slots
             .map_or_else(|| "?".into(), |slots| slots.to_string()),
+        worker.owned,
+        worker.available,
         worker.query.as_deref().unwrap_or("(not configured)"),
         worker.selection.decision,
     );
@@ -870,6 +891,7 @@ fn worker_text(worker: &WorkerStatus) -> String {
     if let Some(error) = &worker.selection.error {
         let _ = write!(text, "; {}", error["message"].as_str().unwrap_or("?"));
     }
+    describe_resumptions(&mut text, &worker.resumptions);
     describe_release_backoff(&mut text, worker.selection.release_backoff.as_ref());
     let _ = write!(
         text,
@@ -941,7 +963,7 @@ fn worker_text(worker: &WorkerStatus) -> String {
 fn queue_text(queue: &trk_core::dashboard::QueueState) -> Result<String> {
     let value = serde_json::to_value(queue)?;
     let mut text = format!(
-        "waiting queue: {} (enabled: {}; independent of worker slots)",
+        "waiting queue: {} (enabled: {}; gate checks are independent of worker slots)",
         value["status"].as_str().unwrap_or("?"),
         queue.setting.enabled
     );

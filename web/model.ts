@@ -1,4 +1,4 @@
-import type { Admission, SchedulerSnapshot } from './client.mjs';
+import type { Admission, SchedulerSnapshot, WorkerCapacity, WorkerOwner } from './client.mjs';
 
 export const groups = [
   ['attention', 'Needs you'], ['running', 'In flight'], ['waiting', 'Waiting'],
@@ -32,6 +32,7 @@ interface Issue extends Edge {
   waiting: {
     wait_id: string; pending_work: string; gate?: string; phase?: string; next_run_at?: string;
     admission?: Admission;
+    resumption?: 'gate' | 'human' | 'chat';
     on_pass?: string; result?: Result;
   } | null;
 }
@@ -52,10 +53,10 @@ export interface Failure {
 interface Intent {
   enabled: boolean; set_by: string | null; set_at: string | null; status: string; last_failure: Failure | null;
 }
-export interface Worker extends Intent {
+export interface Worker extends Intent, WorkerCapacity {
   worker: string; repository: string | null; revision: string; query: string | null; intent: string;
-  slots: number | null; available: number; last_dispatch: string | null;
-  owners: { issue: string; run_id: string; actor: string; phase: string; state: string }[];
+  last_dispatch: string | null;
+  owners: WorkerOwner[];
   selection: {
     decision: string; issues: string[]; error: { message: string } | null;
     release_backoff?: { issue: string; retry_at: string };
@@ -92,7 +93,7 @@ export interface Snapshot {
     status: string; enabled: boolean; last_failure: unknown;
     runner: { busy: boolean; running: RunningCheck[]; next_pass_at: string | null } | null;
   };
-  workers: { worker: string; intent: string; status: string; occupied: number; slots: number | null; next_action: string }[];
+  workers: (WorkerCapacity & { worker: string; intent: string; status: string; attempts: WorkerOwner[]; next_action: string })[];
   activity: Activity[];
 }
 
@@ -179,7 +180,8 @@ export interface Gates {
 export type SessionAction = { issue: Detail } & (
   { kind: 'launch' | 'wait' } | { kind: 'send' | 'resume'; current: Current }
 );
-export type SessionReceipt = { id: string } | { run_id: string; briefing_delivery: string } | { run_id: string; delivered: true };
+export type SessionReceipt = { id: string } | { run_id: string; briefing_delivery: string }
+  | { run_id: string; delivered: true; outcome?: 'resumed' } | { run_id: string; delivered: false; outcome: 'queued' };
 export interface SessionNotice { issue: string; receipt: SessionReceipt }
 
 export function repository(repo: Repository | null) {

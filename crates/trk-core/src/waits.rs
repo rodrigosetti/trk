@@ -423,6 +423,7 @@ impl Ctx<'_> {
             "INSERT INTO gate_result(result_id,wait_id,attempt_id,finished_at,snapshot) VALUES (?1,?2,?3,?4,?5)",
             params![record.result_id, wait_id, attempt_id, record.finished_at, serde_json::to_string(&record)?],
         )?;
+        self.stage_gate_wake(&record)?;
         Ok(Some(record))
     }
 

@@ -2354,7 +2354,7 @@
       "additionalProperties": false
     },
     "Capacity": {
-      "description": "Installation-wide limit on outstanding worker attempts, across all scopes.",
+      "description": "Installation-wide limit on concurrent worker execution, across all scopes.",
       "type": "object",
       "properties": {
         "slots": {

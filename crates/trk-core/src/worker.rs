@@ -1,4 +1,4 @@
-//! Durable worker slot reservations, owned by the launched session rather than a lease.
+//! Durable session ownership and transactional execution capacity.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -9,6 +9,9 @@ use crate::model::{ActorId, State, fmt_ts};
 use crate::ops::ClaimOpts;
 use crate::queue::QueueFailure;
 use crate::store::Ctx;
+
+mod resume;
+pub use resume::{Continuation, Resumption, WorkerLimits, has_resumptions};
 
 /// Persisted worker intent and diagnostics, independent of waiting-queue intent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,6 +33,8 @@ pub struct WorkerStatus {
     pub configured: bool,
     pub query: Option<String>,
     pub slots: Option<usize>,
+    pub owned: usize,
+    pub resumptions: Vec<String>,
     pub occupied: usize,
     pub available: usize,
     pub intent: String,
@@ -141,11 +146,16 @@ pub struct WorkerAttempt {
     pub claim: i64,
     pub run_id: String,
     pub phase: String,
+    pub occupies_slot: bool,
     pub pid: i64,
     pub host: Option<String>,
     pub created_at: String,
 }
 
+// The run transition is committed with claim release/restoration. Unknown
+// launches have no waiting run and must continue to count, even after expiry.
+const OCCUPIES: &str = "phase <> 'ended' AND NOT EXISTS (
+    SELECT 1 FROM run r WHERE r.id = worker_attempt.run_id AND r.phase = 'waiting')";
 const COLS: &str = "id, worker, issue, actor, claim, phase, pid, host, created_at, run_id";
 
 fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
@@ -160,6 +170,7 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
         host: row.get(7)?,
         created_at: row.get(8)?,
         run_id: row.get(9)?,
+        occupies_slot: row.get(10)?,
     })
 }
 
@@ -187,9 +198,13 @@ impl Ctx<'_> {
              UNION SELECT worker FROM worker_attempt WHERE phase <> 'ended'
              ORDER BY 1",
         )?;
-        Ok(stmt
+        let mut names = stmt
             .query_map([], |row| row.get(0))?
-            .collect::<std::result::Result<_, _>>()?)
+            .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
+        for pending in self.resumptions()? {
+            names.insert(pending.worker);
+        }
+        Ok(names.into_iter().collect())
     }
 
     /// List persisted rows, including disabled workers, in name order.
@@ -294,7 +309,7 @@ impl Ctx<'_> {
             [name],
             |row| row.get(0),
         )?;
-        if occupied {
+        if occupied || !self.worker_resumptions(name)?.is_empty() {
             return Err(Error::new(
                 Code::Busy,
                 format!("cannot forget worker '{name}' while attempt or run ownership remains"),
@@ -404,7 +419,7 @@ impl Ctx<'_> {
     /// Returns an error if outstanding attempts cannot be read.
     pub fn worker_attempts(&self, name: &str) -> Result<Vec<WorkerAttempt>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {COLS} FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended' ORDER BY claim"
+            "SELECT {COLS}, {OCCUPIES} FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended' ORDER BY claim"
         ))?;
         Ok(stmt
             .query_map([name], row_to_attempt)?
@@ -421,11 +436,23 @@ impl Ctx<'_> {
             return Ok(None);
         };
         let occupied: usize = self.conn.query_row(
-            "SELECT count(*) FROM worker_attempt WHERE phase <> 'ended'",
+            &format!("SELECT count(*) FROM worker_attempt WHERE {OCCUPIES}"),
             [],
             |row| row.get(0),
         )?;
         Ok(Some(limit.saturating_sub(occupied)))
+    }
+
+    /// Reservations, uncertain starts and executing sessions, excluding waits.
+    ///
+    /// # Errors
+    /// Fails if the outstanding attempts cannot be counted.
+    pub fn worker_occupied(&self, name: &str) -> Result<usize> {
+        Ok(self.conn.query_row(
+            &format!("SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND {OCCUPIES}"),
+            [name],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn worker_slot_blocker(
@@ -433,12 +460,7 @@ impl Ctx<'_> {
         name: &str,
         slots: usize,
     ) -> Result<Option<&'static str>> {
-        let occupied: usize = self.conn.query_row(
-            "SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended'",
-            [name],
-            |row| row.get(0),
-        )?;
-        if occupied >= slots {
+        if self.worker_occupied(name)? >= slots {
             return Ok(Some("the original worker has no free slots"));
         }
         if self.worker_capacity_remaining()? == Some(0) {
@@ -463,22 +485,23 @@ impl Ctx<'_> {
         if opts.force {
             return Err(bad_args("worker reservations cannot force claims"));
         }
-        self.reserve_worker_with(name, slots, issue, || self.claim(issue, opts))
-    }
-
-    pub(crate) fn reserve_worker_with(
-        &self,
-        name: &str,
-        slots: usize,
-        issue: &str,
-        claim: impl FnOnce() -> Result<crate::model::Claim>,
-    ) -> Result<Option<WorkerAttempt>> {
         if slots == 0 {
             return Err(bad_args("worker slots must be positive"));
         }
-        if self.worker_slot_blocker(name, slots)?.is_some() {
+        if self.worker_available(name, slots)? == 0 {
             return Ok(None);
         }
+        self.reserve_worker_with(name, issue, || self.claim(issue, opts))
+            .map(Some)
+    }
+
+    // Caller has checked fresh or continuation capacity in this transaction.
+    pub(crate) fn reserve_worker_with(
+        &self,
+        name: &str,
+        issue: &str,
+        claim: impl FnOnce() -> Result<crate::model::Claim>,
+    ) -> Result<WorkerAttempt> {
         let issue = self.resolve_id(issue)?;
         let target = self.issue(&issue)?;
         check_worker_scope(name, &target)?;
@@ -502,6 +525,7 @@ impl Ctx<'_> {
             claim: claim.id,
             run_id: run.id.into(),
             phase: "reserved".into(),
+            occupies_slot: true,
             pid: i64::from(std::process::id()),
             host: crate::system::hostname().map(str::to_owned),
             // Process identity must use physical time, never a logical test clock.
@@ -513,7 +537,7 @@ impl Ctx<'_> {
             params![attempt.id, attempt.worker, attempt.issue, attempt.actor, attempt.claim,
                 attempt.phase, attempt.pid, attempt.host, attempt.created_at, attempt.run_id],
         )?;
-        Ok(Some(attempt))
+        Ok(attempt)
     }
 
     /// Advance only the owning session's launch phase. A fast session may already have ended.
@@ -620,7 +644,7 @@ impl Ctx<'_> {
     fn worker_attempt(&self, id: &str) -> Result<WorkerAttempt> {
         self.conn
             .query_row(
-                &format!("SELECT {COLS} FROM worker_attempt WHERE id = ?1"),
+                &format!("SELECT {COLS}, {OCCUPIES} FROM worker_attempt WHERE id = ?1"),
                 [id],
                 row_to_attempt,
             )

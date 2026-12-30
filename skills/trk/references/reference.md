@@ -169,7 +169,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk run [ID] --dry-run` | Read-only compact preview receipt; does not retain a claim, write files, or start the agent |
 | `trk run [ID] --print` | Claim, write launch files, and return a compact prepared receipt without starting the agent; not read-only |
 | `trk run [ID] --full` | Preserve the previous full redacted output, including with `--dry-run`, `--print` and batches |
-| `trk worker tick NAME [--repo PATH] [--dry-run]` | Fill free slots once; preview is read-only; waiting and uncertain owned launches occupy capacity |
+| `trk worker tick NAME [--repo PATH] [--dry-run]` | Fill free slots after eligible resumptions; preview is read-only. Uncertain launches use capacity; waits and queued requests do not |
 | `trk worker start NAME...`, `trk worker stop NAME...` | Human-only admission controls; add `--repo PATH` for checkout workers. `stop --all` without a selector stops admissions across the installation, not sessions or waiting checks. |
 | `trk worker list [--repo PATH]`, `trk worker status NAME [--repo PATH]` | Read-only fleet/drill-down: intent, health, query, capacity, ownership, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
 | `trk worker destination NAME [--repo PATH]` | Inspect Rex routing and any active fixed binding. Only humans may add `--rebind`, and only for a worker with `rex_routing = "fixed"`. |
@@ -224,7 +224,7 @@ Queue JSON distinguishes `passed` (closed), `pass_woken` (original continued),
 `pass_replaced` (replacement continued), `pass_reopened` (continuation unavailable),
 `woken` (original woken for repair), `replaced` (replacement started for repair),
 `replacement_failed` (admitted start not confirmed), `failed` (repair reopened),
-`retry` and `skipped`. Only gated waits include `on_pass`.
+`deferred` (waiting for worker capacity), `retry` and `skipped`. Only gated waits include `on_pass`.
 
 Creation and type edits select active catalog types and require their named nonblank answers via `--field NAME=TEXT`. Discover required names with `trk fields --type TYPE --json`. For repository work, pass the same `--repo PATH` to fields and create, even for a managed follow-up. Historical content remains readable after a type disappears; no directory discovery or silent type fallback is used.
 
@@ -429,6 +429,7 @@ from the exact gate result's observation or runner-error evidence:
 | Result | Outcome |
 | --- | --- |
 | `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
+| `deferred` | Repair or follow-up awaits worker capacity; no restored authority. Do not repeat the gate. |
 | `pass_woken` | Satisfied gate restored the original claim and fresh lease and delivered continuation. Issue remains claimed for pending work, not closed. |
 | `pass_replaced` | Satisfied gate started a tracked replacement for pending work. |
 | `pass_reopened` | Satisfied gate could not restore or deliver continuation; issue reopened with evidence and pending work. |
@@ -493,7 +494,9 @@ preserving issue work and putting the instructions in its initial briefing.
 Unknown or remote liveness, missing configuration, in-flight checks and send
 failures never trigger replacement. The human's handoff is recorded in history.
 
-JSON `data.outcome` is `resumed` or `replacement_started`. On `resumed`,
+JSON `data.outcome` is `resumed`, `replacement_started` or `queued`. For both
+human and chat resume, `queued` means `delivered: false` and no restored claim.
+Wait for later delivery; do not repeat the request. On human `resumed`,
 `delivered: true` confirms only that the launcher accepted the send.
 
 After a failure, inspect `trk show <ID> --with runs,claims --json` before recovery.
@@ -509,9 +512,10 @@ For either wait kind, the original waiting agent can run
 `trk resume <ID> --chat-reply --message "verbatim human reply"` with a direct,
 unmarked human message from that chat. It must be nonblank and is stored verbatim.
 The command requires the original waiting actor/run, no active claim and no
-conflicting execution. It supersedes the wait and restores the claim with a fresh
-lease, without terminal probing or launcher delivery. It does not satisfy a gate
-or reset wake limits. An agent-attributed `resume_chat` event and note record the
+conflicting execution. Immediate restoration supersedes the wait with a fresh
+claim and lease without terminal probing or launcher delivery. A queued report
+instead awaits capacity and later delivery. Neither path satisfies a gate
+or resets wake limits. An agent-attributed `resume_chat` event and note record the
 reply, not human authorization. Verify the restored claim before working.
 
 The deprecated `[wait] chat_resume = false` still refuses chat resume with the

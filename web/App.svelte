@@ -14,6 +14,7 @@
   import SessionEditor from './SessionEditor.svelte';
   import Automation from './Automation.svelte';
   import Queue from './Queue.svelte';
+  import WorkerSlots from './WorkerSlots.svelte';
   import DependencyGraph from './DependencyGraph.svelte';
   import Navigator, { type Command, type Mode } from './Navigator.svelte';
   import { readFilters, writeFilters, type SavedFilters } from './saved-filters';
@@ -673,13 +674,11 @@
           {#if snapshot.queue.last_failure}<pre>{JSON.stringify(snapshot.queue.last_failure, null, 2)}</pre>{/if}
         {:else}
           {#each snapshot.workers as worker}
-            <p><b class="machine">{worker.worker}</b> · {worker.intent} · {worker.status} ·
-              <Help text="Waiting sessions retain their slots.">
-                {#snippet children(description, trigger)}
-                  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can read the slot help on the label.) -->
-                  <span {@attach trigger} tabindex="0" aria-describedby={description}>{worker.occupied}/{worker.slots ?? '–'} slots</span>
-                {/snippet}
-              </Help><br>{worker.next_action}</p>
+            <div class="module">
+              <b class="machine">{worker.worker}</b> · {worker.intent} · {worker.status}
+              <WorkerSlots {worker} route={boardRoute} />
+              <p>{worker.next_action}</p>
+            </div>
           {:else}<p>No workers configured.</p>{/each}
         {/if}
       </div>
@@ -774,7 +773,8 @@
                 {#if active?.waiting}
                   <div class="metadata">
                     <Meta kind="gate" value={active.waiting.gate} />
-                    {#if phase}<span class="quiet">{phase}</span>{/if}
+                    {#if active.waiting.resumption}<span>Resume queued · {active.waiting.resumption}</span>
+                    {:else if phase}<span class="quiet">{phase}</span>{/if}
                   </div>
                   <div class="quiet">{active.waiting.pending_work}</div>
                 {:else if active?.session}

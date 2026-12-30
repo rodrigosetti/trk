@@ -176,6 +176,18 @@ remains, reopen it for a new session, or continue the original session by CLI
 or direct chat as described below. Waiting agents cannot replace their own wait
 in place.
 
+### Waiting for a worker slot
+
+A manual or gated wait frees worker and installation capacity, not ownership.
+If full, human and chat resume return `outcome: "queued"`, `delivered: false`;
+a gate wake returns `result: "deferred"`, `wake.status: "deferred"`.
+`waiting.resumption` in `trk show ID --json` identifies `human`, `chat` or
+`gate`. The issue stays waiting without authority. Stop and wait for delivery;
+never replay the reply, gate or resume. The local server retains the request
+across restart and admits eligible continuations before fresh launches, even
+for paused workers. Queuing does not spend a wake or authorize a replacement.
+Verify the fresh claim, run and generation on delivery, not just the message.
+
 ### Human-authorized resume
 
 The human can run `trk resume <ID> --message "Use SQLite; continue implementation" --json` to resume the original live waiting session, whether or not it has a condition. The message is required and must not be empty after trimming. Do not autonomously authorize CLI resume for yourself or another session, impersonate a human, or change actor settings to bypass `not_permitted`. The separate chat-report path is described below.
@@ -214,7 +226,8 @@ This is an agent-attributed report, **not human CLI authorization**. It requires
 the original waiting actor/run and no active claim or conflicting gate execution.
 Verify the fresh claim and generation before continuing. The old wait is
 superseded, not satisfied; no merge or closure is authorized. A new wait can bind
-the revised work. No liveness check or launcher delivery is needed. Failure and
+the revised work. Immediate chat restoration needs no liveness check or launcher
+delivery. A queued reply is delivered later on the pinned route. Failure and
 successful-wake limits are unchanged.
 
 `[wait] chat_resume` is deprecated. Remove explicit `true`; keep explicit `false`

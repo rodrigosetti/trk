@@ -179,7 +179,8 @@ The local server visits enabled workers round-robin, admitting one each before s
 Queue start never enables workers; worker start never enables waiting checks.
 Worker stop preserves active sessions, checks and other workers. Queue stop
 preserves enabled workers but stops automatic conditions. Slow conditions do not
-block dispatch, and full worker slots do not block checks or eligible wakes.
+block dispatch, and full worker slots do not block checks or closing without
+an agent. A wake that needs an agent must regain capacity.
 Worker failures back off from 10s to a 5m cap, independently; diagnostics and retry
 timing survive restart. An issue explicitly released by its worker agent is
 ineligible for automatic admission by any worker for five minutes after release.
@@ -209,10 +210,15 @@ the validated definition persists in the installation's `config.toml` or, with
 Identical starts are idempotent; different definitions under the same name fail
 without replacement. This remains human-only; agents must not invoke it.
 
-Capacity follows durable worker attempts, including waiting sessions and their
-same-session wakes. Manual launches do not count; changing an owned issue so it
-no longer matches does not free its slot. Closing, releasing, session exit or
-normal started-claim expiry ends ownership. Waiting alone does not.
+Reservations, launches (including uncertain ones), resumptions in progress
+and active runs use worker and installation slots. Manual launches do not.
+Manual and gated waits free both slots but keep ownership. Status separates
+`owned` from `occupied`; check `attempts[].occupies_slot` and `resumptions`
+(queued issue IDs, including pending replacements). Queued requests use no
+slot. `available` and previews account for eligible resumptions before fresh
+launches. The local server processes them even after restart or worker pause.
+Changing the query does not evict owners. Closing, releasing, session exit
+or normal started-claim expiry ends ownership.
 
 `--dry-run` reads selection and occupancy without preparing launches, migrating
 the database, expiring claims or recovering reservations. A real tick recovers

@@ -1339,13 +1339,13 @@ fn queue_replacement_needs_a_completion_wake_and_never_runs_manual_waits() {
 
 #[test]
 fn queue_replacement_preserves_worker_ownership_and_respects_capacity() {
-    for full in [false, true] {
+    for mode in ["immediate", "deferred", "human"] {
         let tmux = Tmux::new();
         tmux.e.configure(|config| {
             config.insert(
                 "workers".into(),
                 toml::Value::try_from(json!({
-                    "pool": {"query": "type=research", "slots": if full { 2 } else { 1 }}
+                    "pool": {"query": "type=research", "slots": 1}
                 }))
                 .unwrap(),
             );
@@ -1353,34 +1353,72 @@ fn queue_replacement_preserves_worker_ownership_and_respects_capacity() {
         let id = tmux.e.create(&["Worker waits", "--type", "research"]);
         let gate = tmux.e.gate(&id, "exit 1");
         tmux.ok(&["worker", "tick", "pool"]);
-        tmux.e.wait_named(&id, &gate, &[]);
-        if full {
-            tmux.e.create(&["Other session", "--type", "research"]);
-            tmux.ok(&["worker", "tick", "pool"]);
-            tmux.e
-                .configure(|config| config["workers"]["pool"]["slots"] = 1.into());
+        if mode == "human" {
+            tmux.e.ok(&["wait", &id, "--force", "-r", "Human decision"]);
+        } else {
+            tmux.e.wait_named(&id, &gate, &[]);
         }
+        let other = (mode != "immediate").then(|| {
+            let other = tmux.e.create(&["Other session", "--type", "research"]);
+            // Use the generated name rather than the fixture's default $41
+            // so removing the first terminal does not also remove the second.
+            let mut command = tmux.cmd();
+            command
+                .env("TRK_TEST_START", "stderr-only")
+                .env("TRK_NOW", jiff::Timestamp::now().to_string());
+            let tick = resume::success(command, &["worker", "tick", "pool"]);
+            assert_eq!(tick["results"][0]["issue"], other);
+            assert_eq!(tick["results"][0]["status"], "started");
+            other
+        });
         let before = tmux_start_count(&tmux);
         gone_tmux(&tmux);
-        let result = &tmux.ok(&["queue", "run", &id])["results"][0];
-        let issue = tmux.e.ok(&["show", &id, "--with", "runs"]);
-        if full {
-            assert_eq!(result["result"], "failed", "{result}");
-            assert!(
-                result["wake"]["detail"]
-                    .as_str()
-                    .unwrap()
-                    .contains("no free replacement slot")
-            );
-            assert_eq!(issue["runs"].as_array().unwrap().len(), 1);
+        if mode == "human" {
+            let result = tmux.ok(&["resume", &id, "--start-if-gone", "Continue with option B"]);
+            assert_eq!(result["outcome"], "queued", "{result}");
+            assert_eq!(result["delivered"], false);
         } else {
-            assert_eq!(result["result"], "replaced", "{result}");
-            let runs = issue["runs"].as_array().unwrap();
-            assert_eq!(runs[0]["phase"], "ended");
-            assert_eq!(runs[1]["worker"], "pool");
-            assert_eq!(runs[1]["id"], issue["claim"]["run_id"]);
+            let result = &tmux.ok(&["queue", "run", &id])["results"][0];
+            if other.is_some() {
+                assert_eq!(result["result"], "deferred", "{result}");
+                assert_eq!(result["wake"]["status"], "deferred");
+            } else {
+                assert_eq!(result["result"], "replaced", "{result}");
+            }
         }
-        assert_eq!(tmux_start_count(&tmux), before + usize::from(!full));
+        if let Some(other) = other {
+            let issue = tmux.e.ok(&["show", &id, "--with", "runs"]);
+            assert_eq!(issue["state"], "waiting");
+            assert!(issue["claim"].is_null());
+            assert_eq!(issue["runs"].as_array().unwrap().len(), 1);
+            assert_eq!(tmux_start_count(&tmux), before);
+            // Restart with the isolated fake launcher on the server's PATH.
+            tmux.ok(&["server", "stop"]);
+            tmux.ok(&["server", "start"]);
+            let pool = tmux.ok(&["worker", "status", "pool"]);
+            assert_eq!(pool["resumptions"], json!([id]));
+            assert_eq!(pool["occupied"], 1);
+            tmux.ok(&["close", &other, "--force"]);
+            check_wait_until("worker replacement after capacity returns", || {
+                tmux.ok(&["show", &id, "--with", "runs"])["runs"][1]["phase"] == "started"
+            });
+        }
+        let issue = tmux.e.ok(&["show", &id, "--with", "runs"]);
+        let runs = issue["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0]["phase"], "ended");
+        assert_eq!(runs[1]["worker"], "pool");
+        assert_eq!(runs[1]["id"], issue["claim"]["run_id"]);
+        if mode == "human" {
+            assert!(
+                tmux.text("shell-command")
+                    .contains("Continue with option B")
+            );
+            assert!(issue.get("wake_count").is_none());
+        } else {
+            assert_eq!(issue["wake_count"], 1);
+        }
+        assert_eq!(tmux_start_count(&tmux), before + 1);
     }
 }
 
@@ -1900,7 +1938,7 @@ fn explicit_legacy_profiles_start_single_and_batch_with_or_without_rex() {
 }
 
 #[test]
-fn explicit_legacy_workers_keep_capacity_and_pinned_routes_when_defaults_change() {
+fn explicit_legacy_workers_free_capacity_and_keep_pinned_routes_when_defaults_change() {
     for profile in ["tmux", "hc"] {
         for rex_installed in [false, true] {
             let fixture = compatibility_profile(profile, rex_installed);
@@ -1916,10 +1954,15 @@ fn explicit_legacy_workers_keep_capacity_and_pinned_routes_when_defaults_change(
             fixture
                 .e
                 .ok(&["wait", &id, "--force", "-r", "human decision"]);
-            let queued = fixture.e.create(&["Do not admit", "--type", "research"]);
-            let tick = resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
-            assert_eq!(tick["occupied"], 1, "{tick}");
-            assert!(tick["results"].as_array().unwrap().is_empty(), "{tick}");
+            let queued = fixture.e.create(&["Eligible next", "--type", "research"]);
+            let tick = resume::success(
+                legacy_command(&fixture),
+                &["worker", "tick", "legacy", "--dry-run"],
+            );
+            assert_eq!(tick["occupied"], 0, "{tick}");
+            assert_eq!(tick["attempts"][0]["occupies_slot"], false);
+            assert_eq!(tick["results"][0]["issue"], queued);
+            assert_eq!(tick["results"][0]["status"], "preview");
             assert!(fixture.e.ok(&["show", &queued])["claim"].is_null());
             let waiting = resume::success(legacy_command(&fixture), &["runs", &id]);
             assert_eq!(waiting[0]["launcher"], profile);
@@ -2069,13 +2112,15 @@ fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_tar
         );
         let queued = fixture
             .e
-            .create(&["Waiting retains slot", "--type", "research"]);
-        let tick = resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
-        assert_eq!(tick["occupied"], 1, "{tick}");
-        assert_eq!(
-            tick["results"].as_array().unwrap().as_slice(),
-            [] as [serde_json::Value; 0]
+            .create(&["Waiting frees slot", "--type", "research"]);
+        let tick = resume::success(
+            legacy_command(&fixture),
+            &["worker", "tick", "legacy", "--dry-run"],
         );
+        assert_eq!(tick["occupied"], 0, "{tick}");
+        assert_eq!(tick["attempts"][0]["occupies_slot"], false);
+        assert_eq!(tick["results"][0]["issue"], queued);
+        assert_eq!(tick["results"][0]["status"], "preview");
         assert!(fixture.e.ok(&["show", &queued])["claim"].is_null());
         let checked = resume::success(legacy_command(&fixture), &["queue", "run", &id]);
         assert_eq!(checked["results"][0]["result"], "failed", "{checked}");

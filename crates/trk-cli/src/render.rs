@@ -602,6 +602,9 @@ impl Renderer {
                         }
                     }
                 }
+                _ if w["resumption"].is_string() => {
+                    let _ = writeln!(s, "  {}  {}", self.dim("state"), waiting_status(w));
+                }
                 _ => {
                     let _ = writeln!(s,
                     "  {}",
@@ -979,6 +982,9 @@ fn waiting_summary(w: &Value) -> String {
 }
 
 fn waiting_status(w: &Value) -> String {
+    if let Some(kind) = w["resumption"].as_str() {
+        return format!("{kind} continuation queued for worker capacity");
+    }
     if w["kind"] != "gated" {
         return "needs a human".into();
     }

@@ -16,6 +16,7 @@ agent_lease = "30m"
 
 [queue]
 # Maximum simultaneous gates across all repositories, separate from worker slots.
+# Waits free worker slots. Wakes regain capacity before new work starts.
 concurrency = 8
 interval = "5m"
 timeout = "10m"

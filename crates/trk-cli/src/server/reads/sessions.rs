@@ -265,8 +265,10 @@ fn dispatch(env: &Env, store: &Store, op: &Action) -> Result<Value> {
         } => {
             // resume checks this immutable wait again under the queue lock,
             // fences restoration by claim + revision and compensates a failed send.
-            run::resume(env, issue, message, *allow_pass_wake, false, Some(wait_id))?;
-            Ok(json!({"run_id":run_id,"delivered":true,"outcome":"resumed"}))
+            let receipt = run::resume(env, issue, message, *allow_pass_wake, false, Some(wait_id))?;
+            Ok(json!({
+                "run_id": run_id, "delivered": receipt["delivered"], "outcome": receipt["outcome"]
+            }))
         }
         Action::Send {
             issue,

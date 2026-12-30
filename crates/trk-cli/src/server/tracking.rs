@@ -191,7 +191,7 @@ pub(crate) fn serve_request() {
                      OR EXISTS(SELECT 1 FROM worker_setting WHERE enabled)",
                 [],
                 |row| row.get::<_, bool>(0),
-            )?)
+            )? || trk_core::worker::has_resumptions(conn)?)
         })?;
         if start {
             // The listener independently checks current intent. No caller

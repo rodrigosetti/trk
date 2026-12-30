@@ -1002,7 +1002,7 @@ pub(crate) fn start(
     let bound = run
         .worker
         .as_deref()
-        .filter(|_| launcher.project_session.is_none())
+        .filter(|_| launcher.project_session.is_none() && launcher.replacement_target.is_none())
         .map(|name| {
             let destination = store
                 .read(Some(&run.actor), |ctx| ctx.worker_rex_destination(name))?
@@ -1034,7 +1034,7 @@ pub(crate) fn start(
     let target = if let Some(plan) = &launcher.project_session {
         caller = project_target(&rex, plan, &host, &instance).map_err(worker_error)?;
         &caller
-    } else if let Some(target) = &bound {
+    } else if let Some(target) = launcher.replacement_target.as_ref().or(bound.as_ref()) {
         validate_destination(&rex, target, &host, &instance).map_err(worker_error)?;
         target
     } else {

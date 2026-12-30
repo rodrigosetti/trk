@@ -592,10 +592,8 @@ mod tests {
             .iter()
             .find(|worker| worker.worker == "pool")
             .unwrap();
-        assert_eq!(
-            worker.occupied, 1,
-            "disconnection never releases worker capacity"
-        );
+        assert_eq!(worker.owned, 1, "disconnection does not end ownership");
+        assert_eq!(worker.occupied, 0, "waiting releases execution capacity");
         assert_eq!(worker.attempts[0]["diagnostics"], expected);
         let crate::render::Out::Text(_, sessions) = crate::run::sessions(&env).unwrap() else {
             panic!("sessions must retain its serializable text output");

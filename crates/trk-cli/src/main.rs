@@ -939,7 +939,7 @@ enum WorkerCmd {
         /// Define one worker; requires --slots
         #[arg(long, requires = "slots")]
         query: Option<String>,
-        /// Positive owned-session capacity; requires --query
+        /// Positive concurrent execution capacity; requires --query
         #[arg(long, requires = "query")]
         slots: Option<std::num::NonZeroUsize>,
     },
@@ -965,7 +965,11 @@ enum WorkerCmd {
     Forget { name: String },
     /// Internal single supervised admission
     #[command(hide = true)]
-    Admit { name: String },
+    Admit {
+        name: String,
+        #[arg(long)]
+        resumption: Option<i64>,
+    },
     /// Fill this worker's free slots once; never enables ongoing admissions or waiting checks
     Tick {
         /// Name from [workers.NAME] in the selected config.toml

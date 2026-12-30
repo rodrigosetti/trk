@@ -624,6 +624,30 @@ impl Proposal<'_> {
             }
             None => None,
         };
+        if let Some(run_id) = self
+            .admission
+            .replacement
+            .as_ref()
+            .and_then(|r| r.previous().run_id.as_deref())
+            && let Some(launcher) = selected.as_mut()
+        {
+            let prior = read_store.read(None, |c| c.run_record(run_id))?;
+            if prior.worker.is_some() {
+                if prior.launcher != launcher.name || prior.rex.is_some() != launcher.is_rex() {
+                    return Err(Error::new(
+                        Code::InvalidState,
+                        "replacement would change the worker launcher",
+                    )
+                    .with_issue(id));
+                }
+                launcher.replacement_target = prior.rex.map(|pin| trk_core::rex::RexTarget {
+                    endpoint: pin.endpoint,
+                    host_id: pin.host_id,
+                    instance_id: pin.instance_id,
+                    session_id: pin.session_id,
+                });
+            }
+        }
         let repository_worker = worker.as_ref().filter(|w| {
             w.rex_routing == trk_core::config_v2::settings::WorkerRexRouting::Repository
         });
@@ -907,7 +931,7 @@ impl Proposal<'_> {
         snapshot["identity"] = identity.clone();
         snapshot["run_id"] = json!(self.uuid);
         let mut store = launch_store(env, self.admission.browser.is_some())?;
-        if self.admission.worker.is_some() {
+        if self.admission.worker.is_some() || self.admission.replacement.is_some() {
             // Both reservation and the irreversible launching boundary must
             // survive power loss before an external launcher can observe the run.
             store.conn().pragma_update(None, "synchronous", "FULL")?;
@@ -1082,7 +1106,8 @@ impl Proposal<'_> {
                     } => {
                         execution.require_current(c)?;
                         execution.phase(c, "replacing", None)?;
-                        c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
+                        attempt =
+                            c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
                     }
                     Replacement::Queue(request) => {
                         attempt = c.claim_replacing_gate_wait(request, note, claim_opts)?;

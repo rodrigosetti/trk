@@ -267,7 +267,7 @@
             {#if action.current.wait_id}<div class="hint">Wait <code>{action.current.wait_id}</code></div>{/if}
           </div>
           {#if kind === 'resume'}
-            <div>Authorize the original live session to continue with a fresh claim, ending this wait. No replacement will be started.</div>
+            <div>Authorize the original live session to continue with a fresh claim. If worker capacity is full, the request stays queued without restoring the claim. No replacement will be started.</div>
             <label class="check"><input type="checkbox" bind:checked={allowPassWake} />Allow one additional successful pass-wake</label>
           {:else}
             <div>This sends marked text only. It cannot authorize chat resume or restore a claim.</div>

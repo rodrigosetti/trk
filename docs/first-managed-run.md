@@ -276,7 +276,8 @@ published revision, and confirm the change is in your primary checkout.
 the issue reopened. Inspect exact evidence and the current claim rather than
 assuming completion. A prerequisite or supported `--on-pass wake` gate
 instead returns `pass_woken`, `pass_replaced` or `pass_reopened`: satisfaction
-permits remaining work, not closure.
+permits remaining work, not closure. For worker-owned runs, `deferred` means
+repair or follow-up is waiting for a slot; it grants no claim.
 
 After this first inspected landing, you may opt into automatic queue passes:
 

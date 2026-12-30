@@ -198,14 +198,15 @@ fn scoped_workers_share_installation_capacity_but_not_issues_or_local_slots() {
     phase(&mut store, &attempt, "launching");
     phase(&mut store, &attempt, "started");
     wait(&mut store, &global, None);
-    assert_eq!(remaining(&store), Some(1));
+    assert_eq!(remaining(&store), Some(2));
     store
         .write(OTHER, false, |c| {
             c.reserve_worker(&worker, 1, &local, ClaimOpts::default())
         })
         .unwrap()
         .unwrap();
-    assert_eq!(remaining(&store), Some(0));
+    assert_eq!(remaining(&store), Some(1));
+    store.opts.worker_capacity = Some(1);
     assert!(
         store
             .write("agent:omp:third", false, |c| {
@@ -214,17 +215,29 @@ fn scoped_workers_share_installation_capacity_but_not_issues_or_local_slots() {
             .unwrap()
             .is_none()
     );
-    store.opts.worker_capacity = Some(1);
     assert_eq!(remaining(&store), Some(0));
+    assert!(
+        store
+            .write(OWNER, false, |c| c.request_chat_resume(&global, "Continue"))
+            .unwrap()
+            .is_none()
+    );
+    store
+        .write(OTHER, false, |c| c.release_claim(&local, false, None))
+        .unwrap();
+    assert_eq!(remaining(&store), Some(1));
+    assert_eq!(
+        store
+            .read(None, |c| c.worker_available(&second_worker, 1))
+            .unwrap(),
+        0
+    );
     store
         .write(OWNER, false, |c| c.resume_chat(&global, "Continue"))
         .unwrap();
-    store
-        .write(OWNER, false, |c| c.release_claim(&global, false, None))
-        .unwrap();
     assert_eq!(remaining(&store), Some(0));
     store
-        .write(OTHER, false, |c| c.release_claim(&local, false, None))
+        .write(OWNER, false, |c| c.release_claim(&global, false, None))
         .unwrap();
     assert_eq!(remaining(&store), Some(1));
     store
@@ -290,7 +303,7 @@ fn phases_require_the_exact_actor_and_order_but_allow_a_fast_wait() {
 }
 
 #[test]
-fn waits_and_chat_restoration_keep_the_slot_until_the_restored_claim_releases() {
+fn waits_retain_ownership_and_chat_reacquires_the_slot_only_after_release() {
     let (_dir, mut store) = setup();
     let issue = create(&mut store);
     let other = create(&mut store);
@@ -299,14 +312,37 @@ fn waits_and_chat_restoration_keep_the_slot_until_the_restored_claim_releases() 
     phase(&mut store, &attempt, "started");
     wait(&mut store, &issue, None);
     assert_eq!(attempts(&store)[0].claim, attempt.claim);
+    assert!(!attempts(&store)[0].occupies_slot);
+    let busy = store
+        .write(OTHER, false, |ctx| {
+            ctx.reserve_worker("bugs", 1, &other, ClaimOpts::default())
+        })
+        .unwrap()
+        .unwrap();
+    assert!(busy.occupies_slot);
+    assert_eq!(
+        store
+            .write(OWNER, false, |c| c.resume_chat(&issue, "Continue"))
+            .unwrap_err()
+            .code(),
+        Code::Busy
+    );
     assert!(
         store
-            .write(OTHER, false, |ctx| {
-                ctx.reserve_worker("bugs", 1, &other, ClaimOpts::default())
-            })
+            .write(OWNER, false, |c| c.request_chat_resume(&issue, "Continue"))
             .unwrap()
             .is_none()
     );
+    assert!(
+        store
+            .read(None, |c| c.active_claim(&issue))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.read(None, |c| c.claims(&issue)).unwrap().len(), 1);
+    store
+        .write(OTHER, false, |c| c.release_claim(&other, false, None))
+        .unwrap();
     let restored = store
         .write(OWNER, false, |ctx| ctx.resume_chat(&issue, "Continue"))
         .unwrap();
@@ -320,12 +356,110 @@ fn waits_and_chat_restoration_keep_the_slot_until_the_restored_claim_releases() 
     assert!(attempts(&store).is_empty());
     assert!(
         store
-            .write(OTHER, false, |ctx| {
+            .write("agent:omp:fresh", false, |ctx| {
                 ctx.reserve_worker("bugs", 1, &other, ClaimOpts::default())
             })
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn backed_up_gate_request_wins_once_against_concurrent_admissions() {
+    for worker in ["bugs", "other"] {
+        let (dir, mut store) = setup();
+        store.opts.worker_capacity = Some(1);
+        let first = create(&mut store);
+        let second = create(&mut store);
+        let fresh = create(&mut store);
+        let attempt = reserve(&mut store, &first);
+        phase(&mut store, &attempt, "launching");
+        phase(&mut store, &attempt, "started");
+        wait(&mut store, &first, Some("review-ready"));
+        store
+            .write(OTHER, false, |c| {
+                c.reserve_worker(worker, 1, &second, ClaimOpts::default())
+            })
+            .unwrap()
+            .unwrap();
+        let original = Some(attempt.claim);
+        assert_eq!(
+            store
+                .write(HUMAN, false, |c| {
+                    common::record(c, &first, GateOutcome::NeedsAttention, original)
+                })
+                .unwrap(),
+            CheckResult::Deferred
+        );
+        let result = store
+            .read(None, |c| {
+                assert_eq!(c.issue(&first)?.wake_count, 0);
+                assert!(c.active_claim(&first)?.is_none());
+                assert_eq!(c.check_queue(true)?, [] as [trk_core::model::Issue; 0]);
+                assert!(c.next_resumption()?.is_none());
+                let wait = c.accepted_wait(&first)?.unwrap();
+                Ok(c.latest_gate_result(&wait.wait_id)?.unwrap().result_id)
+            })
+            .unwrap();
+        let backup = dir.path().join("restored.db");
+        store.backup(&backup).unwrap();
+        let opts = store.opts.clone();
+        drop(store);
+        let mut restored = Store::open(&backup, opts.clone()).unwrap();
+        restored
+            .write(OTHER, false, |c| c.release_claim(&second, false, None))
+            .unwrap();
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            let wake = || {
+                let mut conn = Store::open(&backup, opts.clone()).unwrap();
+                start.wait();
+                conn.write(HUMAN, false, |c| {
+                    c.restore_gate_result(&first, &result, original)
+                })
+                .unwrap()
+            };
+            let a = scope.spawn(wake);
+            let b = scope.spawn(wake);
+            start.wait();
+            assert!(
+                restored
+                    .write(OTHER, false, |c| {
+                        c.reserve_worker(worker, 1, &fresh, ClaimOpts::default())
+                    })
+                    .unwrap()
+                    .is_none()
+            );
+            let results = [a.join().unwrap(), b.join().unwrap()];
+            assert!(results.contains(&CheckResult::Skipped));
+            assert!(
+                results
+                    .iter()
+                    .any(|r| matches!(r, CheckResult::Woken { .. }))
+            );
+        });
+        restored
+            .write(HUMAN, false, |c| {
+                let claim = c.active_claim(&first)?.unwrap();
+                assert_eq!(claim.run_id.as_deref(), Some(attempt.run_id.as_str()));
+                assert_eq!(claim.authority_generation.unwrap().get(), 2);
+                assert_eq!(c.issue(&first)?.wake_count, 1);
+                assert_eq!(c.worker_capacity_remaining()?, Some(0));
+                assert!(c.resumptions()?.is_empty());
+                assert!(c.check_wake_failed(&first, claim.id)?);
+                assert_eq!(c.worker_capacity_remaining()?, Some(1));
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            restored
+                .write(OTHER, false, |c| {
+                    c.reserve_worker(worker, 1, &fresh, ClaimOpts::default())
+                })
+                .unwrap()
+                .is_some()
+        );
+    }
 }
 
 #[test]

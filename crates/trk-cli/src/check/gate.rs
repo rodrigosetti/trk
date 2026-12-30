@@ -612,6 +612,9 @@ pub(super) fn observe(
             )
         });
     }
+    if lock.execution.owner.kind == super::Kind::Resume {
+        return Ok(None);
+    }
     let reservation = store.write(actor, false, |c| {
         if !lock.execution.current(c)? {
             return Ok(None);

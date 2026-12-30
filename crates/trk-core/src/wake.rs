@@ -10,6 +10,7 @@ pub enum WakeStatus {
     NotRequested,
     Delivered,
     Queued,
+    Deferred,
     MissingTerminal,
     UnknownHost,
     NonlocalHost,

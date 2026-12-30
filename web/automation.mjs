@@ -37,6 +37,20 @@ trial: try {
     assert.deepEqual(errors, []);
     break trial;
   }
+  if (state === 'resumption') {
+    await tab('Workers').click();
+    await workers.getByText('1/1 slots', { exact: true }).waitFor();
+    await workers.getByText(/2 owned · 0 available for new launches/).waitFor();
+    await workers.getByText(/started · no slot occupied/).waitFor();
+    await workers.getByText(/started · slot occupied/).waitFor();
+    const queued = workers.locator('p').filter({ hasText: 'Queued resumptions:' });
+    await page.screenshot({ path: new URL('../target/workers-queued.png', import.meta.url).pathname, fullPage: true });
+    await queued.getByRole('link', { name: '#00001' }).click();
+    await page.getByText(/Resume queued · chat · Waiting for worker capacity. No claim restored/).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Resume' }).count(), 0);
+    assert.deepEqual(errors, []);
+    break trial;
+  }
   if (state === 'release-backoff') {
     await tab('Workers').click();
     const deferred = workers.locator('p.warning').filter({ hasText: 'was released by its worker agent' });
@@ -131,18 +145,22 @@ trial: try {
   await workers.getByText('paused · disabled').waitFor();
   assert.equal(await queue.count(), 0);
   assert.equal(await tab('Workers').getAttribute('aria-current'), 'page');
-  await workers.getByText('full', { exact: true }).waitFor();
-  await workers.getByText('1/1 slots').waitFor();
-  await workers.getByRole('link', { name: '#00003 · claimed' }).waitFor();
+  const worker = workers.locator('.module').filter({ has: page.getByRole('link', { name: '#00001 · waiting' }) });
+  await worker.getByText('no_match', { exact: true }).waitFor();
+  await worker.getByText('0/1 slots', { exact: true }).waitFor();
+  await worker.getByText(/1 owned · 1 available for new launches/).waitFor();
+  await worker.getByText(/no slot occupied/).waitFor();
+  const launching = workers.locator('.module').filter({ has: page.getByRole('link', { name: '#00003 · claimed' }) });
+  await launching.getByText('1/2 slots', { exact: true }).waitFor();
+  await launching.getByText(/launching · slot occupied/).waitFor();
   await workers.getByText(/Launch unconfirmed.*Do not retry blindly/).waitFor();
   if (state === 'working') {
     await workers.getByText('enabled · backoff').waitFor();
     assert.equal(await workers.getByText(/Legacy supervisor/).count(), 0);
     await workers.getByText(/Retrying at/).waitFor();
     assert.equal(await workers.getByRole('button', { name: 'Pause worker' }).first().innerText(), 'Pause');
-    const worker = workers.locator('.module').filter({ has: page.getByText('1/1 slots', { exact: true }) });
     for (const [label, text] of [
-      ['1/1 slots', 'Waiting sessions retain their slots.'],
+      ['0/1 slots', 'Waiting sessions stay owned without occupying slots. Eligible resumptions take priority over new launches.'],
       [/^Selection preview:/, 'Selection previews do not reserve work.'],
     ]) {
       const help = worker.getByText(text, { exact: true });

@@ -11,6 +11,7 @@
   const scheduler = $derived(queue.scheduler);
   const counts = $derived(scheduler.counts);
   const issues = $derived(new Map(snapshot.issues.map(issue => [issue.id, issue])));
+  const deferred = $derived(snapshot.issues.filter(issue => issue.waiting?.resumption === 'gate'));
   const repos = $derived(new Map(snapshot.repositories.map(repo => [repo.id, repo])));
   const intervals = $derived(new Map(schedule?.map(item => [item.wait_id, item.interval_seconds])));
   // Delivery may outlive the wait. Keep those owners, recovery fences and
@@ -81,5 +82,11 @@
     {#each rows.checks as { check, operation } (check.wait_id)}{@render row(check, check, operation)}{/each}
   </ul>
 {:else}
-  <p class="hint">No named gates waiting. Manual waits never run here.</p>
+  <p class="hint">No named gates waiting for a check. Manual waits never run here.</p>
+{/if}
+{#if deferred.length}
+  <h2>Gate wakes awaiting worker capacity</h2>
+  {#each deferred as issue (issue.id)}
+    <p><a href={issueLink(route, issue.id)}><Meta kind="id" value={issue.id} /> {issue.title}</a> · Delivery deferred</p>
+  {/each}
 {/if}

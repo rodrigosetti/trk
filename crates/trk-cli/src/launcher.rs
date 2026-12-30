@@ -20,6 +20,8 @@ pub(crate) struct Launcher {
     pub profile: settings::LauncherProfile,
     /// Exact project label and server attestation for a new browser or worker launch.
     pub(crate) project_session: Option<crate::rex::ProjectSession>,
+    /// Replacement of a worker session must not follow a later rebind.
+    pub(crate) replacement_target: Option<trk_core::rex::RexTarget>,
     /// Custom argv runs in the recorded primary checkout or installation, never caller cwd.
     pub cwd: Option<PathBuf>,
     pub send_delay: Option<u64>,
@@ -45,6 +47,7 @@ pub(crate) fn from_schema2(
         name: Some(name.to_owned()),
         profile: profile.clone(),
         project_session: None,
+        replacement_target: None,
         cwd: None,
         send_delay: profile.send_delay.or(defaults.send_delay),
         send_retries: profile.send_retries.or(defaults.send_retries),

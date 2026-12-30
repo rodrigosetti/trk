@@ -824,7 +824,9 @@ If those are the intended participants, stop new admissions:
 "$old" queue schedule --json
 ```
 
-Worker stop does not cancel occupied slots or stop gates. Let owners finish,
+Worker stop does not cancel occupied slots, queued resumptions or gates. Zero
+occupancy is not a drain: check owned waits and pending resumptions too. The
+local server can deliver them even after restart. Let owners finish,
 hand back unfinished work normally, and exit. Check `show ID --with runs,claims`
 and the actual terminals, including waiting and recoverable sessions. Resolve
 uncertain launches, deliveries, future gates, repairs and interrupted publication

@@ -1550,6 +1550,8 @@ fn worker_content_changes_etag_except_supervisor_heartbeat() {
         configured: true,
         query: Some("type=bug".into()),
         slots: Some(1),
+        owned: 0,
+        resumptions: Vec::new(),
         occupied: 0,
         available: 1,
         intent: "disabled".into(),

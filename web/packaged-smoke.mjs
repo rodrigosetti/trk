@@ -117,17 +117,21 @@ try {
   await until(() => show(first).state === 'waiting', 'managed wait');
   const [run] = show(first).runs;
   assert.equal(show(first).notes[0].actor, run.actor);
-  assert.equal(show(next).state, 'open');
+  await until(() => show(next).notes.some(n => n.body === 'MCP reviewed Next delivery'), 'next admission during wait');
+  const nextRun = show(next).claim.run_id;
   assert.equal(git('rev-parse', 'HEAD'), base);
   await page.close();
   cli('server', 'stop');
   const stopped = cli('server', 'status');
   assert(!stopped.running && !stopped.automation.queue.enabled && stopped.automation.workers_enabled === 1);
   page = await pair(browser);
-  assert.equal(worker().occupied, 1);
-  assert.equal(worker().attempts[0].issue, first);
+  const resumed = worker();
+  assert.equal(resumed.occupied, 1);
+  assert.equal(resumed.owned, 2);
+  assert.equal(resumed.attempts.find(a => a.issue === first).occupies_slot, false);
+  assert.equal(resumed.attempts.find(a => a.issue === next).occupies_slot, true);
   assert.deepEqual(show(first).runs.map(r => r.id), [run.id]);
-  assert.equal(show(next).state, 'open');
+  assert.deepEqual(show(next).runs.map(r => r.id), [nextRun]);
   await page.locator(`.row[data-id="${first}"]`).click();
   await page.locator('aside').getByText('MCP reviewed First delivery', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
@@ -139,13 +143,12 @@ try {
   assert.equal(git('rev-parse', 'HEAD'), read(root + '/verified').trim());
   await until(() => {
     const [owner] = worker().attempts;
-    return owner?.issue === next && owner.phase === 'started' &&
-      show(next).notes.some(n => n.body === 'MCP reviewed Next delivery');
-  }, 'next admission');
+    return owner?.issue === next && owner.run_id === nextRun && owner.phase === 'started';
+  }, 'landing leaves the next session running');
   assert.deepEqual(read(root + '/launched').trim().split('\n'), [first, next]);
 
-  // Workers and Queue can share a view from before the slot handoff. Review
-  // the new, fully started owner in Chrome before opening the revision-bound dialog.
+  // Refresh the worker after the gate closes the waiting issue so the
+  // revision-bound dialog reviews the remaining owner.
   await openTab(page, 'Workers');
   await page.getByRole('button', { name: 'Refresh automation' }).click();
   await page.getByRole('article', { name: 'Workers' }).getByRole('link').filter({ hasText: next })
@@ -166,7 +169,7 @@ try {
   assert.equal(worker().intent, 'paused');
   assert.equal(show(first).state, 'closed');
   assert.equal(show(next).runs.length, 1);
-  console.log(`PASS Chrome ${browser.version()}: paired CLI + external stdio MCP, one slot across restart, verified local landing, next admission, disabled restart; no Node on tracker PATH`);
+  console.log(`PASS Chrome ${browser.version()}: paired CLI + external stdio MCP, next admission during wait, one slot across restart, verified local landing, disabled restart; no Node on tracker PATH`);
 } catch (error) {
   if (existsSync(root + '/session.log')) console.error(read(root + '/session.log'));
   throw error;

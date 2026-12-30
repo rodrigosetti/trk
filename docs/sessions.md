@@ -330,7 +330,8 @@ an active claim always takes precedence. Waiting leases are historical and `reap
 skips them. For any wait, a human can ask the original waiting agent to continue
 directly in that chat. The agent reports the unmarked reply verbatim using
 `trk resume ID --chat-reply --message "verbatim human reply" --json` and verifies
-the restored claim before working. This is agent attribution, not human CLI
+the restored claim before working. If `outcome` is `queued`, stop and wait for
+later delivery; no claim has been restored. This is agent attribution, not human CLI
 authorization; it supersedes the wait without satisfying a gate. The deprecated
 `[wait] chat_resume = false` still requires the separate human
 `trk resume ID --message "decision"` path. Never substitute a human actor or
@@ -551,11 +552,10 @@ slots = 1
 catalog; their ordering and limits apply, but projected fields do not change
 selection. `slots` is a required positive integer.
 
-The optional user-only `[capacity] slots = 4` setting limits outstanding worker
-attempts across the entire installation. Manual `trk run` sessions do not
-count. A lower limit blocks admissions, not existing sessions. A waiting
-session still owns its slot. Competing workers must reserve the issue and
-both limits in the same transaction.
+The optional user-only `[capacity] slots = 4` setting limits concurrent worker
+execution across the entire installation. Manual `trk run` sessions do not
+count. A lower limit blocks admissions, not existing sessions. Competing workers
+must reserve the issue and both limits in the same transaction.
 
 For `visual`, define `visual-proof` and its instructions in the `[tags]` catalog
 used by each target issue ([tag configuration](configuration.md#project-approved-tags)),
@@ -664,16 +664,16 @@ not another scheduler. Workers are visited round-robin, admitting at most one is
 before any gets another admission. Overlapping selectors still claim each issue
 only once. Dispatch runs separately from the gate queue: slow
 verification does not block admission, and full worker slots do not block checks
-or eligible same-session wakes.
+or closing without an agent. A wake that needs an agent must regain capacity.
 
 Starting the queue never enables workers. Starting workers never enables waiting
-checks. Stopping a worker disables new admissions, not existing sessions, waiting
+checks. Stopping a worker disables fresh automatic launches, not resumptions, waiting
 checks or other workers. Stopping the queue leaves workers enabled and dispatching,
 but stops automatic conditions. `trk server stop` lets admitted checks and launches
 finish without ending running sessions or clearing enabled intent. Use
 `trk server stop --force` to interrupt only server-owned checks. Every local server
-start resumes enabled workers and the enabled queue. Even an ordinary issue read
-or dashboard can start it and trigger
+start resumes enabled workers, queued continuations and the enabled queue.
+Queuing a continuation, an ordinary issue read or a dashboard can start it and trigger
 [automatic merges](waiting-and-queue.md#server-queue-lifecycle).
 
 During upgrade, `conflict` means an older combined supervisor still owns
@@ -710,17 +710,21 @@ An explicit `trk worker tick` and its preview also bypass this automatic cooldow
 After server loss or reboot, check `trk server status` and `trk worker list`
 before `trk server start`. Retained attempts prevent duplicate launches.
 
-Unlike `trk run --limit`, capacity persists across commands. Only this worker's
-outstanding attempts count against its own slots; all workers' attempts count
-against the optional installation limit. Manual launches count against neither.
-An issue keeps its slot even if it stops matching the query or waits for a
-condition. Waking the same session retains its slot despite a new claim.
-Closing or releasing the issue frees it. A supervised harness exit also ends its
-attempt, even if the issue is still waiting; waiting alone does not end ownership.
-Started claims retain normal lease expiry, which also frees their attempts;
-the session supervisor renews the lease. The independently enabled waiting queue
-evaluates conditions as usual; a passing close frees capacity for a later explicit
-tick or the enabled worker's next admission.
+Unlike `trk run --limit`, capacity persists across commands. A reservation,
+launch (including an uncertain launch), resumption in progress or active run
+uses one slot on its worker and one against the optional installation limit.
+Changing the query does not evict an owner. Closing, releasing, supervised
+harness exit or normal started-claim expiry ends the attempt.
+
+A manual or gated wait frees both slots but retains session ownership. A
+worker can therefore own more sessions than it has slots. `worker status`
+separates `owned` from `occupied`; `attempts[].occupies_slot` identifies the
+current consumers. `resumptions` lists queued issue IDs, including pending
+replacements even if the original attempt ended. These requests use no slot.
+Eligible resumptions take priority over fresh launches, including across
+workers sharing the installation limit. `available` and dry-run selection
+show what is left for fresh work, not just `slots` minus `occupied`.
+The local server resumes pending work across restarts even for paused workers.
 Concurrent ticks cannot exceed a worker's slots or launch the same issue twice,
 including when different workers' queries overlap.
 
@@ -768,14 +772,14 @@ the ordered issue IDs, or `no_match`, `view_limit` (a zero-limit saved view), or
 no worker definitions or retained records has `workers: []`; a configured worker
 with no ready matches remains visible with `selection.decision: no_match`.
 
-Once backend owns one issue, its capacity is full even after the session finishes
-coding and enters `trk wait` with its real verification-and-landing condition.
+Backend's first bug uses its only slot until the session enters `trk wait`
+with its real verification-and-landing condition.
 The built-in local landing recipe merges the base into the issue worktree,
 verifies it, then fast-forwards the primary checkout; the GitHub recipe waits
 for the PR to merge. Use the complete recipe in
 [Waiting and the queue](waiting-and-queue.md), not a condition that only verifies.
-Waiting is not completion: the owned issue and attempt remain visible, available
-capacity stays zero, and the next ready bug is not admitted. Independently enable
+The waiting bug and attempt remain visible while backend can start a second bug.
+Independently enable
 checks from the human shell:
 
 ```sh
@@ -784,9 +788,10 @@ trk queue status --json
 trk worker status backend --json
 ```
 
-A passing close frees the slot; backend's next admission can start the next bug.
-A retry leaves the issue waiting and the slot full. An eligible same-session wake
-keeps that same slot. Neither full worker blocks waiting checks.
+A retry or passing close needs no worker slot. If the first bug needs repair
+while the second runs, the wake is deferred. When the second frees the slot,
+the eligible repair resumes before a third bug starts. The queue does not
+repeat the landing to deliver that wake.
 
 ```sh
 trk worker stop backend --json

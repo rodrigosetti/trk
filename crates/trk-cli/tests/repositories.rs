@@ -1309,7 +1309,8 @@ fn worker_scopes_keep_selection_capacity_and_control_routes_separate() {
             .unwrap(),
     );
     assert_eq!(preview("api")["attempts"][0]["state"], "waiting");
-    assert_eq!(global()["available"], 0);
+    assert_eq!(preview("api")["occupied"], 0);
+    assert_eq!(global()["available"], 1);
     let restored = e.trk(&web, &["resume", a_id, "--message", "continue"]);
     assert_eq!(restored["actor"], actor);
     let after = preview("api");

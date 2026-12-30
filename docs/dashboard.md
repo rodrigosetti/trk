@@ -81,7 +81,9 @@ recent outcomes. Open the issue for its wait and landing evidence. **Workers**
 shows what supervised agents can pick up and what is using their slots.
 [Waiting and queue](waiting-and-queue.md#inspecting-the-schedule-and-locks)
 describes the inspection commands and landing policies. Pausing a worker
-does not stop its sessions or queue checks. Starting the queue can land
+does not stop its sessions, queued resumptions or gate checks. Waiting sessions
+remain owned but use no slot; eligible resumptions come before new launches.
+Starting the queue can land
 changes; even opening the dashboard resumes already enabled automation.
 
 To receive alerts about new attention items, turn on **Desktop notifications**

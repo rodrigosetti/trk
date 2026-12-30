@@ -34,6 +34,8 @@ pub struct StoreOpts {
     pub chat_resume: bool,
     /// Installation-wide worker slots; None applies only per-worker limits.
     pub worker_capacity: Option<usize>,
+    /// Resolve the original worker's current limit, never the issue's overlay.
+    pub worker_limits: std::sync::Arc<dyn crate::worker::WorkerLimits>,
     /// Installed launchers usable by automatic wake routing; None skips admission checks.
     pub routable_launchers: Option<Vec<String>>,
     /// Override from the selected checkout, used only to allocate new repository IDs.
@@ -63,6 +65,7 @@ impl Default for StoreOpts {
             max_wakes: 5,
             chat_resume: true,
             worker_capacity: None,
+            worker_limits: std::sync::Arc::new(1usize),
             routable_launchers: None,
             issue_prefix: None,
             default_type: crate::seed::DEFAULT_TYPE.into(),

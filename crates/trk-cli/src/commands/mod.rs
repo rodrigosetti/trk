@@ -384,11 +384,14 @@ fn worker(
             name,
             dry_run: false,
         } => action(Action::Tick { repo, name }),
-        WorkerCmd::Admit { name } => {
+        WorkerCmd::Admit { name, resumption } => {
             if repo.is_some() {
                 return Err(bad_args("admission uses the saved worker identity"));
             }
             show_snapshot::check_upgrade(&env.loc.home.db)?;
+            if let Some(seq) = resumption {
+                return check::continue_worker(env, &name, seq);
+            }
             crate::worker::admit(env, &name)
         }
     }

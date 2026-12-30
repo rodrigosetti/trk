@@ -456,6 +456,15 @@ fn worker_manual_sessions_do_not_count_and_nonmatching_issues_still_occupy() {
     let claim = e.ok(&["show", &first])["claim"].clone();
     e.ok(&["edit", &first, "--remove-tag", "dispatch"]);
     assert_eq!(e.ok(&["show", &first])["claim"], claim);
+    let manual_actor = actor(&e, &manual);
+    as_actor(
+        &e,
+        &manual_actor,
+        &["wait", &manual, "--reason", "Choose a design"],
+    );
+    let resumed = e.ok(&["resume", &manual, "Continue outside the worker pool"]);
+    assert_eq!(resumed["outcome"], "resumed");
+    assert_eq!(resumed["actor"], manual_actor);
     for dry in [true, false] {
         let mut args = vec!["worker", "tick", "bugs"];
         if dry {
@@ -504,7 +513,7 @@ fn worker_release_and_close_free_durable_slots() {
 }
 
 #[test]
-fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
+fn worker_wait_frees_capacity_and_immediate_wake_reuses_the_same_session() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let first = e.create(&["Repair failure", "--type", "bug", "-p", "P0"]);
@@ -527,9 +536,10 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
             "Repair when condition fails",
         ],
     );
-    let waiting = e.ok(&["worker", "tick", "bugs"]);
-    assert_tick(&waiting, "bugs", 1, 1, false);
-    assert_results(&waiting, &[]);
+    let waiting = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
+    assert_tick(&waiting, "bugs", 1, 0, true);
+    assert_results(&waiting, &[(&second, "preview")]);
+    assert_eq!(waiting["attempts"][0]["occupies_slot"], false);
     let mut store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
     store
@@ -552,9 +562,14 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     drop(store);
     let fleet = assert_worker_read_models(&e);
     let status = &fleet["workers"][0];
-    assert_eq!(status["selection"]["decision"], "full");
+    assert_eq!(status["selection"]["decision"], "ready");
+    assert_eq!(status["selection"]["issues"], json!([second]));
+    assert_eq!(status["owned"], 1);
+    assert_eq!(status["occupied"], 0);
+    assert_eq!(status["available"], 1);
     assert_eq!(status["attempts"][0]["state"], "waiting");
     assert_eq!(status["attempts"][0]["issue"], first);
+    assert_eq!(status["attempts"][0]["occupies_slot"], false);
     assert_eq!(fleet["queue"]["enabled"], false);
     assert_eq!(
         fleet["queue"]["last_failure"]["message"],
@@ -566,7 +581,7 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     );
     let history = status["last_dispatch"].clone();
     let preview = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
-    assert_eq!(preview["decision"], "full");
+    assert_results(&preview, &[(&second, "preview")]);
     assert_eq!(worker_status(&e, "bugs")["last_dispatch"], history);
     let queue = e.ok(&["queue", "run", &first, "--no-gc"]);
     assert_eq!(queue["results"][0]["result"], "woken", "{queue:#}");
@@ -596,12 +611,13 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     assert_results(&woken, &[]);
     assert_eq!(woken["attempts"].as_array().unwrap().len(), 1);
     assert_eq!(woken["attempts"][0]["issue"], first);
+    assert_eq!(woken["attempts"][0]["occupies_slot"], true);
     as_actor(&e, &original_actor, &["close", &first]);
     assert_results(&e.ok(&["worker", "tick", "bugs"]), &[(&second, "started")]);
 }
 
 #[test]
-fn worker_supervised_harness_exit_frees_its_slot_without_closing_a_waiting_issue() {
+fn worker_supervised_harness_wait_frees_its_slot_before_exit_without_closing_the_issue() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let first = e.create(&["Waiting harness", "--type", "bug", "-p", "P0"]);
@@ -646,10 +662,11 @@ fn worker_supervised_harness_exit_frees_its_slot_without_closing_a_waiting_issue
     let mut runner = CheckRunner::spawn_command(&e, command);
     check_wait_until("supervised worker harness entering wait", || ready.exists());
     assert_eq!(e.ok(&["show", &first])["state"], "waiting");
-    let full = e.ok(&["worker", "tick", "bugs"]);
-    assert_tick(&full, "bugs", 1, 1, false);
-    assert_results(&full, &[]);
-    assert_eq!(full["attempts"][0]["issue"], first);
+    let idle = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
+    assert_tick(&idle, "bugs", 1, 0, true);
+    assert_results(&idle, &[(&second, "preview")]);
+    assert_eq!(idle["attempts"][0]["issue"], first);
+    assert_eq!(idle["attempts"][0]["occupies_slot"], false);
     std::fs::write(finish, "").unwrap();
     assert!(runner.wait().success());
     let completed: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
@@ -729,7 +746,7 @@ fn worker_child_confirms_start_before_dispatcher_returns_and_expiry_frees_slot()
 }
 
 #[test]
-fn worker_waiting_until_landing_requires_a_later_explicit_tick_to_start_next_issue() {
+fn worker_landing_completes_while_the_next_issue_occupies_the_only_slot() {
     let e = Env::new();
     configure_branch_worker(&e);
     git(&e.repo(), &["config", "user.name", "Worker landing test"]);
@@ -764,12 +781,15 @@ fn worker_waiting_until_landing_requires_a_later_explicit_tick_to_start_next_iss
             "Land A",
         ],
     );
-    let full = e.ok(&["worker", "tick", "bugs"]);
-    assert_tick(&full, "bugs", 1, 1, false);
-    assert_results(&full, &[]);
+    let next = e.ok(&["worker", "tick", "bugs"]);
+    assert_tick(&next, "bugs", 1, 0, false);
+    assert_results(&next, &[(&second, "started")]);
+    assert_eq!(next["occupied_after"], 1);
     assert_eq!(git(&e.repo(), &["rev-parse", "HEAD"]), base);
     assert!(!e.repo().join("landed-a").exists());
-    assert_eq!(e.ok(&["show", &second])["state"], "open");
+    let second_claim = e.ok(&["show", &second])["claim"].clone();
+    let second_worktree = Path::new(second_claim["worktree"].as_str().unwrap());
+    assert_eq!(git(second_worktree, &["rev-parse", "HEAD"]), base);
     let queue = e.ok(&["queue", "run", "--no-gc"]);
     assert_eq!(queue["results"][0]["issue"], first, "{queue:#}");
     assert_eq!(queue["results"][0]["result"], "passed", "{queue:#}");
@@ -781,18 +801,13 @@ fn worker_waiting_until_landing_requires_a_later_explicit_tick_to_start_next_iss
     let completed = e.ok(&["show", &first]);
     assert_eq!(completed["state"], "closed");
     assert_eq!(completed["close_reason"], "done");
-    assert_eq!(e.ok(&["show", &second])["state"], "open");
-    assert_eq!(launches(&e), [format!("trk-{first}")]);
+    assert_eq!(e.ok(&["show", &second])["claim"], second_claim);
+    assert_eq!(git(second_worktree, &["rev-parse", "HEAD"]), base);
     assert_eq!(e.ok(&["queue", "status"])["enabled"], false);
-    let next = e.ok(&["worker", "tick", "bugs"]);
-    assert_tick(&next, "bugs", 1, 0, false);
-    assert_results(&next, &[(&second, "started")]);
-    let second_worktree = PathBuf::from(next["results"][0]["data"]["worktree"].as_str().unwrap());
-    assert_eq!(git(&second_worktree, &["rev-parse", "HEAD"]), implemented);
-    assert_eq!(
-        std::fs::read_to_string(second_worktree.join("landed-a")).unwrap(),
-        "A was really landed\n"
-    );
+    let status = worker_status(&e, "bugs");
+    assert_eq!(status["occupied"], 1);
+    assert_eq!(status["owned"], 1);
+    assert_eq!(status["attempts"][0]["issue"], second);
     assert_eq!(
         launches(&e),
         [format!("trk-{first}"), format!("trk-{second}")]
@@ -1810,12 +1825,19 @@ fn mixed_supervision_dispatches_during_slow_checks_and_checks_when_slots_are_ful
             &gate,
         ],
     );
+    assert_eq!(worker_status(&e, "bugs")["occupied"], 0);
+    let other = e.create(&["Use the free slot", "--type", "bug"]);
+    await_launches(&e, 2);
     assert_eq!(worker_status(&e, "bugs")["occupied"], 1);
     std::fs::write(&release, "").unwrap();
     check_wait_until("queue progress with full worker slots", || {
         e.ok(&["show", &waiting])["state"] == "open"
     });
-    check_wait_until("eligible wake with full worker slots", || {
+    check_wait_until("gate result retained while the other issue runs", || {
+        worker_status(&e, "bugs")["resumptions"] == json!([first])
+    });
+    as_actor(&e, &actor(&e, &other), &["close", &other]);
+    check_wait_until("eligible wake after capacity returns", || {
         let issue = e.ok(&["show", &first]);
         issue["state"] == "claimed"
             && issue["wake_count"] == 1
@@ -1838,7 +1860,7 @@ fn mixed_supervision_dispatches_during_slow_checks_and_checks_when_slots_are_ful
     e.waiting("Do not check", &format!("touch '{}'", disabled.display()));
     let next = e.create(&["Dispatch after queue stop", "--type", "bug"]);
     as_actor(&e, &actor(&e, &first), &["close", &first]);
-    await_launches(&e, 2);
+    await_launches(&e, 3);
     assert_eq!(e.ok(&["show", &next])["state"], "claimed");
     assert!(!disabled.exists());
 }
@@ -2664,9 +2686,17 @@ fn inline_worker_persists_and_repeatedly_admits_only_ready_epic_matches() {
         &first_actor,
         &["wait", &first, "--reason", "Human decision"],
     );
+    await_launches(&e, 2);
     let waiting = worker_status(&e, "waiting-gates");
+    assert_eq!(waiting["owned"], 2);
     assert_eq!(waiting["occupied"], 1);
-    assert_eq!(waiting["attempts"][0]["state"], "waiting");
+    let owners = waiting["attempts"].as_array().unwrap();
+    assert!(owners.iter().any(|a| {
+        a["issue"] == first && a["state"] == "waiting" && a["occupies_slot"] == false
+    }));
+    assert!(owners.iter().any(|a| {
+        a["issue"] == second && a["state"] == "claimed" && a["occupies_slot"] == true
+    }));
     assert_eq!(waiting["selection"]["decision"], "full");
     // Exercise repeated supervised admissions while waiting, not merely a preview.
     for _ in 0..2 {
@@ -2679,7 +2709,7 @@ fn inline_worker_persists_and_repeatedly_admits_only_ready_epic_matches() {
             true
         });
     }
-    assert_eq!(e.ok(&["show", &second])["state"], "open");
+    assert_eq!(e.ok(&["show", &second])["state"], "claimed");
     e.ok(&["worker", "stop", "waiting-gates"]);
     assert_eq!(worker_status(&e, "waiting-gates")["occupied"], 1);
     assert_eq!(e.ok(&["worker", "list"])["workers"][0]["enabled"], false);
@@ -3316,7 +3346,8 @@ fn server_slot_follows_failed_landing_exact_repair_and_next_dispatch() {
     });
     let base = git(&e.repo(), &["rev-parse", "HEAD"]);
     let first = e.create(&["Needs repair", "--type", "bug", "-p", "P0"]);
-    let second = e.create(&["Next", "--type", "bug", "-p", "P1"]);
+    // This change requires the verified base, not just a free worker slot.
+    let second = e.create(&["Next", "--type", "bug", "--blocked-by", &first, "-p", "P1"]);
     e.ok(&["worker", "start", "bugs"]);
     await_launches(&e, 1);
     let original = e.ok(&["show", &first])["claim"].clone();
@@ -3329,6 +3360,7 @@ fn server_slot_follows_failed_landing_exact_repair_and_next_dispatch() {
     commit("initial");
     e.wait_named(&first, "local-merged", &[]);
     assert_eq!(worker_status(&e, "bugs")["attempts"][0]["state"], "waiting");
+    assert_eq!(worker_status(&e, "bugs")["occupied"], 0);
     e.ok(&["queue", "start", "--no-gc"]);
     check_wait_until("repair after verification failure", || {
         e.ok(&["show", &first])["claim"]["authority_generation"] == 2
@@ -3366,61 +3398,339 @@ fn server_slot_follows_failed_landing_exact_repair_and_next_dispatch() {
 }
 
 #[test]
-fn server_epic_slot_survives_wait_and_same_session_repair_until_release_or_close() {
+fn worker_timer_queues_until_capacity_returns_and_preserves_one_shot_allowance() {
+    let e = Env::new();
+    configure(&e, "[workers.pool]\nquery='state=open'\nslots=1\n");
+    e.configure(|config| {
+        config["workflows"]["worker"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "gates".into(),
+                toml::Value::try_from(["std.gates.timer"]).unwrap(),
+            );
+    });
+    let messages = record_deliveries(&e);
+    let first = e.create(&["Timer"]);
+    e.ok(&["worker", "tick", "pool"]);
+    let original = actor(&e, &first);
+    let timer = ["--param", "after=\"1m\""];
+    e.wait_named(&first, "timer", &timer);
+    let second = e.create(&["Use idle capacity"]);
+    let now = jiff::Timestamp::now().to_string();
+    let tick = e.at(&now, &["worker", "tick", "pool"]);
+    assert_results(&tick, &[(&second, "started")]);
+    let due = e.at("2026-11-20T10:02:00Z", &["queue", "run", &first, "--no-gc"]);
+    assert_eq!(due["results"][0]["result"], "deferred", "{due}");
+    assert!(e.ok(&["show", &first])["claim"].is_null());
+    assert!(!messages.exists());
+    as_actor(&e, &actor(&e, &second), &["close", &second]);
+    check_wait_until("timer delivery", || {
+        std::fs::read_to_string(&messages).is_ok_and(|m| m.contains("gate-pass-wake"))
+    });
+    let claim = &e.ok(&["show", &first])["claim"];
+    assert_eq!(claim["actor"], original);
+    assert_eq!(claim["authority_generation"], 2);
+    let denied = e.run(&[
+        "wait", &first, "--as", &original, "--gate", "timer", "--param", timer[1], "-r", "repeat",
+    ]);
+    assert_ne!(denied.0, 0);
+    assert!(
+        denied.1.to_string().contains("--allow-pass-wake"),
+        "{denied:?}"
+    );
+}
+
+#[test]
+fn server_prioritizes_deferred_gate_pass_over_new_work_after_restart() {
+    deferred_gate_wake(true);
+}
+
+#[test]
+fn server_prioritizes_deferred_gate_failure_over_new_work_after_restart() {
+    deferred_gate_wake(false);
+}
+
+fn deferred_gate_wake(pass: bool) {
     let e = Env::new();
     configure(&e, "[workers.review]\nquery = 'epic=review'\nslots = 1\n");
     let _cleanup = SupervisedWorkers {
         env: &e,
         names: &["review"],
     };
+    let messages = record_deliveries(&e);
+    e.configure(|config| config["queue"]["max_wakes"] = i64::from(!pass).into());
     e.ok(&["epic", "create", "review"]);
-    let first = e.create(&["Needs repair", "--epic", "review", "-p", "P1"]);
-    let gate = e.gate(&first, "exit 1");
+    let first = e.create(&["Needs review", "--epic", "review", "-p", "P1"]);
+    let gate = e.gate(
+        &first,
+        &format!("echo checked >> observations; exit {}", u8::from(!pass)),
+    );
     e.ok(&["worker", "start", "review"]);
     await_launches(&e, 1);
     let original = e.ok(&["show", &first])["claim"].clone();
-    let second = e.create(&["Higher priority", "--epic", "review", "-p", "P0"]);
-    e.wait_named(&first, &gate, &[]);
-    e.ok(&["server", "stop"]);
-    e.ok(&["server", "start"]);
-    check_wait_until("server holds waiting slot", || {
-        worker_status(&e, "review")["last_dispatch"]["decision"] == "full"
-    });
-    let waiting = worker_status(&e, "review");
-    assert_eq!(waiting["attempts"][0]["state"], "waiting");
-    assert_eq!(waiting["attempts"][0]["run_id"], original["run_id"]);
-    assert_eq!(waiting["queue"]["enabled"], false);
+    let second = e.create(&["Use free slot", "--epic", "review"]);
+    e.wait_named(
+        &first,
+        &gate,
+        &[
+            "--on-pass",
+            "wake",
+            "--reason",
+            "Inspect the observed result",
+        ],
+    );
+    await_launches(&e, 2);
+    let third = e.create(&["Higher priority", "--epic", "review", "-p", "P0"]);
     let wake = e.at(
         &jiff::Timestamp::now().to_string(),
         &["queue", "run", &first, "--no-gc"],
     );
-    assert_eq!(wake["results"][0]["result"], "woken", "{wake}");
-    let repaired = e.ok(&["show", &first])["claim"].clone();
-    assert_eq!(repaired["run_id"], original["run_id"]);
-    assert_eq!(repaired["authority_generation"], 2);
-    check_wait_until("server holds repair slot", || {
-        let row = worker_status(&e, "review");
-        row["last_dispatch"]["at"] != waiting["last_dispatch"]["at"]
-            && row["last_dispatch"]["decision"] == "full"
+    assert_eq!(wake["results"][0]["result"], "deferred", "{wake}");
+    assert_eq!(wake["results"][0]["wake"]["status"], "deferred");
+    let pending = e.ok(&["show", &first, "--with", "claims"]);
+    assert_eq!(pending["state"], "waiting");
+    assert_eq!(pending["waiting"]["resumption"], "gate");
+    assert!(pending["claim"].is_null());
+    assert_eq!(pending["claims"].as_array().unwrap().len(), 1);
+    assert!(pending.get("wake_count").is_none());
+    assert!(!messages.exists());
+
+    e.ok(&["server", "stop"]);
+    e.ok(&["server", "start"]);
+    let waiting = worker_status(&e, "review");
+    assert_eq!(waiting["queue"]["enabled"], false);
+    assert_eq!(waiting["owned"], 2);
+    assert_eq!(waiting["occupied"], 1);
+    assert_eq!(waiting["resumptions"], json!([first]));
+    assert!(waiting["attempts"].as_array().unwrap().iter().any(|a| {
+        a["issue"] == first && a["run_id"] == original["run_id"] && a["occupies_slot"] == false
+    }));
+    assert_eq!(
+        e.ok(&["queue", "run", &first, "--no-gc"])["results"],
+        json!([])
+    );
+    assert!(!messages.exists());
+    as_actor(&e, &actor(&e, &second), &["close", &second]);
+    check_wait_until("saved gate delivery before fresh admission", || {
+        e.ok(&["dashboard"])["condition_runs"][0]["result"] == "woken"
     });
-    assert_eq!(launches(&e), [format!("trk-{first}")]);
+    let repaired = e.ok(&["show", &first, "--with", "claims"]);
+    let observed = &pending["waiting"]["result"]["result_id"];
+    assert!(observed.is_string(), "{pending}");
+    assert_eq!(&repaired["gate_result"]["result_id"], observed);
+    assert_eq!(repaired["claim"]["run_id"], original["run_id"]);
+    assert_eq!(repaired["claim"]["actor"], original["actor"]);
+    assert_eq!(repaired["claim"]["authority_generation"], 2);
+    assert_eq!(repaired["claims"].as_array().unwrap().len(), 2);
+    if pass {
+        assert!(repaired.get("wake_count").is_none());
+        let rejected = e.err(
+            &[
+                "wait",
+                &first,
+                "--as",
+                original["actor"].as_str().unwrap(),
+                "--gate",
+                &gate,
+                "--reason",
+                "Repeat without authorization",
+                "--on-pass",
+                "wake",
+            ],
+            4,
+            "invalid_state",
+        );
+        assert!(
+            rejected["message"]
+                .as_str()
+                .unwrap()
+                .contains("--allow-pass-wake")
+        );
+    } else {
+        assert_eq!(repaired["wake_count"], 1);
+    }
+    assert_eq!(e.ok(&["show", &third])["state"], "open");
+    let status = worker_status(&e, "review");
+    assert_eq!(status["resumptions"], json!([]));
+    assert_eq!(status["occupied"], 1);
+    assert_eq!(status["attempts"][0]["issue"], first);
     as_actor(
         &e,
         &actor(&e, &first),
         &["release", &first, "-m", "Back to backlog"],
     );
-    await_launches(&e, 2);
-    assert_eq!(worker_status(&e, "review")["attempts"][0]["issue"], second);
-    as_actor(&e, &actor(&e, &second), &["close", &second]);
     await_launches(&e, 3);
+    assert_eq!(worker_status(&e, "review")["attempts"][0]["issue"], third);
+    assert_eq!(e.ok(&["show", &first])["state"], "open");
     assert_eq!(
         launches(&e),
         [
             format!("trk-{first}"),
             format!("trk-{second}"),
-            format!("trk-{first}")
+            format!("trk-{third}")
         ]
     );
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("observations")).unwrap(),
+        "checked\n"
+    );
+    let sent = std::fs::read_to_string(messages).unwrap();
+    let source = if pass { "gate-pass-wake" } else { "gate-wake" };
+    assert_eq!(sent.matches(source).count(), 1, "{sent}");
+    assert!(sent.starts_with(original["terminal"].as_str().unwrap()));
+}
+
+fn record_deliveries(e: &Env) -> PathBuf {
+    let messages = e.repo().join("deliveries");
+    launcher_argv(
+        e,
+        "send",
+        &[
+            "sh",
+            "-c",
+            "printf '%s\\n%s\\n' \"$1\" \"$2\" >> \"$3\"; test ! -f \"$3.reject\"",
+            "deliver",
+            "{name}",
+            "{text}",
+            messages.to_str().unwrap(),
+        ],
+    );
+    messages
+}
+
+#[test]
+fn worker_human_and_chat_resumes_preempt_fresh_work_across_installation_capacity() {
+    for source in ["human", "chat", "rejected"] {
+        let e = Env::new();
+        configure(
+            &e,
+            "[capacity]\nslots=1\n[workers.a]\nquery='type=bug'\nslots=1\n[workers.b]\nquery='type=change'\nslots=1\n",
+        );
+        let messages = record_deliveries(&e);
+        if source == "rejected" {
+            std::fs::write(messages.with_extension("reject"), "").unwrap();
+        }
+        let first = e.create(&["Human decision", "--type", "bug"]);
+        let second = e.create(&["Other worker"]);
+        let now = jiff::Timestamp::now().to_string();
+        assert_results(
+            &e.at(&now, &["worker", "tick", "a"]),
+            &[(&first, "started")],
+        );
+        let original = e.ok(&["show", &first])["claim"].clone();
+        let original_actor = original["actor"].as_str().unwrap();
+        as_actor(
+            &e,
+            original_actor,
+            &["wait", &first, "-r", "Choose an option"],
+        );
+        assert_results(
+            &e.at(&now, &["worker", "tick", "b"]),
+            &[(&second, "started")],
+        );
+        let third = e.create(&["New high priority", "-p", "P0"]);
+        let message = "Continue with option B.";
+        e.err(
+            &["resume", &first, "--as", original_actor, message],
+            5,
+            "not_permitted",
+        );
+        let queued = if source == "chat" {
+            as_actor(
+                &e,
+                original_actor,
+                &["resume", &first, "--chat-reply", message],
+            )
+        } else {
+            e.ok(&["resume", &first, "--message", message])
+        };
+        assert_eq!(queued["outcome"], "queued", "{queued}");
+        assert_eq!(queued["delivered"], false);
+        let duplicate = e.run(&["resume", &first, "Supersede the first instructions"]);
+        assert_ne!(duplicate.0, 0, "{duplicate:?}");
+        let pending = e.ok(&["show", &first, "--with", "claims"]);
+        assert_eq!(pending["state"], "waiting");
+        assert_eq!(
+            pending["waiting"]["resumption"],
+            if source == "chat" { "chat" } else { "human" }
+        );
+        assert!(pending["claim"].is_null());
+        assert_eq!(pending["claims"].as_array().unwrap().len(), 1);
+        assert!(!messages.exists());
+        let status = worker_status(&e, "a");
+        assert_eq!(status["owned"], 1);
+        assert_eq!(status["occupied"], 0);
+        assert_eq!(status["available"], 0);
+        assert_eq!(status["resumptions"], json!([first]));
+        assert_eq!(status["enabled"], false);
+        if source != "rejected" {
+            // A new launcher preference cannot redirect a queued delivery.
+            e.configure(|config| {
+                config["launcher"]["profiles"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(
+                        "other".into(),
+                        toml::Value::try_from(json!({
+                            "start": ["false"], "exists": ["false"], "send": ["false"]
+                        }))
+                        .unwrap(),
+                    );
+                config["launcher"]["use"] = toml::Value::try_from(["other"]).unwrap();
+            });
+        }
+
+        as_actor(&e, &actor(&e, &second), &["close", &second]);
+        // Even before the next server pass takes authority, the last global
+        // slot belongs to the continuation rather than a fresh admission.
+        if source != "rejected" {
+            let tick = e.at(&now, &["worker", "tick", "b"]);
+            assert_eq!(tick["available"], 0, "{tick}");
+            assert_results(&tick, &[]);
+        }
+        check_wait_until(
+            &format!("server drains {source} resume without enabling workers or queue"),
+            || {
+                let shown = e.ok(&["show", &first, "--with", "events"]);
+                let result = if source == "rejected" {
+                    "failed"
+                } else {
+                    "delivered"
+                };
+                shown["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["payload"]["wait_delivery"]["status"] == result)
+            },
+        );
+        let after = e.ok(&["show", &first, "--with", "all"]);
+        let claims = after["claims"].as_array().unwrap();
+        assert_eq!(claims.len(), 2, "{after}");
+        assert_eq!(claims[1]["actor"], original["actor"]);
+        assert_eq!(claims[1]["run_id"], original["run_id"]);
+        assert_eq!(claims[1]["authority_generation"], 2);
+        assert!(after.get("wake_count").is_none());
+        assert_eq!(worker_status(&e, "a")["resumptions"], json!([]));
+        assert_eq!(e.ok(&["show", &third])["state"], "open");
+        if source == "rejected" {
+            assert!(after["claim"].is_null());
+            assert!(claims[1]["released_at"].is_string());
+            assert_eq!(worker_status(&e, "a")["occupied"], 0);
+            assert_results(
+                &e.at(&now, &["worker", "tick", "b"]),
+                &[(&third, "started")],
+            );
+        } else {
+            assert_eq!(after["claim"]["run_id"], original["run_id"]);
+            assert_eq!(worker_status(&e, "a")["occupied"], 1);
+            let sent = std::fs::read_to_string(messages).unwrap();
+            assert!(sent.starts_with(original["terminal"].as_str().unwrap()));
+            assert_eq!(sent.matches(message).count(), 1);
+            assert!(sent.contains(&format!("source={source}-resume")), "{sent}");
+        }
+    }
 }
 
 #[test]
