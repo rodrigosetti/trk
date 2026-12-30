@@ -17,7 +17,7 @@ supported Rust version (MSRV), read from `workspace.package.rust-version` in
 `Cargo.toml`, and current stable. The stable job also exercises the embedded
 dashboard in Chrome using the newly built CLI and disposable tracker homes.
 GitHub-hosted macOS runs are reserved for native release trials on `v*` tag
-pushes and manual release validation.
+pushes and manual release runs.
 
 ### Rust safety and documentation
 
@@ -240,10 +240,9 @@ above supplement that packaged-consumer trial; neither replaces the other.
 
 ## Releasing trk
 
-A human performs the release after the release changes have landed on `main`.
-`1.0.0` is the first stable per-user release candidate; there is no intervening
-0.2 release. Do not reuse `v0.1.0`: it identifies the incompatible project tracker.
-Identify builds by commit, not just Cargo version.
+Only a maintainer decides to release. Merging a PR never publishes. Do not reuse
+`v0.1.0`: it identifies the incompatible project tracker. Identify builds by
+commit, not just Cargo version.
 
 This repository's [PR landing policy](https://github.com/rodrigosetti/trk/blob/main/bundles/trk/version.md.j2)
 asks for one version bump per trk-managed PR, including docs-only work: PATCH for
@@ -254,55 +253,86 @@ JSON and other protocol versions independent of the application version.
 This is prompt guidance, not a CI check or a guarantee of unique versions
 across concurrent merges or externally authored PRs.
 
-1. In the release checkout, ensure `main` is up to date and the working tree is clean.
-   Verify that `workspace.package.version` in `Cargo.toml` is appropriate,
-   unused as a tag and matches the workspace entries in `Cargo.lock`.
-   No second bump is required just to release. If preparing a trk-managed
-   release PR, account for its single bump when naming the release section.
-2. Promote the **Unreleased** section of [CHANGELOG.md](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
-   to that version. Keep **Unreleased** empty in the candidate and add the
-   release date only if known. Commit and land these changes before tagging.
-3. Record the full candidate commit SHA. Run `cargo test --workspace --locked`,
-   `cargo lint`, and the [web console checks and browser trials](#web-console) on that exact
-   commit. Resolve failures before proceeding. Rehearse **Release archives** on a
-   remote branch with `workflow_dispatch` (never publishing), and record its URL,
-   head SHA and outcome, or the access blocker.
-4. Verify the candidate with `trk --version` using an isolated install as below.
-   Do not use `./install.sh` to replace a coordinating binary during qualification.
-   A Git checkout build prints
-   `trk VERSION (<commit>)`, where `<commit>` is the build's abbreviated Git commit
-   (requested at 10 characters, longer if needed for uniqueness). Check that it
-   matches the release commit. Without Git metadata, it prints `trk VERSION`.
-   The version comes from Cargo plus the build commit, not the tag name.
-   For candidate verification while sessions remain active, do not replace the live
-   binary: install with `cargo install --path crates/trk-cli --locked --root "$sandbox/install"`
-   into a temporary directory under this worktree's `target/`. Use isolated
-   `HOME`, `TRK_HOME`, configuration directories and `PATH` for the binary's smoke
-   check, without inherited tracker/session variables. Keep the build cache in this
-   worktree; do not invoke the live binary or change launcher settings.
-5. **Human only:** after landing, confirm the landing receipt identifies the exact
-   candidate SHA verified above, and that it is an ancestor of `main`. Pending
-   landing is not release readiness. If integration creates a different commit,
-   repeat the candidate checks, isolated install smoke and archive rehearsal on
-   that new SHA; neither an unverified merge nor a moving `main` tip is a candidate.
-   Create an annotated tag on the explicit verified landed SHA and push only it:
+### Publish from main
 
-   ```sh
-   candidate='<full verified landed commit SHA>'
-   version=$(git show "$candidate:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])') &&
-     git merge-base --is-ancestor "$candidate" main &&
-     git tag -a "v$version" "$candidate" -m "trk $version" &&
-     git push origin "refs/tags/v$version"
-   ```
+1. After human PR merges, review the landed `main` SHA, Cargo version and
+   [changes](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md).
+   Versions can be skipped. The workflow neither edits `main` nor bumps Cargo.
+2. In **Actions → Release archives → Run workflow**, select **main**, choose
+   **publish** instead of the default **validate**, and click **Run workflow**.
+   Leave `tag` blank or enter the expected `vVERSION` as an extra check.
+   One run qualifies, tags and publishes; no tag push or second dispatch.
+3. Record the run URL, SHA and result. Check the public release's commit,
+   notes, `CHANGELOG.md`, two archives, installer and `SHA256SUMS`. Versions
+   starting with `0.` or containing `-` are prereleases.
 
-6. Watch **Release archives** for that tag. It rejects a tag that does not exactly
-   equal `v` plus `workspace.package.version` before building. Both native runners
-   must pass the packaged trial below before the workflow creates a draft release,
-   uploads both archives and `SHA256SUMS`, then makes the release public.
-   `0.x` and version-suffixed releases are marked prereleases. Notes come from the
-   matching version section of `CHANGELOG.md`, with the full build commit and
-   supported platform floors appended. If upload fails, remove the incomplete draft
-   before retrying; the workflow does not overwrite an existing release.
+The dispatch SHA is fixed at start. The workflow checks the generated web
+assets, workspace tests, lint and Chrome trials on Linux, then the native
+archive, installer and cutover trials below. The packaged `trk --version` must
+match Cargo plus the abbreviated Git commit (at least ten characters). After
+assembly the publisher regenerates the notes from that checkout, checks both
+manifests and all sums, and confirms the SHA is still the tip before creating
+the annotated tag. The tag pins that decision even if more PRs land during
+upload. The same job uploads to a new draft and checks GitHub's asset digests
+and tag identity before making that draft public.
+
+Maintainers need Actions dispatch access (repository write). Only the final
+publisher in `rodrigosetti/trk` requests `contents: write` for `GITHUB_TOKEN`;
+other jobs use `contents: read`. Tag rules must allow the workflow to create
+`v*` tags. Keep tag creation restricted to trusted publishers and protect tags
+against updates and deletion. No PAT, PR write, branch protection exception or
+follow-up workflow trigger is needed. If policy denies publication, stop and
+consult the repository owner.
+
+### Changelog history
+
+Add each change as a top-level `- ` bullet under **Unreleased**, with indented
+continuations. Leave previously published bullets intact; add corrections as
+new bullets. The checkout is a cumulative input, not the rendered release log.
+The workflow walks published release tags in Git history (including prereleases),
+subtracts complete previously published bullets regardless of order, and puts
+only new changes in this release's notes. It ships a generated `CHANGELOG.md`
+with **Unreleased** cleared, versioned sections and earlier history preserved.
+A tag alone is not a release boundary. Missing published history, edited old
+bullets or no new notes stop automatic publication. Correct the source by PR,
+not by moving a tag.
+
+### Interrupted or conflicting runs
+
+Publishers share a concurrency group; GitHub may replace a pending run. Inspect
+the original run, GitHub tags, drafts and public releases before retrying.
+
+- Before tag creation, fix failing checks by PR or rerun a transient failure.
+  If `main` advanced, review the new tip and dispatch there instead.
+- After tag creation, verify the annotated tag's commit and `Release run:` ID.
+  If upload stopped, remove **only** that run's verified incomplete draft,
+  keeping the tag. Use **Re-run failed jobs** on the original run while its
+  artifacts are available (seven days), or **Re-run all jobs** on that run to
+  rebuild. Only that run can reuse its exact tag. Never retarget or force it.
+- If the release is public, verify it instead of retrying, even if the last
+  response was lost. A different tag owner, unexpected draft, changed history
+  or unavailable original run requires maintainer review. Use a fresh version
+  through a PR rather than replacing published assets.
+
+### Manual annotated tag alternative
+
+For the existing human tag flow, land a PR with **Unreleased** empty and the
+matching version section populated. When rolling up cumulative entries, start
+from the last published `CHANGELOG.md` asset and promote only new entries.
+Verify the exact landed SHA with the validation run below, including both
+native trials. From a clean, current checkout push only its annotated tag:
+
+```sh
+candidate='<full verified landed commit SHA>'
+version=$(git show "$candidate:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])') &&
+  git merge-base --is-ancestor "$candidate" origin/main &&
+  git tag -a "v$version" "$candidate" -m "trk $version" &&
+  git push origin "refs/tags/v$version"
+```
+
+The tag push must point to a commit on `main` and match Cargo exactly. It runs
+the same checks and draft publication without creating another tag. Recover by
+rerunning that tag's original workflow, never by pushing a replacement.
 
 Before installing the release, users should finish active sessions and follow the
 [upgrade procedure](install-upgrade.md). Contributors retain `./install.sh`, which
@@ -366,17 +396,17 @@ from the tracker PATH. This does not qualify a real model provider or launcher.
 Both native jobs must also pass the historical trials below before archive
 upload. A separate assembly job requires both target manifests
 to match the planned full commit and version, then computes SHA-256 over the
-compressed archive bytes. Only tag-push events can enter the write-permission
-publish job. A failed target prevents publication.
+compressed archives, installer and generated changelog. A failed target
+prevents publication.
 
 ### Exercising releases without publishing
 
 Branch pushes do not start **Release archives**, even when release scripts,
 bundles or web assets change. After the workflow is on `main`, use
 **Actions → Release archives → Run workflow** to validate a selected branch
-or tag. Leave `tag` empty on a branch while preparing **Unreleased** changes.
-Validation against a tag requires promoted version notes. Even a manual run on
-an existing tag cannot publish. For exact-candidate evidence, push the committed
+or tag. Keep **validate** selected. `tag` optionally asserts the expected Cargo
+tag. Even a dispatch on an existing tag cannot publish. For exact-candidate
+evidence, push the committed
 issue branch and dispatch with `gh workflow run release.yml --ref trk/04kq7`,
 substituting your actual branch name.
 Record the run URL and verify its `headSha` equals the full candidate commit;

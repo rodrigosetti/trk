@@ -5,7 +5,7 @@
 - Worker slots now limit concurrent execution, not outstanding sessions. Manual and gated waits free both worker and installation slots. Eligible resumptions take priority over new launches. When full, `resume` (including `--chat-reply`) returns `queued` without restoring authority; gate wakes report `deferred`. The local server picks these up across restarts, even for paused workers. Gate checks and closing without an agent remain independent.
 
 - `trk server stop` now drains active gates, launches and requests instead of interrupting gates. It shows progress without disabling automation or ending sessions. Use `trk server stop --force` if you relied on interrupting server-owned checks; a later read can restart enabled automation.
-- Routine GitHub CI runs on Linux only. Validate both native release archives with a manual run; only a `v*` tag push can publish them after both trials and assembly succeed.
+- Routine GitHub CI runs on Linux only. **Release archives** defaults to validation. Maintainers can choose **publish** on `main` to prepare versioned notes, verify both native archives, tag and publish in one run. Manual `v*` tag releases remain supported.
 - Attended source upgrades from SQLite 30 to 31 no longer mistake the installer's own status check for database changes. The installer still refuses to restart if verified files change before restart.
 - Native release rehearsals wait for the dashboard to show the new worker slot owner before testing Pause. A normal slot handoff no longer fails the rehearsal with a stale review.
 - Issue mutations print a one-line outcome receipt by default. Use `--full`
