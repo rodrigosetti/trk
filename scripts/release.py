@@ -97,20 +97,30 @@ def release_sections(published, text):
             tag = by_commit.pop(commit)
             snapshot = run("git", "show", f"{commit}:CHANGELOG.md")
             entries = pending_entries(snapshot)
-            # A manually promoted changelog already includes the version section
-            # and starts a fresh accumulation window.
+            retained = version_section(text, tag[1:])
             if entries:
                 body = new_entries(previous, entries)
-                if not version_section(text, tag[1:]):
+                if not retained:
                     history.append(f"## {tag[1:]}\n\n{body}\n\n")
+            else:
+                # Manual promotion resets the accumulation window, not history.
+                original = version_section(snapshot, tag[1:])
+                require(original and original[1].strip(), f"{tag} lacks published notes")
+                body = original[1].strip()
+            if retained or not entries:
+                require(retained and retained[1].strip() == body,
+                        f"published section {tag} changed or disappeared")
             previous = entries
         require(not by_commit, "candidate does not descend from all published releases")
     return previous, "".join(reversed(history))
 
 
 def version_section(text, version):
-    return re.search(rf"^## {re.escape(version)}(?:[ \t][^\n]*)?\n(.*?)(?=^## |\Z)",
-                     text, re.M | re.S)
+    matches = re.finditer(rf"^## {re.escape(version)}(?:[ \t][^\n]*)?\n(.*?)(?=^## |\Z)",
+                          text, re.M | re.S)
+    section = next(matches, None)
+    require(next(matches, None) is None, f"duplicate section for {version}")
+    return section
 
 
 def prepare_changelog(version, mode, published):
@@ -129,6 +139,7 @@ def prepare_changelog(version, mode, published):
         text = re.sub(r"^## Unreleased[ \t]*\n.*?(?=^## |\Z)",
                       lambda _: "## Unreleased\n\n" + history, text, flags=re.M | re.S)
     else:
+        require(mode != "publish", "automatic publication requires new Unreleased entries")
         require(section and section[1].strip(), f"CHANGELOG.md has no section for {version}")
         changes = section[1].strip()
         text = text[:section.end()] + "\n\n" + history + text[section.end():]

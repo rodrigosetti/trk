@@ -238,6 +238,8 @@ native build, then exercises the extracted archive through
 `scripts/packaged_bundle.py` as described below. The remaining gate contracts
 above supplement that packaged-consumer trial; neither replaces the other.
 
+<a id="releasing-010"></a>
+
 ## Releasing trk
 
 Only a maintainer decides to release. Merging a PR never publishes. Do not reuse
@@ -293,8 +295,11 @@ The workflow walks published release tags in Git history (including prereleases)
 subtracts complete previously published bullets regardless of order, and puts
 only new changes in this release's notes. It ships a generated `CHANGELOG.md`
 with **Unreleased** cleared, versioned sections and earlier history preserved.
-A tag alone is not a release boundary. Missing published history, edited old
-bullets or no new notes stop automatic publication. Correct the source by PR,
+A tag alone is not a release boundary. Keep manually promoted version sections
+intact: the workflow compares their bodies with the published tags. Missing
+history or edited published entries stop the run. **Publish** requires new
+**Unreleased** entries even if a matching version section exists; only the
+manual tag flow publishes prewritten version notes. Correct the source by PR,
 not by moving a tag.
 
 ### Interrupted or conflicting runs

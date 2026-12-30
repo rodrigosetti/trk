@@ -233,6 +233,36 @@ class WorkflowTests(ReleaseFixture):
             self.prepare("1.6.0", "- Replacement.")
         self.assertEqual(list(self.tags), ["v1.4.0"])
 
+    def test_manual_release_history_must_survive_the_next_candidate(self):
+        release.run("git", "tag", "-a", "v0.1.0", "-m", "manual")
+        self.releases.append({"tag_name": "v0.1.0", "draft": False})
+        Path("Cargo.toml").write_text('[workspace.package]\nversion = "1.0.0"\n')
+        prefix = "# Changes\n\n## Unreleased\n\n- New work.\n\n"
+        historical = "## 0.1.0 — released\n\nCurrent release notes.\n"
+        Path("CHANGELOG.md").write_text(prefix + historical)
+        self.head = os.environ["GITHUB_SHA"] = self.land()
+        self.assemble()
+        self.assertIn(historical, (release.DIST / "CHANGELOG.md").read_text())
+        self.assertNotIn("Current release notes.", (release.DIST / "release-notes.md").read_text())
+        for replacement in ("", "## 0.1.0\n\nEdited.\n", historical + historical):
+            Path("CHANGELOG.md").write_text(prefix + replacement)
+            self.head = os.environ["GITHUB_SHA"] = self.land()
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(
+                    ValueError, "published section|duplicate section"):
+                release.plan("", workflow=True)
+        self.assertFalse(self.writes)
+
+    def test_automatic_release_cannot_replay_promoted_notes(self):
+        self.prepare()
+        release.publish()
+        Path("Cargo.toml").write_text('[workspace.package]\nversion = "1.5.0"\n')
+        for heading in ("", "## Unreleased\n\n"):
+            Path("CHANGELOG.md").write_text(f"# Changes\n\n{heading}## 1.5.0\n\n- New work.\n")
+            self.head = os.environ["GITHUB_SHA"] = self.land()
+            with self.subTest(heading=heading), self.assertRaisesRegex(ValueError, "requires new Unreleased"):
+                release.plan("", workflow=True)
+        self.assertEqual(list(self.tags), ["v1.4.0"])
+
     def test_validation_never_writes_even_on_main_or_a_tag(self):
         os.environ["RELEASE_ACTION"] = "validate"
         self.prepare()
