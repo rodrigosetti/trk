@@ -314,6 +314,102 @@ fn mismatches_never_receive_a_stop_or_disclose_peer_content() {
 }
 
 #[test]
+fn terminal_stop_does_not_open_replaced_storage_or_stop_a_new_instance() {
+    for restarted in [false, true] {
+        let e = Fixture::new();
+        let (mut server, _) = serve(&e);
+        let hello = local(&e, "server");
+        e.trk(&e.root, &["server", "stop"]);
+        assert!(server.0.wait().unwrap().success());
+
+        let home = e.root.join("tracker");
+        if !restarted {
+            for suffix in ["", "-wal", "-shm"] {
+                let old = home.join(format!("trk.db{suffix}"));
+                if old.exists() {
+                    fs::rename(old, home.join(format!("retired.db{suffix}"))).unwrap();
+                }
+            }
+            let replacement = rusqlite::Connection::open(home.join("trk.db")).unwrap();
+            replacement
+                .execute_batch("PRAGMA journal_mode = WAL; PRAGMA user_version = 999; CREATE TABLE private_data (id INTEGER);")
+                .unwrap();
+        }
+
+        let dir = home.join("server");
+        let alias = tempfile::tempdir_in(".").unwrap();
+        symlink(&dir, alias.path().join("s")).unwrap();
+        let path = alias
+            .path()
+            .strip_prefix(std::env::current_dir().unwrap())
+            .unwrap_or(alias.path())
+            .join("s/api.sock");
+        let listener = UnixListener::bind(path).unwrap();
+        let lock = fs::File::open(&dir).unwrap();
+        lock.try_lock().unwrap();
+
+        let child = e
+            .command(env!("CARGO_BIN_EXE_trk"), &e.root)
+            .args(["--format", "pretty", "server", "stop"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let exchange = |expected: &str, body: &Value| {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut headers).unwrap(), 0);
+            }
+            assert!(headers.starts_with(expected), "{headers}");
+            if expected.starts_with("POST") {
+                assert!(headers.contains(&format!("If-Match: {}\r\n", hello["instance"])));
+            } else if !restarted {
+                assert!(!home.join("trk.db-wal").exists());
+                assert!(!home.join("trk.db-shm").exists());
+            }
+            write!(stream.get_mut(), "HTTP/1.0 200 OK\r\n\r\n{body}").unwrap();
+        };
+        exchange("GET /api/v1/server ", &hello);
+        exchange("POST /api/v1/server/stop ", &hello["instance"]);
+        let mut next = hello.clone();
+        if restarted {
+            next["instance"] = json!(uuid::Uuid::new_v4());
+        } else {
+            next["shutdown"] =
+                json!({"pid":1,"force":false,"requests":0,"jobs":0,"worker":null,"gates":[]});
+        }
+        exchange("GET /api/v1/server ", &next);
+        if !restarted {
+            drop(lock);
+        }
+        let output = child.wait_with_output().unwrap();
+        if restarted {
+            assert!(!output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, [] as [u8; 0]);
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                stderr.contains("server instance changed during shutdown"),
+                "{stderr}"
+            );
+            listener.set_nonblocking(true).unwrap();
+            assert!(
+                matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        } else {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, b"Server stopped\n");
+            assert!(!home.join("trk.db-wal").exists());
+            assert!(!home.join("trk.db-shm").exists());
+        }
+    }
+}
+
+#[test]
 fn offline_maintenance_and_version_errors_do_not_boot_or_migrate() {
     let e = Fixture::new();
     let home = e.root.join("tracker");

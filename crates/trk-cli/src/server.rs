@@ -225,10 +225,9 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: &ServerCmd) -> Result<
         "automation": automation
     });
     if let Some(progress) = shutdown {
-        let work = client::DrainWork::sample(home, progress);
         let _ = write!(
             text,
-            "\nServer {}: {work}",
+            "\nServer {}: {progress}",
             if progress.force {
                 "interrupting checks"
             } else {
@@ -237,7 +236,7 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: &ServerCmd) -> Result<
         );
         data["shutdown"] = json!({
             "force": progress.force, "requests": progress.requests, "store_jobs": progress.jobs,
-            "worker": progress.worker, "gates": work.gates,
+            "worker": progress.worker, "gates": progress.gates,
         });
     }
     Ok(Out::Text(text, data))

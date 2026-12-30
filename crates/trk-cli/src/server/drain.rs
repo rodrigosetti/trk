@@ -21,7 +21,7 @@ pub(super) const IDENTITY: &str = "/api/v1/server";
 pub(super) const STOP: &str = "/api/v1/server/stop";
 pub(super) const FORCE: &str = "/api/v1/server/stop/force";
 pub(super) const CONTINUATION_HEADER: &str = "Trk-Continuation";
-pub(super) const CONTINUATION_ENV: &str = "_TRK_SERVER_CONTINUATION";
+pub(crate) const CONTINUATION_ENV: &str = "_TRK_SERVER_CONTINUATION";
 
 struct LauncherScope {
     drain: Drain,
@@ -52,6 +52,7 @@ struct StateInner {
     requests: AtomicUsize,
     jobs: AtomicUsize,
     worker: Mutex<Option<String>>,
+    gates: Mutex<Option<Vec<String>>>,
     gate_reservation: tokio::sync::Mutex<()>,
     continuations: Mutex<HashMap<Uuid, watch::Receiver<bool>>>,
 }
@@ -63,6 +64,30 @@ pub(super) struct Progress {
     pub requests: usize,
     pub jobs: usize,
     pub worker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gates: Option<Vec<String>>,
+}
+
+impl std::fmt::Display for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(gates) = &self.gates {
+            write!(f, "{} active gate(s)", gates.len())?;
+            for (i, gate) in gates.iter().enumerate() {
+                write!(f, "{}{gate}", if i == 0 { ": " } else { ", " })?;
+            }
+        } else {
+            f.write_str("active gates unavailable")?;
+        }
+        write!(
+            f,
+            "; {} request(s), {} store job(s)",
+            self.requests, self.jobs
+        )?;
+        if let Some(worker) = &self.worker {
+            write!(f, "; worker {worker} (admission)")?;
+        }
+        Ok(())
+    }
 }
 
 impl Drain {
@@ -73,6 +98,7 @@ impl Drain {
             requests: AtomicUsize::new(0),
             jobs: AtomicUsize::new(0),
             worker: Mutex::new(None),
+            gates: Mutex::new(Some(Vec::new())),
             gate_reservation: tokio::sync::Mutex::new(()),
             continuations: Mutex::new(HashMap::new()),
         }))
@@ -221,12 +247,26 @@ impl Drain {
         (!*stopping).then(|| self.job())
     }
 
+    pub(crate) fn set_gates(&self, gates: Option<Vec<String>>) {
+        *self
+            .0
+            .gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = gates;
+    }
+
     pub(super) fn progress(&self) -> Progress {
         Progress {
             pid: std::process::id(),
             force: self.0.interrupt.load(Ordering::Relaxed) != 0,
             requests: self.0.requests.load(Ordering::Relaxed),
             jobs: self.0.jobs.load(Ordering::Relaxed),
+            gates: self
+                .0
+                .gates
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
             worker: self
                 .0
                 .worker

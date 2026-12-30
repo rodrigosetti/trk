@@ -276,6 +276,7 @@ pub(crate) fn supervise(global: &Global, issue: &str, actor: &str, argv: &[Strin
 
     let mut signals = Signals::register()?;
     let mut child = Command::new(&argv[0]);
+    child.env_remove(crate::server::drain::CONTINUATION_ENV);
     crate::env::clear_git_context(&mut child);
     let mut child = match child.args(&argv[1..]).spawn() {
         Ok(child) => child,

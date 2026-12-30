@@ -1655,6 +1655,81 @@ fn server_shutdown_finishes_admitted_launch_and_preserves_worker_intent() {
 }
 
 #[test]
+fn worker_launch_during_drain_does_not_extend_admission_to_its_session() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let issue = e.create(&["Admitted session", "--type", "bug"]);
+    e.ok(&["server", "stop"]);
+
+    let entered = e.repo().join("launch-entered");
+    let release = e.repo().join("launch-release");
+    let host = e.repo().join("host-read.json");
+    let session = e.repo().join("session-read.json");
+    let binary = assert_cmd::cargo::cargo_bin("trk");
+    e.configure(|config| {
+        config["harnesses"]["omp"]["args"] = toml::Value::try_from(json!([
+            "-ec",
+            r#"test "$TRK_DRAIN_FIXTURE" = retained; "$1" --json show "$TRK_ISSUE" > "$2" || :"#,
+            "worker-harness",
+            binary,
+            session,
+        ]))
+        .unwrap();
+    });
+    // Make both tracking reads while this launcher is still admitted. The
+    // first is a launcher dependency, the second belongs to the new session.
+    launcher_argv(
+        &e,
+        "start",
+        &[
+            "sh",
+            "-ec",
+            r#": > "$2"; n=0; while [ ! -f "$3" ]; do n=$((n+1)); [ "$n" -lt 500 ] || exit 1; sleep 0.02; done
+"$4" --json show "$5" > "$6"
+TRK_DRAIN_FIXTURE=retained sh -c "$1""#,
+            "worker-launcher",
+            "{shell_command}",
+            entered.to_str().unwrap(),
+            release.to_str().unwrap(),
+            binary.to_str().unwrap(),
+            &issue,
+            host.to_str().unwrap(),
+        ],
+    );
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_worker_enabled("bugs", true)
+        })
+        .unwrap();
+    e.ok(&["server", "start"]);
+    check_wait_until("worker launcher to enter", || entered.exists());
+
+    let mut stopping = CheckRunner::spawn_command(&e, {
+        let mut command = e.std_cmd();
+        command
+            .args(["--json", "server", "stop"])
+            .stdout(Stdio::null());
+        command
+    });
+    check_wait_until("server draining the admitted worker", || {
+        e.ok(&["server", "status"])["shutdown"]["worker"] == "bugs"
+    });
+    assert!(stopping.child.try_wait().unwrap().is_none());
+    std::fs::write(release, "").unwrap();
+    assert!(stopping.wait().success());
+
+    let read = |path| -> Value { serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap() };
+    let host = read(host);
+    assert_eq!(host["ok"], true, "{host:#}");
+    assert_eq!(host["data"]["id"], issue, "{host:#}");
+    let session = read(session);
+    assert_eq!(session["ok"], false, "{session:#}");
+    assert_eq!(session["error"]["code"], "busy", "{session:#}");
+}
+
+#[test]
 fn queue_only_never_admits_workers_and_worker_only_never_checks_conditions() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");

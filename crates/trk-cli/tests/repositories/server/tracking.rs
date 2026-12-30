@@ -749,6 +749,63 @@ fn worker_start_rechecks_drain_after_saving_intent() {
 }
 
 #[test]
+fn cold_worker_start_does_not_report_a_retired_listener_pid() {
+    let e = Fixture::new();
+    worker_catalog(&e, &[], 1);
+    let server = e.root.join("tracker/server");
+    fs::create_dir(&server).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+    let start_lock = fs::File::create(server.join("start.lock")).unwrap();
+    fs::set_permissions(server.join("start.lock"), fs::Permissions::from_mode(0o600)).unwrap();
+    start_lock.lock().unwrap();
+
+    let start = e
+        .cli(&e.root)
+        .args(["worker", "start", "default"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let control = e.root.join("tracker/queue-control.lock");
+    until_shutdown(&mut || match fs::File::open(&control) {
+        Ok(file) => match file.try_lock_shared() {
+            Ok(()) => false,
+            Err(fs::TryLockError::WouldBlock) => true,
+            Err(e) => panic!("{e}"),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => panic!("{e}"),
+    });
+    // The cold executor has reserved the dispatch and taken the control lock.
+    // Prevent it from saving intent until its newly started listener retires.
+    let writer = rusqlite::Connection::open(e.root.join("tracker/trk.db")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    start_lock.unlock().unwrap();
+    until_shutdown(&mut || e.trk(&e.root, &["server", "status"])["running"] == true);
+    // Only the cold worker can have started this listener. Its release of
+    // start.lock proves it finished negotiating with that exact instance.
+    until_shutdown(&mut || match start_lock.try_lock() {
+        Ok(()) => true,
+        Err(fs::TryLockError::WouldBlock) => false,
+        Err(e) => panic!("{e}"),
+    });
+    drop(start_lock);
+    assert_eq!(
+        e.trk(&e.root, &["server", "stop"]),
+        json!({"running": false})
+    );
+    let (_replacement, origin) = serve(&e);
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    let receipt = data(&start.wait_with_output().unwrap());
+    assert_eq!(receipt["workers"][0]["enabled"], true);
+    assert_eq!(receipt["deferred"], true);
+    assert_eq!(receipt["supervisor_pid"], Value::Null);
+    let status = e.trk(&e.root, &["server", "status"]);
+    assert_eq!(status["origin"], origin);
+    assert_eq!(status["automation"]["workers_enabled"], 1);
+}
+
+#[test]
 fn private_busy_is_not_always_a_shutdown() {
     let e = writes::setup();
     let (_server, _) = serve(&e);

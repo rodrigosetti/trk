@@ -1243,6 +1243,7 @@ fn server_shutdown_drains_parallel_gates_and_requests_without_refill() {
     assert_eq!(status["running"], true);
     assert_eq!(status["automation"]["queue"]["enabled"], true);
     assert_eq!(status["shutdown"]["force"], false);
+    assert_eq!(status["shutdown"]["gates"].as_array().unwrap().len(), 2);
     let (code, rejected) = e.run(&["note", &issue, "must not enter"]);
     assert_ne!(code, 0);
     assert_eq!(rejected["error"]["code"], "busy");

@@ -271,7 +271,7 @@ pub(crate) fn start_runner(
     actor: &str,
     in_server: bool,
 ) -> Result<Out> {
-    use crate::server::workers;
+    use crate::server::workers::{self, ListenerState};
     let home = &env.loc.home.dir;
     let draining_owner = || {
         if in_server {
@@ -323,18 +323,24 @@ pub(crate) fn start_runner(
         return Ok(deferred());
     }
     bound_log(home)?;
-    if !in_server {
-        workers::ensure(env)?;
-    }
-    let mut owner = match workers::health(home)? {
-        workers::Health::Running(owner) => owner,
-        workers::Health::Conflict => return Err(Error::new(Code::Busy, workers::CONFLICT)),
-        workers::Health::Down => {
-            return Err(Error::new(
-                Code::InvalidState,
-                "local scheduler unavailable",
-            ));
+    let (mut owner, listener) = if in_server {
+        let owner = match workers::health(home)? {
+            workers::Health::Running(owner) => owner,
+            workers::Health::Conflict => return Err(Error::new(Code::Busy, workers::CONFLICT)),
+            workers::Health::Down => {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "local scheduler unavailable",
+                ));
+            }
+        };
+        (owner, None)
+    } else {
+        let (owner, listener) = workers::ensure(env)?;
+        if listener.state(env)? != ListenerState::Running {
+            return Ok(deferred());
         }
+        (owner, Some(listener))
     };
     // A pre-cutover queue-only supervisor used this second fence. Never
     // overwrite its registration, even with a stale heartbeat.
@@ -348,6 +354,9 @@ pub(crate) fn start_runner(
     store.write(actor, false, |c| c.set_queue_supervisor(Some(&owner)))?;
     drop(fence);
     let deadline = Instant::now() + START_TIMEOUT;
+    let matches_owner = |s: &trk_core::queue::QueueSupervisor| {
+        s.pid == owner.pid && s.started_at == owner.started_at && s.host == owner.host
+    };
     loop {
         // The public runner snapshot can show a concurrent one-shot instead
         // of the watcher. Only acknowledge this coordinator's registration.
@@ -362,14 +371,29 @@ pub(crate) fn start_runner(
                 c.queue_failure()?,
             ))
         })?;
-        let still_owned =
-            supervisor.is_some_and(|s| s.pid == owner.pid && s.started_at == owner.started_at);
+        let still_owned = supervisor.as_ref().is_some_and(matches_owner);
         if !still_owned
             || pid.is_some()
             || failure.is_some_and(|f| f.next_retry_at.is_some())
             || Instant::now() >= deadline
         {
-            if draining_owner()? == Some(owner.pid) {
+            if let Some(listener) = &listener {
+                match listener.state(env)? {
+                    ListenerState::Running => (),
+                    ListenerState::Draining => return Ok(deferred()),
+                    ListenerState::Retired => {
+                        // The old listener may have exited before consuming our
+                        // handoff. Clear only its registration, not a successor's.
+                        store.write(actor, false, |c| {
+                            if c.queue_registration()?.as_ref().is_some_and(matches_owner) {
+                                c.set_queue_supervisor(None)?;
+                            }
+                            Ok(())
+                        })?;
+                        return Ok(deferred());
+                    }
+                }
+            } else if draining_owner()? == Some(owner.pid) {
                 return Ok(deferred());
             }
             if !still_owned {

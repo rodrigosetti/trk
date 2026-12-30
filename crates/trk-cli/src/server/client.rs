@@ -551,7 +551,6 @@ impl Client {
         };
         client.transition = None;
 
-        let store = show_progress.then(|| progress_store(home)).flatten();
         let mut last_seen = Instant::now();
         let mut last_update = started;
         let mut previous = None;
@@ -569,18 +568,16 @@ impl Client {
                 Err(e) => return Err(e.into()),
             };
             if let Some(hello) = hello {
-                // Another instance cannot bind until this one releases its
-                // lock. Never send a control request to the replacement.
                 if hello.instance != *id {
-                    return Ok(());
+                    return Err(Error::new(Code::Busy, "server instance changed during shutdown")
+                        .with_hint("No stop request was sent to the replacement. Inspect `trk server status`."));
                 }
                 last_seen = Instant::now();
                 if hello.shutdown.as_ref().is_some_and(|p| !force || p.force) {
                     unconfirmed = None;
                 }
-                if show_progress && let Some(progress) = &hello.shutdown {
-                    let work = DrainWork::read(store.as_ref(), progress);
-                    let changed = previous.as_ref() != Some(&work);
+                if show_progress && let Some(progress) = hello.shutdown {
+                    let changed = previous.as_ref() != Some(&progress);
                     if changed || last_update.elapsed() >= STOP_UPDATE {
                         let mut stderr = std::io::stderr().lock();
                         if previous.is_none() && !progress.force {
@@ -596,10 +593,13 @@ impl Client {
                         } else {
                             "Still waiting for server drain"
                         };
-                        let _ =
-                            writeln!(stderr, "{phase} ({}s): {work}", started.elapsed().as_secs());
+                        let _ = writeln!(
+                            stderr,
+                            "{phase} ({}s): {progress}",
+                            started.elapsed().as_secs()
+                        );
                         last_update = Instant::now();
-                        previous = Some(work);
+                        previous = Some(progress);
                     }
                 }
             }
@@ -624,60 +624,6 @@ fn closing(error: &std::io::Error) -> bool {
         error.kind(),
         ErrorKind::NotFound | ErrorKind::ConnectionRefused
     )
-}
-
-#[derive(Eq, PartialEq)]
-pub(super) struct DrainWork {
-    progress: super::drain::Progress,
-    pub gates: Option<Vec<String>>,
-}
-
-impl DrainWork {
-    pub(super) fn sample(home: &TrackerHome, progress: &super::drain::Progress) -> Self {
-        Self::read(progress_store(home).as_ref(), progress)
-    }
-
-    fn read(store: Option<&trk_core::Store>, progress: &super::drain::Progress) -> Self {
-        let gates = store.and_then(|store| {
-            store
-                .read(None, |c| {
-                    crate::check::lifecycle::active_gates(c, |pid, host, _| {
-                        pid == i64::from(progress.pid) && host == trk_core::system::hostname()
-                    })
-                })
-                .ok()
-        });
-        Self {
-            progress: progress.clone(),
-            gates,
-        }
-    }
-}
-
-fn progress_store(home: &TrackerHome) -> Option<trk_core::Store> {
-    trk_core::Store::open_read_only(&home.db, trk_core::StoreOpts::default()).ok()
-}
-
-impl std::fmt::Display for DrainWork {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(gates) = &self.gates {
-            write!(f, "{} active gate(s)", gates.len())?;
-            if !gates.is_empty() {
-                write!(f, ": {}", gates.join(", "))?;
-            }
-        } else {
-            f.write_str("active gates unavailable")?;
-        }
-        write!(
-            f,
-            "; {} request(s), {} store job(s)",
-            self.progress.requests, self.progress.jobs
-        )?;
-        if let Some(worker) = &self.progress.worker {
-            write!(f, "; worker {worker} (admission)")?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

@@ -108,6 +108,8 @@ fn rex_start(
         "TRK_RUN_ID".into(),
         "-u".into(),
         "TRK_AUTHORITY_GENERATION".into(),
+        "-u".into(),
+        crate::server::drain::CONTINUATION_ENV.into(),
         format!("TRK_RUN_ID={}", run.id),
         trk_bin(),
         "session".into(),

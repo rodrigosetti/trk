@@ -211,10 +211,12 @@ elif 'call' in args:
         options = payload['layout']['block']['options']
         assert options['shell'] == 'none'
         command = options['command']
-        assert command[:5] == ['env', '-u', 'TRK_RUN_ID', '-u', 'TRK_AUTHORITY_GENERATION']
-        assert command[5] == 'TRK_RUN_ID=' + options['env']['TRK_RUN_ID']
-        assert command[7:9] == ['session', 'supervise']
+        assert command[:7] == ['env', '-u', 'TRK_RUN_ID', '-u', 'TRK_AUTHORITY_GENERATION',
+                               '-u', '_TRK_SERVER_CONTINUATION']
+        assert command[7] == 'TRK_RUN_ID=' + options['env']['TRK_RUN_ID']
+        assert command[9:11] == ['session', 'supervise']
         assert 'TRK_AUTHORITY_GENERATION' not in options['env']
+        assert '_TRK_SERVER_CONTINUATION' not in options['env']
         assert payload['idempotency_key'] == options['env']['TRK_RUN_ID']
         block = ident('block')
         reply = {'window_id': ident('window'), 'block_ids': [block], 'revision': 1}

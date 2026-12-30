@@ -403,8 +403,11 @@ after editing the configured user; tracking and pairing still require the matchi
 user or a restart. Progress goes to stderr in pretty mode or
 when stderr is a terminal, including when stdout is captured as JSON. JSON
 stdout contains only the final receipt with `{"running":false}` on success.
-Stop does not change intent, stop launched sessions, upgrade storage or
-install anything. Check the outcome of a disconnected write before retrying.
+If stop observes a replacement instance, it returns `busy` without stopping it.
+Gate progress comes from the draining owner; the stop client does not open
+the database to display it. Stop does not change intent, stop launched sessions,
+upgrade storage or install anything. Check the outcome of a disconnected write
+before retrying.
 
 Before pairing, the CLI checks the private server's binary version, protocol,
 console generation, installation and database identities and versions, and

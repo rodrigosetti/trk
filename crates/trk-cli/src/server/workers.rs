@@ -72,12 +72,12 @@ fn observed_health(home: &Path, draining_owner: Option<i64>) -> Result<Health> {
 }
 
 pub(crate) fn require(home: &Path) -> Result<i64> {
-    require_observation(home, None)
+    Ok(require_observation(home, None)?.pid)
 }
 
-fn require_observation(home: &Path, draining_owner: Option<i64>) -> Result<i64> {
+fn require_observation(home: &Path, draining_owner: Option<i64>) -> Result<QueueSupervisor> {
     match observed_health(home, draining_owner)? {
-        Health::Running(owner) => Ok(owner.pid),
+        Health::Running(owner) => Ok(owner),
         Health::Conflict => Err(Error::new(Code::Busy, CONFLICT)),
         Health::Down => Err(Error::new(Code::InvalidState, "worker coordinator unavailable")
             .with_hint("Inspect `trk server status` and `trk server logs` before restarting the local server.")),
@@ -94,27 +94,52 @@ pub(crate) fn draining_owner(env: &Env) -> Result<Option<i64>> {
         .map(|shutdown| i64::from(shutdown.pid)))
 }
 
-pub(crate) fn ensure(env: &Env) -> Result<i64> {
-    if let Some(owner) = super::tracking::executor_owner() {
+pub(crate) struct ListenerInstance(String);
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum ListenerState {
+    Running,
+    Draining,
+    Retired,
+}
+
+impl ListenerInstance {
+    pub(crate) fn state(&self, env: &Env) -> Result<ListenerState> {
+        // Observe only; a replacement can never take over this startup.
+        Ok(match Client::status(env)? {
+            Some(client) if client.hello.instance == self.0 => {
+                if client.hello.shutdown.is_some() {
+                    ListenerState::Draining
+                } else {
+                    ListenerState::Running
+                }
+            }
+            _ => ListenerState::Retired,
+        })
+    }
+}
+
+pub(crate) fn ensure(env: &Env) -> Result<(QueueSupervisor, ListenerInstance)> {
+    let executor = super::tracking::executor_owner();
+    let client = if executor.is_some() {
         // This child has verified its executor parent. A start that was
         // admitted there can save intent, but cannot start a replacement.
-        let client = Client::status(env)?
-            .ok_or_else(|| super::client::incompatible("executor owner exited"))?;
-        // An admitted probe can stall the heartbeat. During verified drain,
-        // accept a stale observation only from the same still-locked owner.
-        let draining_owner = client
-            .hello
-            .shutdown
-            .filter(|shutdown| shutdown.pid == owner)
-            .map(|shutdown| i64::from(shutdown.pid));
-        let pid = require_observation(&env.loc.home.dir, draining_owner)?;
-        if pid != i64::from(owner) {
-            return Err(super::client::incompatible("executor owner changed"));
-        }
-        return Ok(pid);
+        Client::status(env)?.ok_or_else(|| super::client::incompatible("executor owner exited"))?
+    } else {
+        Client::ensure(env, Mode::Local)?
+    };
+    // An admitted probe can stall the heartbeat. During verified drain,
+    // accept a stale observation only from the same still-locked owner.
+    let draining_owner = client
+        .hello
+        .shutdown
+        .filter(|shutdown| Some(shutdown.pid) == executor)
+        .map(|shutdown| i64::from(shutdown.pid));
+    let owner = require_observation(&env.loc.home.dir, draining_owner)?;
+    if executor.is_some_and(|pid| owner.pid != i64::from(pid)) {
+        return Err(super::client::incompatible("executor owner changed"));
     }
-    let _client = Client::ensure(env, Mode::Local)?;
-    require(&env.loc.home.dir)
+    Ok((owner, ListenerInstance(client.hello.instance)))
 }
 
 fn next_heartbeat() -> Instant {

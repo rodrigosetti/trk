@@ -22,6 +22,8 @@ use trk_core::run::RunRecord;
 use trk_core::worker::WorkerAttempt;
 use uuid::Uuid;
 
+use crate::server::drain::CONTINUATION_ENV;
+
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     let mut evaluated = 0;
     let selected = launcher::select(
@@ -53,11 +55,16 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
 }
 
 fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String {
+    // The host launcher can finish admitted work during a drain; its new
+    // session has independent intake, even before the launcher returns.
     let mut shell = format!(
-        "cd {} && exec env -u TRK_RUN_ID -u TRK_AUTHORITY_GENERATION",
+        "cd {} && exec env -u TRK_RUN_ID -u TRK_AUTHORITY_GENERATION -u {CONTINUATION_ENV}",
         harness::sh_quote(&plan.workspace.cwd.to_string_lossy())
     );
     for (key, value) in &plan.execution.env {
+        if key == CONTINUATION_ENV {
+            continue;
+        }
         shell.push(' ');
         shell.push_str(key);
         shell.push('=');

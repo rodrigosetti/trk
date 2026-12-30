@@ -933,7 +933,10 @@ fn terminal_env<'a>(
         .filter(|(key, _)| {
             !matches!(
                 key.as_str(),
-                "REX_BLOCK" | "REX_SERVER" | "TRK_AUTHORITY_GENERATION"
+                "REX_BLOCK"
+                    | "REX_SERVER"
+                    | "TRK_AUTHORITY_GENERATION"
+                    | crate::server::drain::CONTINUATION_ENV
             )
         })
         .map(|(key, value)| (key.as_str(), value.as_str()))
