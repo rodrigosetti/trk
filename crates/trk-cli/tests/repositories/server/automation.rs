@@ -100,6 +100,52 @@ fn automation_rejects_agents_stale_reviews_and_path_or_command_inputs() {
 }
 
 #[test]
+fn worker_pause_requires_review_of_current_owner_phase() {
+    let e = setup();
+    configure(&e, "\n[workers.review]\nquery='type=change'\nslots=1\n");
+    // Let the test advance the isolated reservation without a dispatcher.
+    let legacy = fs::File::create(e.root.join("tracker/queue-supervisor.lock")).unwrap();
+    legacy.try_lock().unwrap();
+    let mut store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    store
+        .write(OWNER, false, |c| c.set_worker_enabled("review", true))
+        .unwrap();
+    let attempt = store
+        .write(AGENT, false, |c| {
+            let attempt = c
+                .reserve_worker("review", 1, "00001", ClaimOpts::default())?
+                .unwrap();
+            c.worker_phase(&attempt.id, "launching")?;
+            Ok(attempt)
+        })
+        .unwrap();
+
+    let (_server, origin) = serve(&e);
+    let owner = human(&e, &origin);
+    let worker = || read(&e, &owner)["workers"][0].clone();
+    let mut pause = json!({"confirmed":true,"revision":worker()["revision"],"control":{"pause_worker":{"worker":"review"}}});
+    store
+        .write(AGENT, false, |c| c.worker_phase(&attempt.id, "started"))
+        .unwrap();
+    assert_eq!(
+        action(&e, &owner, &key(), &pause, 409)["error"]["code"],
+        "stale_issue"
+    );
+    let current = worker();
+    assert_eq!(current["enabled"], true);
+    assert_eq!(current["owners"][0]["phase"], "started");
+    pause["revision"] = current["revision"].clone();
+    assert_eq!(action(&e, &owner, &key(), &pause, 200)["outcome"], "paused");
+    let paused = worker();
+    assert_eq!(paused["enabled"], false);
+    assert_eq!(paused["owners"], current["owners"]);
+}
+
+#[test]
 fn confirmed_queue_control_uses_the_local_listener_and_does_not_stop_it() {
     let e = setup();
     let (server, origin) = serve(&e);

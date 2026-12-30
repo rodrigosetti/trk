@@ -4,8 +4,7 @@
 
 - Routine GitHub CI runs on Linux only. Validate both native release archives with a manual run; only a `v*` tag push can publish them after both trials and assembly succeed.
 - Attended source upgrades from SQLite 30 to 31 no longer mistake the installer's own status check for database changes. The installer still refuses to restart if verified files change before restart.
-- Issue mutations print a one-line outcome receipt by default. Use `--full`
-  for issue details; read commands and JSON output are unchanged.
+- Native release rehearsals wait for the dashboard to show the new worker slot owner before testing Pause. A normal slot handoff no longer fails the rehearsal with a stale review.
 
 ## 1.0.0
 
