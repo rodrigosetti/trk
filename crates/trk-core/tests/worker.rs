@@ -695,6 +695,102 @@ fn condition_wake_retains_identity_and_failed_wake_delivery_ends_it() {
 }
 
 #[test]
+fn late_launcher_reply_after_exit_only_binds_the_exact_wait() {
+    for superseded in [false, true] {
+        let (dir, mut store) = setup();
+        let issue = create(&mut store);
+        let attempt = reserve(&mut store, &issue);
+        store
+            .write(OWNER, false, |c| c.begin_worker_launch(&attempt.id))
+            .unwrap();
+        wait(&mut store, &issue, None);
+        let wait_id = store
+            .write(HUMAN, false, |c| {
+                let claim = c.session_claim(&issue)?.unwrap();
+                let wait = c.accepted_wait(&issue)?.unwrap();
+                assert!(c.defer_human_resume(&claim, &wait.wait_id, "Proceed", false, true)?);
+                Ok(wait.wait_id)
+            })
+            .unwrap();
+        store
+            .write(OWNER, false, |c| c.worker_session_ended())
+            .unwrap();
+        let mut reopened = Store::open(&dir.path().join("trk.db"), store.opts.clone()).unwrap();
+        drop(store);
+        reopened
+            .read(None, |c| {
+                assert_eq!(c.worker_occupied("bugs")?, 0);
+                assert!(c.next_resumption()?.is_none());
+                assert_eq!(
+                    c.run_record(&attempt.run_id)?.terminal,
+                    c.session_claim(&issue)?.unwrap().terminal
+                );
+                Ok(())
+            })
+            .unwrap();
+        if superseded {
+            reopened
+                .write(HUMAN, false, |c| c.reopen(&issue, None))
+                .unwrap();
+            reopened
+                .write(OTHER, false, |c| {
+                    c.reserve_worker(
+                        "bugs",
+                        1,
+                        &issue,
+                        ClaimOpts {
+                            terminal: Some("new-terminal".into()),
+                            ..Default::default()
+                        },
+                    )?
+                    .unwrap();
+                    c.wait(
+                        &issue,
+                        WaitOpts {
+                            reason: Some("New decision".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+        }
+        assert!(
+            reopened
+                .write(OTHER, false, |c| c
+                    .finish_worker_launch(&attempt.id, "foreign"))
+                .is_err()
+        );
+        reopened
+            .write(OWNER, false, |c| {
+                c.finish_worker_launch(&attempt.id, "actual")
+            })
+            .unwrap();
+        reopened
+            .read(None, |c| {
+                let run = c.run_record(&attempt.run_id)?;
+                assert_eq!(run.outcome.as_deref(), Some("session_ended"));
+                assert!(c.active_claim(&issue)?.is_none());
+                let current = c.accepted_wait(&issue)?.unwrap();
+                let claim = c.session_claim(&issue)?.unwrap();
+                assert!(claim.matches_waiting_session(current.original_claim.as_ref().unwrap()));
+                if superseded {
+                    assert_ne!(current.wait_id, wait_id);
+                    assert_eq!(claim.terminal.as_deref(), Some("new-terminal"));
+                    assert!(c.resumption(&issue)?.is_none());
+                } else {
+                    assert_eq!(current.wait_id, wait_id);
+                    assert_eq!(claim.terminal.as_deref(), Some("actual"));
+                    assert_eq!(run.terminal, claim.terminal);
+                    assert_eq!(c.next_resumption()?.unwrap().wait_id, wait_id);
+                    assert_eq!(c.worker_occupied("bugs")?, 0);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[test]
 fn waiting_session_exit_frees_only_its_own_capacity_without_opening_the_issue() {
     let (_dir, mut store) = setup();
     let issue = create(&mut store);

@@ -825,6 +825,12 @@ A later real tick can recover a dead local reservation that never reached launch
 Dry-run does not perform this recovery. `trk reap` skips both reserved and launching
 attempts: an absent prelaunch terminal does not establish that dispatch is safe.
 
+The recorded terminal name can be a proposal until the launcher replies.
+Even if the harness has already waited and exited, a late reply identifies
+the original terminal for a liveness check, not a new grant of authority.
+If the launcher disappears without an address, the proposed name alone
+does not authorize a replacement or terminal cleanup.
+
 A crash or failure after launcher invocation is **uncertain**, not permission to
 retry. Such an attempt keeps its slot and claim, including past normal claim
 lease expiry, until its outcome is resolved; unknown liveness is not evidence of

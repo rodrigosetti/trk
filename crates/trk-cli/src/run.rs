@@ -1056,6 +1056,9 @@ pub(crate) fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Ou
                     "run does not belong to the requested issue",
                 ));
             }
+            if record.worker.is_some() && c.worker_route_unconfirmed(run_id)? {
+                return Err(unavailable_session(&id));
+            }
             Ok((id, record))
         })?;
         let launcher = env
@@ -1120,7 +1123,12 @@ pub(crate) fn send_to(env: &Env, id: &str, claim: Claim, l: &Launcher, text: &st
     let actor = env.actor()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     let execution = store.write(actor, false, |c| {
-        if c.worker_route_pending(&claim)?
+        if claim
+            .run_id
+            .as_deref()
+            .map(|run| c.worker_route_unconfirmed(run))
+            .transpose()?
+            .unwrap_or(false)
             || c.session_claim(id)?.is_none_or(|current| {
                 current.id != claim.id
                     || current.run_id != claim.run_id

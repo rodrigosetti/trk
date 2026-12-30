@@ -565,15 +565,38 @@ impl Ctx<'_> {
     /// # Errors
     /// Refuses a foreign, retired or invalid launch admission.
     pub fn begin_worker_launch(&self, id: &str) -> Result<bool> {
-        if !self.worker_phase(id, "launching")? {
+        let attempt = self.worker_attempt(id)?;
+        if attempt.phase != "reserved" || !self.worker_phase(id, "launching")? {
             return Ok(false);
         }
-        self.conn.execute(
-            "UPDATE run SET terminal = NULL WHERE id =
-                (SELECT run_id FROM worker_attempt WHERE id = ?1 AND phase = 'launching')",
-            [id],
-        )?;
+        // Keep the owner pair intact even if startup fails. Rex has no
+        // proposed terminal and binds its own address during registration.
+        if self.run_record(&attempt.run_id)?.terminal.is_some() {
+            self.event(
+                Some(&attempt.issue),
+                "set",
+                json!({"worker_route": attempt.run_id, "pending": true}),
+            )?;
+        }
         Ok(true)
+    }
+
+    /// Whether an external worker launcher has yet to supply a usable address.
+    /// Startup confirmation by the child does not confirm the parent's route.
+    ///
+    /// # Errors
+    /// Propagates failures reading the launch journal.
+    pub fn worker_route_unconfirmed(&self, run: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT coalesce((SELECT json_extract(e.payload,'$.pending')
+             FROM run r JOIN event e ON e.issue_id=r.issue_id AND e.actor=r.actor
+             WHERE r.id=?1 AND r.worker IS NOT NULL AND e.op='set'
+               AND json_extract(e.payload,'$.worker_route')=r.id
+             ORDER BY e.seq DESC LIMIT 1), 0)",
+            )?
+            .query_row([run], |row| row.get(0))?)
     }
 
     /// Complete the exact launch even if the session has since waited or
@@ -583,21 +606,44 @@ impl Ctx<'_> {
     /// Rejects a stale owner, changed route or mismatched accepted wait.
     pub fn finish_worker_launch(&self, id: &str, terminal: &str) -> Result<()> {
         let attempt = self.worker_attempt(id)?;
-        if attempt.phase == "ended" {
-            return Ok(());
-        }
         let stale = || Error::new(Code::InvalidState, "worker launch identity changed");
-        let claim = self.session_claim(&attempt.issue)?.ok_or_else(stale)?;
+        let ended = attempt.phase == "ended";
+        let run = self.run_record(&attempt.run_id)?;
         if attempt.actor != self.actor_str()?
-            || claim.actor != attempt.actor
-            || claim.id != attempt.claim
-            || claim.run_id.as_deref() != Some(&attempt.run_id)
-            || !self.run_claim_current(&claim)?
-            || self.run_record(&attempt.run_id)?.terminal.is_some()
+            || run.actor != attempt.actor
+            || run.issue_id.as_str() != attempt.issue
+            || run.worker.as_deref() != Some(&attempt.worker)
+            || self.opts.run_authority.as_ref().is_some_and(|a| {
+                a.run_id != run.id || a.generation.is_some_and(|g| g != run.authority_generation)
+            })
         {
             return Err(stale());
         }
-        self.guard_run_claim(&claim)?;
+        let claim = self.latest_claim(&attempt.issue)?.ok_or_else(stale)?;
+        if ended
+            && (claim.id != attempt.claim || self.issue(&attempt.issue)?.state != State::Waiting)
+        {
+            // A released, closed or superseded session no longer owns a wait.
+            return Ok(());
+        }
+        if claim.actor != attempt.actor
+            || claim.id != attempt.claim
+            || claim.run_id.as_ref() != Some(&run.id)
+            || claim.authority_generation != Some(run.authority_generation)
+            || run.terminal != claim.terminal
+            || !self.worker_route_unconfirmed(&attempt.run_id)?
+        {
+            return Err(stale());
+        }
+        if ended {
+            // The supervisor may have revoked the session before its launcher
+            // returned. This binds evidence for replacement, never authority.
+            if run.outcome.as_deref() != Some("session_ended") || claim.released_at.is_none() {
+                return Err(stale());
+            }
+        } else {
+            self.guard_run_claim(&claim)?;
+        }
         let wait = if claim.released_at.is_some() {
             Some(
                 self.accepted_wait(&attempt.issue)?
@@ -612,7 +658,9 @@ impl Ctx<'_> {
             None
         };
         self.bind_claim_terminal(&claim, terminal, wait.as_ref().map(|w| w.wait_id.as_str()))?;
-        self.worker_phase(id, "started")?;
+        if !ended {
+            self.worker_phase(id, "started")?;
+        }
         Ok(())
     }
 

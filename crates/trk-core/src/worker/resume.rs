@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -116,13 +116,17 @@ impl Ctx<'_> {
         let mut rows = stmt.query(params![issue, worker, routable])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
+            let run_id: String = row.get(5)?;
+            if routable && self.awaiting_worker_route(&run_id)? {
+                continue;
+            }
             result.push(Resumption {
                 seq: row.get(0)?,
                 issue: row.get(1)?,
                 wait_id: row.get(2)?,
                 actor: row.get(3)?,
                 worker: row.get(4)?,
-                run_id: row.get(5)?,
+                run_id,
                 request: serde_json::from_str(&row.get::<_, String>(6)?)?,
                 last_failure: row
                     .get::<_, Option<String>>(7)?
@@ -283,8 +287,28 @@ impl Ctx<'_> {
         };
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND worker IS NOT NULL AND terminal IS NOT ?2)",
-            params![run, claim.terminal], |row| row.get(0),
-        )?)
+            params![run, claim.terminal], |row| row.get::<_, bool>(0),
+        )? || self.awaiting_worker_route(run)?)
+    }
+
+    fn awaiting_worker_route(&self, run: &str) -> Result<bool> {
+        if !self.worker_route_unconfirmed(run)? {
+            return Ok(false);
+        }
+        // A dead dispatcher cannot return a route. After session exit, let
+        // the continuation report unavailable rather than waiting forever.
+        // Never infer that the proposed terminal is safe to probe or replace.
+        let dispatcher = self
+            .conn
+            .query_row(
+                "SELECT a.pid, a.created_at FROM worker_attempt a JOIN run r ON r.id=a.run_id
+             WHERE r.id=?1 AND r.ended_at IS NOT NULL AND a.phase='ended' AND a.host=?2",
+                params![run, crate::system::hostname()],
+                |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(dispatcher
+            .is_none_or(|(pid, created)| crate::system::process_started_before(pid, &created)))
     }
 
     fn holds_launch_slot(&self, run_id: &str) -> Result<bool> {
@@ -341,7 +365,7 @@ impl Ctx<'_> {
         if let Some(run) = self.resume_worker(previous)?
             && let Some(name) = &run.worker
             && ((!matches!(request, Continuation::Chat { .. })
-                && run.terminal != previous.terminal)
+                && (run.terminal != previous.terminal || self.awaiting_worker_route(&run.id)?))
                 || self.resume_blocker(&run, name, true)?.is_some())
         {
             self.enqueue(previous, request)?;

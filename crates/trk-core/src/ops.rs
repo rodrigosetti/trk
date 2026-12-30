@@ -1207,15 +1207,26 @@ impl Ctx<'_> {
             "UPDATE claim SET terminal = ?2 WHERE id = ?1",
             params![claim.id, terminal],
         )?;
-        if let Some(run_id) = &claim.run_id {
-            self.conn.execute(
-                "UPDATE run SET terminal = ?2 WHERE id = ?1 AND ended_at IS NULL",
-                params![run_id, terminal],
-            )?;
-        }
         let mut binding = json!({"claim": claim.id, "changes": {
             "claim.terminal": {"from": claim.terminal, "to": terminal}
         }});
+        if let Some(run_id) = &claim.run_id {
+            let worker = self
+                .conn
+                .query_row(
+                    "UPDATE run SET terminal = ?2 WHERE id = ?1 AND current_claim = ?3
+                 AND (ended_at IS NULL OR (outcome='session_ended' AND ?4 IS NOT NULL))
+                 RETURNING worker IS NOT NULL",
+                    params![run_id, terminal, claim.id, wait_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?
+                .ok_or_else(|| Error::new(Code::InvalidState, "terminal owner changed"))?;
+            if worker {
+                binding["worker_route"] = json!(run_id);
+                binding["pending"] = json!(false);
+            }
+        }
         if let Some(wait_id) = wait_id {
             binding["launch_wait"] = json!(wait_id);
         }

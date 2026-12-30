@@ -42,7 +42,7 @@ impl Targets {
         let mut claims = c.claims(id)?;
         // A wake replaces the claim, not the run or its resources.
         claims.sort_by_key(|claim| std::cmp::Reverse(claim.id));
-        for claim in claims {
+        for mut claim in claims {
             if let Some(run) = &claim.run_id
                 && !seen.insert(run.clone())
             {
@@ -75,6 +75,10 @@ impl Targets {
                     blocked = Some("claim and ended run ownership disagree");
                 } else if run.repository_id != issue.repository_id || run.checkout != checkout {
                     blocked = Some("recorded repository moved or no longer matches the run");
+                } else if run.worker.is_some() && c.worker_route_unconfirmed(&run.id)? {
+                    // The pair proves resource ownership, not that the proposed
+                    // terminal was ever created. Never close that name.
+                    claim.terminal = None;
                 }
                 if let Some(process) = c.conn.query_row(
                     "SELECT pid, birth, host FROM run_session WHERE run_id = ?1 AND pid IS NOT NULL",

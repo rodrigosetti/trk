@@ -719,6 +719,158 @@ fn external_launcher_success_confirms_an_already_waiting_attempt() {
 }
 
 #[test]
+fn worker_exited_before_launcher_reply_replaces_only_the_confirmed_gone_route() {
+    for mode in ["human", "gate", "failure"] {
+        let success = mode != "failure";
+        let e = Env::new();
+        configure(
+            &e,
+            "[capacity]\nslots=1\n[workers.pool]\nquery='state=open'\nslots=1\n",
+        );
+        let id = e.create(&["Quick exit"]);
+        let gate = e.gate(&id, "echo checked >> observations; exit 1");
+        let wait = if mode == "gate" {
+            "\"$1\" --json wait \"$2\" -r 'Review' --gate \"$3\" >/dev/null"
+        } else {
+            "\"$1\" --json wait \"$2\" -r 'Decision' >/dev/null"
+        };
+        let exited = e.repo().join("exited");
+        let finish = e.repo().join("finish");
+        let probes = e.repo().join("probes");
+        e.configure(|config| {
+            config["harnesses"]["omp"]["args"] = toml::Value::try_from(json!([
+                "-ec",
+                wait,
+                "quick-harness",
+                assert_cmd::cargo::cargo_bin("trk"),
+                id,
+                gate
+            ]))
+            .unwrap();
+        });
+        launcher_argv(
+            &e,
+            "start",
+            &[
+                "sh",
+                "-ec",
+                "if [ -f \"$2\" ]; then echo replacement; exit; fi; sh -c \"$1\"; touch \"$2\"; n=0; while [ ! -f \"$3\" ]; do n=$((n+1)); [ \"$n\" -lt 2000 ]; sleep 0.01; done; echo actual; exit \"$4\"",
+                "quick-launch",
+                "{shell_command}",
+                exited.to_str().unwrap(),
+                finish.to_str().unwrap(),
+                if success { "0" } else { "23" },
+            ],
+        );
+        launcher_argv(
+            &e,
+            "exists",
+            &[
+                "sh",
+                "-c",
+                "echo \"$1\" >> \"$2\"; test \"$1\" != actual",
+                "probe",
+                "{name}",
+                probes.to_str().unwrap(),
+            ],
+        );
+        let mut command = e.std_cmd();
+        command
+            .args(["--json", "worker", "tick", "pool"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut runner = CheckRunner::spawn_command(&e, command);
+        check_wait_until("worker supervisor exit", || exited.exists());
+        let before = e.ok(&["show", &id, "--with", "runs"]);
+        assert_eq!(before["runs"][0]["outcome"], "session_ended");
+        assert_eq!(
+            before["runs"][0]["terminal"],
+            before["waiting"]["original_claim"]["terminal"]
+        );
+        if mode == "gate" {
+            let check = e.ok(&["queue", "run", &id, "--no-gc"]);
+            assert_eq!(check["results"][0]["result"], "deferred", "{check}");
+        } else {
+            let request = e.ok(&["resume", &id, "--start-if-gone", "Proceed"]);
+            assert_eq!(request["outcome"], "queued");
+        }
+        assert_eq!(worker_status(&e, "pool")["occupied"], 0);
+        assert!(!probes.exists());
+        std::fs::write(finish, "").unwrap();
+        assert_eq!(runner.wait().success(), success);
+        check_wait_until("queued continuation disposition", || {
+            let issue = e.ok(&["show", &id, "--with", "runs"]);
+            if success {
+                issue["runs"][1]["phase"] == "started"
+            } else {
+                issue["state"] == "open"
+            }
+        });
+        let after = e.ok(&["show", &id, "--with", "runs,claims"]);
+        assert_eq!(after["runs"][0]["outcome"], "session_ended");
+        if success {
+            assert_eq!(after["runs"][0]["terminal"], "actual");
+            assert_eq!(after["claims"][0]["terminal"], "actual");
+            assert_eq!(after["claim"]["terminal"], "replacement");
+            if mode == "gate" {
+                assert_eq!(after["wake_count"], 1);
+                assert_eq!(
+                    std::fs::read_to_string(e.repo().join("observations")).unwrap(),
+                    "checked\n"
+                );
+            }
+            assert_eq!(after["runs"].as_array().unwrap().len(), 2);
+            assert_eq!(worker_status(&e, "pool")["occupied"], 1);
+            let observed = std::fs::read_to_string(probes).unwrap();
+            assert!(observed.lines().any(|name| name == "actual"));
+            assert!(!observed.contains(&format!("trk-{id}")));
+        } else {
+            assert_eq!(after["runs"].as_array().unwrap().len(), 1);
+            assert!(!probes.exists());
+        }
+    }
+}
+
+#[test]
+fn worker_failed_launch_retains_cleanup_identity_without_owning_the_proposal() {
+    let e = Env::new();
+    configure(&e, "[workers.pool]\nquery='state=open'\nslots=1\n");
+    let id = e.create(&["Startup failure"]);
+    launcher_argv(&e, "start", &["sh", "-c", "exit 23"]);
+    let closed = e.repo().join("closed");
+    launcher_argv(
+        &e,
+        "close",
+        &[
+            "sh",
+            "-c",
+            "touch \"$1\"",
+            "close",
+            closed.to_str().unwrap(),
+        ],
+    );
+    let output = e
+        .std_cmd()
+        .args(["--json", "worker", "tick", "pool"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let before = e.ok(&["show", &id, "--with", "runs"]);
+    assert_eq!(before["runs"][0]["terminal"], format!("trk-{id}"));
+    assert_eq!(before["runs"][0]["terminal"], before["claim"]["terminal"]);
+    assert_eq!(worker_status(&e, "pool")["occupied"], 1);
+    as_actor(
+        &e,
+        &actor(&e, &id),
+        &["release", &id, "-m", "Confirmed no session started"],
+    );
+    e.ok(&["close", &id]);
+    let gc = e.ok(&["gc", &id]);
+    assert_eq!(gc["issues"][0]["session_dir"]["status"], "removed", "{gc}");
+    assert!(!closed.exists());
+}
+
+#[test]
 fn worker_supervised_harness_wait_frees_its_slot_before_exit_without_closing_the_issue() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");

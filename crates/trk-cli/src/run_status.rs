@@ -224,6 +224,8 @@ fn inspect_record(
 
     let (terminal_presence, launcher_recovery) = if !probe {
         (None, None)
+    } else if record.worker.is_some() && c.worker_route_unconfirmed(&record.id)? {
+        (None, Some("The launcher has not confirmed the worker terminal. Inspect the launch before taking recovery action.".into()))
     } else if let Some(rex) = &record.rex {
         (crate::rex::terminal_presence(rex), None)
     } else {

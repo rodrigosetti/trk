@@ -405,6 +405,9 @@ pub(crate) fn recorded(
             if record.rex.is_none() && record.launcher.as_deref() != name {
                 return Err(invalid("claim and run disagree on the recorded launcher"));
             }
+            if record.worker.is_some() && c.worker_route_unconfirmed(id)? {
+                return Ok(None);
+            }
             for_run(env, c, &record)
         }),
         None => for_claim(env, name),
