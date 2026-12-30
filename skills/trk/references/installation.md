@@ -52,9 +52,11 @@ The same version label does not mean a compatible build. Never try old clients
 against migrated data, replace a live listener, or clear a socket or lock.
 During maintenance use only offline diagnostics (`trk server status --json`,
 `trk server logs --json` where supported). Even ordinary reads can start the
-server and resume enabled workers and merges. Server stop is not a drain.
-The operator must stop admissions, drain sessions and gates with their original
-tools, stop owners and preserve the complete stopped home and matching package.
+server and resume enabled workers and merges. Current `trk server stop` drains
+server-owned work but leaves launched sessions running. Older binaries may
+interrupt checks instead. Follow the cutover steps for the original binary:
+resolve active work, stop owners and preserve the complete stopped home and
+matching package.
 Recover forward after new writes; restoring an older snapshot loses them.
 Keep unrelated configured MCP integrations; there is no built-in `trk mcp`.
 

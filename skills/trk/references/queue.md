@@ -120,7 +120,9 @@ for a non-null `runner`; `restarting` means no runner, and
 `last_failure.next_retry_at` identifies a pending retry. Due conditions remain
 stalled with no ETA until a runner is live; a live runner does not mean conditions
 have finished.
-Server shutdown interrupts its watch without changing intent or ending sessions.
+`trk server stop` waits for admitted gates, launches and requests without changing
+intent or ending sessions. `trk server stop --force` interrupts server-owned
+checks; it still lets admitted launches and store work finish.
 Every local server start resumes enabled workers and checks using saved operators,
 pause, cleanup policy and pending retries. Even tracking reads and dashboards can
 start the server and trigger automatic merges. They grant no control to the reader.

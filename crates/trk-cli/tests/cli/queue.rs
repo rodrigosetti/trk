@@ -1371,17 +1371,20 @@ fn server_shutdown_drains_trusted_handler_and_its_wake_launcher() {
         .write(true)
         .open(e.trk_dir().join("server/workers"))
         .unwrap();
+    drop(lock);
+    let request = stop_receipt(&mut start);
+    assert_eq!(request["deferred"], true);
+    assert_eq!(request["adopted"], false);
+    assert_eq!(request["supervisor_pid"], Value::Null);
+
+    // Check the heartbeat while the gate still holds the drain, but not
+    // while holding the control lock: both intervals can be five seconds.
     let expired = std::time::SystemTime::now() - Duration::from_secs(60);
     observation.set_modified(expired).unwrap();
     check_wait_until(
         "idle coordinator renewing its owned observation during drain",
         || observation.metadata().unwrap().modified().unwrap() > expired + Duration::from_secs(30),
     );
-    drop(lock);
-    let request = stop_receipt(&mut start);
-    assert_eq!(request["deferred"], true);
-    assert_eq!(request["adopted"], false);
-    assert_eq!(request["supervisor_pid"], Value::Null);
     std::fs::write(e.repo().join("release"), "").unwrap();
     assert_eq!(stop_receipt(&mut stop), json!({"running":false}));
     assert!(!e.trk_dir().join("server/api.sock").exists());

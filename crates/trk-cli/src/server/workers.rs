@@ -37,18 +37,25 @@ impl Health {
 // A locked, atomically published observation, never an election mechanism.
 // A crash leaves an unlocked file; a new owner never adopts its contents.
 pub(crate) fn health(home: &Path) -> Result<Health> {
+    observed_health(home, None)
+}
+
+fn observed_health(home: &Path, draining_owner: Option<i64>) -> Result<Health> {
     let path = home.join(Mode::Local.directory()).join("workers");
     match socket::private_file(&path, false) {
         Ok(file) => match file.try_lock_shared() {
             Err(TryLockError::WouldBlock) => {
                 let modified = file.metadata()?.modified()?;
-                if let Ok(at) = jiff::Timestamp::try_from(modified)
-                    && jiff::Timestamp::now() - at
-                        < jiff::SignedDuration::from_secs(trk_core::ops::CHECK_WATCH_EXPIRY_SECS)
-                {
-                    let mut owner: QueueSupervisor = serde_json::from_reader(file)?;
-                    owner.heartbeat_at = at.to_string();
-                    return Ok(Health::Running(owner));
+                if let Ok(at) = jiff::Timestamp::try_from(modified) {
+                    let fresh = jiff::Timestamp::now() - at
+                        < jiff::SignedDuration::from_secs(trk_core::ops::CHECK_WATCH_EXPIRY_SECS);
+                    if fresh || draining_owner.is_some() {
+                        let mut owner: QueueSupervisor = serde_json::from_reader(file)?;
+                        if fresh || draining_owner == Some(owner.pid) {
+                            owner.heartbeat_at = at.to_string();
+                            return Ok(Health::Running(owner));
+                        }
+                    }
                 }
             }
             Err(TryLockError::Error(e)) => return Err(e.into()),
@@ -65,7 +72,11 @@ pub(crate) fn health(home: &Path) -> Result<Health> {
 }
 
 pub(crate) fn require(home: &Path) -> Result<i64> {
-    match health(home)? {
+    require_observation(home, None)
+}
+
+fn require_observation(home: &Path, draining_owner: Option<i64>) -> Result<i64> {
+    match observed_health(home, draining_owner)? {
         Health::Running(owner) => Ok(owner.pid),
         Health::Conflict => Err(Error::new(Code::Busy, CONFLICT)),
         Health::Down => Err(Error::new(Code::InvalidState, "worker coordinator unavailable")
@@ -87,8 +98,16 @@ pub(crate) fn ensure(env: &Env) -> Result<i64> {
     if let Some(owner) = super::tracking::executor_owner() {
         // This child has verified its executor parent. A start that was
         // admitted there can save intent, but cannot start a replacement.
-        Client::status(env)?.ok_or_else(|| super::client::incompatible("executor owner exited"))?;
-        let pid = require(&env.loc.home.dir)?;
+        let client = Client::status(env)?
+            .ok_or_else(|| super::client::incompatible("executor owner exited"))?;
+        // An admitted probe can stall the heartbeat. During verified drain,
+        // accept a stale observation only from the same still-locked owner.
+        let draining_owner = client
+            .hello
+            .shutdown
+            .filter(|shutdown| shutdown.pid == owner)
+            .map(|shutdown| i64::from(shutdown.pid));
+        let pid = require_observation(&env.loc.home.dir, draining_owner)?;
         if pid != i64::from(owner) {
             return Err(super::client::incompatible("executor owner changed"));
         }

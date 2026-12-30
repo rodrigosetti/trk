@@ -421,6 +421,12 @@ fn shutdown_drains_admitted_queue_and_worker_start_requests() {
         status["shutdown"]["store_jobs"] == 2 && status["shutdown"]["force"] == false
     });
     assert!(stop.try_wait().unwrap().is_none());
+    // Model a probe that held the observation thread past its heartbeat
+    // expiry, without adding a 30-second wait to the fixture.
+    fs::File::open(e.root.join("tracker/server/workers"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
     drop(lock);
     let queue = data(&queue.wait_with_output().unwrap());
     let worker = data(&worker.wait_with_output().unwrap());
@@ -687,6 +693,28 @@ fn worker_start_rechecks_drain_after_saving_intent() {
             &[],
         );
         assert!(receipt.starts_with(b"HTTP/1.0 200 "));
+        // A CLI that passed preflight just before shutdown must still get
+        // the drain hint from the real listener's rejection of its session.
+        let read = e
+            .cli(&e.root)
+            .args(["show", "00001"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut hello, headers, _) = accept_private(&listener);
+        assert!(headers.starts_with("GET /api/v1/server "));
+        hello.write_all(&before).unwrap();
+        drop(hello);
+        let (mut session, headers, body) = accept_private(&listener);
+        assert!(headers.starts_with("POST /api/v1/tracking/session "));
+        session
+            .write_all(&forward(&original, &headers, &body))
+            .unwrap();
+        drop(session);
+        let result = read.wait_with_output().unwrap();
+        let error = &envelope(&result)["error"];
+        assert_eq!(error["code"], "busy");
+        assert!(error["hint"].as_str().unwrap().contains("shutdown"));
         owner_check.write_all(&before).unwrap();
         drop(owner_check);
 
