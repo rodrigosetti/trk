@@ -40,7 +40,7 @@ use crate::render::{Out, Renderer};
 use auth::Auth;
 use client::{Client, Hello};
 use console::Console;
-use drain::{CONTINUATION_ENV, Drain};
+use drain::{CONTINUATION_ENV, Drain, STOP_ANCESTRY_ENV};
 use log::{Event, Log};
 
 const CALLER_VARS: &[&str] = &[
@@ -54,6 +54,7 @@ const CALLER_VARS: &[&str] = &[
     "TRK_AUTHORITY_GENERATION",
     "TRK_NOW",
     CONTINUATION_ENV,
+    STOP_ANCESTRY_ENV,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,7 +237,7 @@ pub(super) fn command(env: Env, renderer: &Renderer, cmd: &ServerCmd) -> Result<
         );
         data["shutdown"] = json!({
             "force": progress.force, "requests": progress.requests, "store_jobs": progress.jobs,
-            "worker": progress.worker, "gates": progress.gates,
+            "worker": progress.worker, "gate_count": progress.gate_count, "gates": progress.gates,
         });
     }
     Ok(Out::Text(text, data))
@@ -491,9 +492,9 @@ fn routes(auth: &Auth, reads: Router, hello: Hello, drain: &Drain) -> (Router, R
                                     return Err(axum::http::StatusCode::BAD_REQUEST);
                                 }
                                 // A task cannot wait for the instance that is waiting
-                                // for it. Validate the capability at this owner; a
-                                // session with an expired inherited token may stop it.
-                                if state.active_continuation(&headers).is_some() {
+                                // for it. A stop-only guard grants no tracking
+                                // intake and expires with the admitted task.
+                                if state.blocks_stop(&headers) {
                                     return Err(axum::http::StatusCode::CONFLICT);
                                 }
                                 state.stop(force);

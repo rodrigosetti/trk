@@ -937,6 +937,7 @@ fn terminal_env<'a>(
                     | "REX_SERVER"
                     | "TRK_AUTHORITY_GENERATION"
                     | crate::server::drain::CONTINUATION_ENV
+                    | crate::server::drain::STOP_ANCESTRY_ENV
             )
         })
         .map(|(key, value)| (key.as_str(), value.as_str()))

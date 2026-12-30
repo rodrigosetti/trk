@@ -306,7 +306,7 @@ impl Coordinator {
         }
         let started_at = jiff::Timestamp::now();
         let continuation = drain.continuation();
-        match launch(&home.dir, actor, &worker.name, continuation.token()) {
+        match launch(&home.dir, actor, &worker.name, &continuation) {
             Ok(child) => {
                 self.admission = Some(Admission {
                     name: worker.name.clone(),
@@ -352,7 +352,7 @@ fn launch(
     home: &Path,
     actor: &str,
     name: &str,
-    continuation: uuid::Uuid,
+    continuation: &super::drain::Continuation,
 ) -> std::io::Result<Child> {
     lifecycle::bound_log(home)?;
     let log = OpenOptions::new()
@@ -362,12 +362,12 @@ fn launch(
         .open(home.join("queue.log"))?;
     let mut command = Command::new(std::env::current_exe()?);
     crate::env::clear_git_context(&mut command);
+    continuation.configure(&mut command);
     command
         .current_dir(home)
         .process_group(0)
         .args(["--as", actor, "--format", "pretty", "worker", "admit", name])
         .env("TRK_HOME", home)
-        .env(super::drain::CONTINUATION_ENV, continuation.to_string())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)

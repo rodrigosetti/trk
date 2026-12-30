@@ -535,7 +535,7 @@ impl Client {
         } else {
             "server/stop"
         };
-        let continuation = continuation_from_env();
+        let continuation = super::drain::stop_ancestry().or_else(continuation_from_env);
         let started = Instant::now();
         let mut unconfirmed = match socket::connect(&client.dir) {
             Ok(stream) => {
@@ -631,6 +631,52 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn shutdown_hello_fits_control_transport_with_six_hundred_gates() {
+        let drain = super::super::Drain::new();
+        drain.stop(false);
+        for padding in ["", &"\t".repeat(120)] {
+            drain.set_gates(Some(
+                (0..600)
+                    .map(|id| format!("{id:05} (running){padding}"))
+                    .collect(),
+            ));
+            let hello = Hello {
+                binary: env!("TRK_VERSION").into(),
+                protocol: PROTOCOL,
+                installation: crate::env::HOME_FORMAT.trim_end().into(),
+                storage: trk_core::store::schema_version(),
+                console: Mode::Local.console_version(),
+                home: (1, 2),
+                database: (1, 3),
+                user: Some("owner@example.org".into()),
+                instance: Uuid::new_v4().to_string(),
+                origin: "http://127.0.0.1:8080".into(),
+                shutdown: Some(drain.progress()),
+            };
+            let (client, mut owner) = UnixStream::pair().unwrap();
+            let body = serde_json::to_string(&hello).unwrap();
+            write!(owner, "HTTP/1.0 200 OK\r\n\r\n{body}").unwrap();
+            owner.shutdown(std::net::Shutdown::Write).unwrap();
+            let progress = request::<Hello>(client, "server", None)
+                .unwrap()
+                .shutdown
+                .unwrap();
+            assert_eq!(progress.gate_count, Some(600));
+            let details = progress.gates.as_ref().unwrap();
+            assert!((1..600).contains(&details.len()));
+            let shown = progress.to_string();
+            assert!(
+                shown.contains("600 active gate(s): 00000 (running)"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains(&format!("({} not shown)", 600 - details.len())),
+                "{shown}"
+            );
+        }
+    }
 
     #[test]
     fn disconnect_before_startup_hello_reports_child_failure() {

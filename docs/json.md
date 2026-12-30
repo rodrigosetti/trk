@@ -396,9 +396,10 @@ checks, including automatic merges. Even ordinary reads such as `list` and
 automation, closes live streams, and waits for admitted checks, launches and
 requests before reporting success. While waiting, `status` still reports
 `running: true` and adds `shutdown` with request and store job counts, an
-admitted worker name, gate details when available, and whether force was
-requested. `trk server stop --force` interrupts only server-owned checks and
-does not cancel admitted store work. Private `server status` remains available
+admitted worker name, and whether force was requested. When available,
+`gate_count` is the total number of active gates, while `gates` lists a bounded
+set of their IDs and stages. `trk server stop --force` interrupts only server-owned
+checks and does not cancel admitted store work. Private `server status` remains available
 after editing the configured user; tracking and pairing still require the matching
 user or a restart. Progress goes to stderr in pretty mode or
 when stderr is a terminal, including when stdout is captured as JSON. JSON

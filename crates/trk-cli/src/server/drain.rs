@@ -22,6 +22,10 @@ pub(super) const STOP: &str = "/api/v1/server/stop";
 pub(super) const FORCE: &str = "/api/v1/server/stop/force";
 pub(super) const CONTINUATION_HEADER: &str = "Trk-Continuation";
 pub(crate) const CONTINUATION_ENV: &str = "_TRK_SERVER_CONTINUATION";
+pub(crate) const STOP_ANCESTRY_ENV: &str = "_TRK_SERVER_STOP_ANCESTRY";
+
+const GATE_DETAIL_LIMIT: usize = 32;
+const GATE_DETAILS_WIRE_BUDGET: usize = 4096;
 
 struct LauncherScope {
     drain: Drain,
@@ -32,15 +36,24 @@ thread_local! {
     static LAUNCHER_SCOPE: RefCell<Option<LauncherScope>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn launcher_continuation(command: &mut Command) {
+fn scoped_continuation<T>(use_token: impl FnOnce(&Continuation) -> T) -> Option<T> {
     LAUNCHER_SCOPE.with_borrow_mut(|scope| {
-        if let Some(scope) = scope {
-            let child = scope
+        let scope = scope.as_mut()?;
+        Some(use_token(
+            scope
                 .continuation
-                .get_or_insert_with(|| scope.drain.continuation());
-            command.env(CONTINUATION_ENV, child.token.to_string());
-        }
-    });
+                .get_or_insert_with(|| scope.drain.continuation()),
+        ))
+    })
+}
+
+pub(crate) fn launcher_continuation(command: &mut Command) {
+    let _ = scoped_continuation(|child| child.configure(command));
+}
+
+pub(crate) fn stop_ancestry() -> Option<Uuid> {
+    scoped_continuation(|child| child.stop_guard)
+        .or_else(|| std::env::var(STOP_ANCESTRY_ENV).ok()?.parse().ok())
 }
 
 #[derive(Clone)]
@@ -52,9 +65,20 @@ struct StateInner {
     requests: AtomicUsize,
     jobs: AtomicUsize,
     worker: Mutex<Option<String>>,
-    gates: Mutex<Option<Vec<String>>>,
+    gates: Mutex<Option<GateProgress>>,
     gate_reservation: tokio::sync::Mutex<()>,
-    continuations: Mutex<HashMap<Uuid, watch::Receiver<bool>>>,
+    continuations: Mutex<HashMap<Uuid, Capability>>,
+}
+
+#[derive(Default)]
+struct GateProgress {
+    count: usize,
+    details: Vec<String>,
+}
+
+enum Capability {
+    Tracking(watch::Receiver<bool>),
+    StopGuard,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -65,15 +89,21 @@ pub(super) struct Progress {
     pub jobs: usize,
     pub worker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gates: Option<Vec<String>>,
 }
 
 impl std::fmt::Display for Progress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(gates) = &self.gates {
-            write!(f, "{} active gate(s)", gates.len())?;
+            let count = self.gate_count.unwrap_or(gates.len());
+            write!(f, "{count} active gate(s)")?;
             for (i, gate) in gates.iter().enumerate() {
                 write!(f, "{}{gate}", if i == 0 { ": " } else { ", " })?;
+            }
+            if count > gates.len() {
+                write!(f, " ({} not shown)", count - gates.len())?;
             }
         } else {
             f.write_str("active gates unavailable")?;
@@ -98,7 +128,7 @@ impl Drain {
             requests: AtomicUsize::new(0),
             jobs: AtomicUsize::new(0),
             worker: Mutex::new(None),
-            gates: Mutex::new(Some(Vec::new())),
+            gates: Mutex::new(Some(GateProgress::default())),
             gate_reservation: tokio::sync::Mutex::new(()),
             continuations: Mutex::new(HashMap::new()),
         }))
@@ -139,16 +169,20 @@ impl Drain {
     }
 
     pub(super) fn continuation(&self) -> Continuation {
-        let token = Uuid::new_v4();
+        let tracking = Uuid::new_v4();
+        let stop_guard = Uuid::new_v4();
         let (retire, alive) = watch::channel(false);
-        self.0
+        let mut capabilities = self
+            .0
             .continuations
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(token, alive);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        capabilities.insert(tracking, Capability::Tracking(alive));
+        capabilities.insert(stop_guard, Capability::StopGuard);
         Continuation {
             drain: self.clone(),
-            token,
+            tracking,
+            stop_guard,
             _retire: retire,
         }
     }
@@ -172,20 +206,31 @@ impl Drain {
             .with_borrow(|scope| scope.as_ref().is_some_and(|scope| scope.drain.stopping()))
     }
 
-    pub(super) fn active_continuation(
+    pub(super) fn blocks_stop(&self, headers: &axum::http::HeaderMap) -> bool {
+        header_token(headers).is_some_and(|token| {
+            self.0
+                .continuations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&token)
+        })
+    }
+
+    fn active_continuation(
         &self,
         headers: &axum::http::HeaderMap,
     ) -> Option<watch::Receiver<bool>> {
-        let token: Uuid = super::auth::single(headers, CONTINUATION_HEADER)
-            .ok()??
-            .parse()
-            .ok()?;
-        self.0
+        let token = header_token(headers)?;
+        match self
+            .0
             .continuations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&token)
-            .cloned()
+            .get(&token)?
+        {
+            Capability::Tracking(alive) => Some(alive.clone()),
+            Capability::StopGuard => None,
+        }
     }
 
     fn dependent(&self, req: &Request, browser: bool) -> Option<watch::Receiver<bool>> {
@@ -248,6 +293,26 @@ impl Drain {
     }
 
     pub(crate) fn set_gates(&self, gates: Option<Vec<String>>) {
+        let gates = gates.map(|mut details| {
+            let count = details.len();
+            let mut remaining = GATE_DETAILS_WIRE_BUDGET;
+            // JSON can escape an input byte as six bytes. Include quotes and
+            // separators, leaving room for the rest of the private Hello.
+            let kept = details
+                .iter()
+                .take(GATE_DETAIL_LIMIT)
+                .take_while(|gate| {
+                    let cost = gate.len().saturating_mul(6).saturating_add(3);
+                    let Some(next) = remaining.checked_sub(cost) else {
+                        return false;
+                    };
+                    remaining = next;
+                    true
+                })
+                .count();
+            details.truncate(kept);
+            GateProgress { count, details }
+        });
         *self
             .0
             .gates
@@ -256,17 +321,22 @@ impl Drain {
     }
 
     pub(super) fn progress(&self) -> Progress {
+        let (gate_count, gates) = self
+            .0
+            .gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or((None, None), |gates| {
+                (Some(gates.count), Some(gates.details.clone()))
+            });
         Progress {
             pid: std::process::id(),
             force: self.0.interrupt.load(Ordering::Relaxed) != 0,
             requests: self.0.requests.load(Ordering::Relaxed),
             jobs: self.0.jobs.load(Ordering::Relaxed),
-            gates: self
-                .0
-                .gates
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
+            gate_count,
+            gates,
             worker: self
                 .0
                 .worker
@@ -277,29 +347,40 @@ impl Drain {
     }
 }
 
-/// An already admitted, server-owned task may need its host launcher to make
-/// a dependent tracking call. This authorizes intake only, never attribution
-/// or a private grant. Retiring the task also cancels incomplete uploads.
+fn header_token(headers: &axum::http::HeaderMap) -> Option<Uuid> {
+    super::auth::single(headers, CONTINUATION_HEADER)
+        .ok()??
+        .parse()
+        .ok()
+}
+
+/// An admitted task's host launcher can make dependent tracking calls.
+/// Independent sessions inherit only the stop guard, never intake authority.
 pub(super) struct Continuation {
     drain: Drain,
-    token: Uuid,
+    tracking: Uuid,
+    stop_guard: Uuid,
     _retire: watch::Sender<bool>,
 }
 
 impl Continuation {
-    pub(super) fn token(&self) -> Uuid {
-        self.token
+    pub(super) fn configure(&self, command: &mut Command) {
+        command
+            .env(CONTINUATION_ENV, self.tracking.to_string())
+            .env(STOP_ANCESTRY_ENV, self.stop_guard.to_string());
     }
 }
 
 impl Drop for Continuation {
     fn drop(&mut self) {
-        self.drain
+        let mut capabilities = self
+            .drain
             .0
             .continuations
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.token);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        capabilities.remove(&self.tracking);
+        capabilities.remove(&self.stop_guard);
     }
 }
 
@@ -381,4 +462,24 @@ pub(super) async fn intake(
         ))
     };
     next.run(Request::from_parts(parts, body)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surviving_session_stop_guard_expires_with_its_admission() {
+        let drain = Drain::new();
+        let admission = drain.continuation();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            CONTINUATION_HEADER,
+            admission.stop_guard.to_string().parse().unwrap(),
+        );
+        assert!(drain.blocks_stop(&headers));
+        assert!(drain.active_continuation(&headers).is_none());
+        drop(admission);
+        assert!(!drain.blocks_stop(&headers));
+    }
 }

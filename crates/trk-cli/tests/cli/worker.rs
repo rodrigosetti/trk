@@ -1665,14 +1665,19 @@ fn worker_launch_during_drain_does_not_extend_admission_to_its_session() {
     let release = e.repo().join("launch-release");
     let host = e.repo().join("host-read.json");
     let session = e.repo().join("session-read.json");
+    let nested_stop = e.repo().join("session-stop.json");
     let binary = assert_cmd::cargo::cargo_bin("trk");
     e.configure(|config| {
         config["harnesses"]["omp"]["args"] = toml::Value::try_from(json!([
             "-ec",
-            r#"test "$TRK_DRAIN_FIXTURE" = retained; "$1" --json show "$TRK_ISSUE" > "$2" || :"#,
+            r#"test "$TRK_DRAIN_FIXTURE" = retained
+test -z "${_TRK_SERVER_CONTINUATION+x}"
+_TRK_SERVER_CONTINUATION="$_TRK_SERVER_STOP_ANCESTRY" "$1" --json show "$TRK_ISSUE" > "$2" || :
+if "$1" --json server stop --force > "$3"; then exit 1; fi"#,
             "worker-harness",
             binary,
             session,
+            nested_stop,
         ]))
         .unwrap();
     });
@@ -1727,6 +1732,15 @@ TRK_DRAIN_FIXTURE=retained sh -c "$1""#,
     let session = read(session);
     assert_eq!(session["ok"], false, "{session:#}");
     assert_eq!(session["error"]["code"], "busy", "{session:#}");
+    let stop = read(nested_stop);
+    assert_eq!(stop["error"]["code"], "busy", "{stop:#}");
+    assert!(
+        stop["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("server that is waiting for it"),
+        "{stop:#}"
+    );
 }
 
 #[test]

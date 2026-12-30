@@ -110,6 +110,16 @@ fn rex_start(
         "TRK_AUTHORITY_GENERATION".into(),
         "-u".into(),
         crate::server::drain::CONTINUATION_ENV.into(),
+        "-u".into(),
+        crate::server::drain::STOP_ANCESTRY_ENV.into(),
+    ];
+    if let Some(guard) = crate::server::drain::stop_ancestry() {
+        bootstrap.push(format!(
+            "{}={guard}",
+            crate::server::drain::STOP_ANCESTRY_ENV
+        ));
+    }
+    bootstrap.extend([
         format!("TRK_RUN_ID={}", run.id),
         trk_bin(),
         "session".into(),
@@ -119,7 +129,7 @@ fn rex_start(
         "--actor".into(),
         run.actor.clone(),
         "--".into(),
-    ];
+    ]);
     bootstrap.extend_from_slice(input.argv);
     match crate::rex::start(
         env,

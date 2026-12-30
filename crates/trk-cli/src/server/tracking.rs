@@ -20,7 +20,7 @@ use trk_core::{Code, Error, Result, Store};
 use uuid::Uuid;
 
 use super::auth::Failure;
-use super::drain::CONTINUATION_ENV;
+use super::drain::Continuation;
 use crate::commands::tracking::execute;
 
 #[derive(Serialize, Deserialize)]
@@ -66,7 +66,7 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
     home: &TrackerHome,
     caller: &Caller,
     request: &Request,
-    owner: Option<(u32, Uuid)>,
+    owner: Option<(u32, &Continuation)>,
 ) -> Result<T> {
     let mut command = Command::new(std::env::current_exe()?);
     crate::env::clear_git_context(&mut command);
@@ -74,7 +74,7 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
         command.env_remove(key);
     }
     if let Some((_, continuation)) = owner {
-        command.env(CONTINUATION_ENV, continuation.to_string());
+        continuation.configure(&mut command);
     }
     // A launched session supervisor opens its own store to confirm and
     // renew the claim. It must use the dispatcher's explicit clock, not
@@ -322,7 +322,7 @@ async fn call(
                     &home,
                     &caller,
                     &request,
-                    Some((std::process::id(), continuation.token())),
+                    Some((std::process::id(), &continuation)),
                 )
             })
         } else {

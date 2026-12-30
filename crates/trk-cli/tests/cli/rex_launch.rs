@@ -190,7 +190,8 @@ while True:
             toml::Value::try_from(json!({
                 "OMP_SENTINEL": "env ' \" $HOME ; 雪 {name}",
                 "TRK_NATIVE_SESSION": "{{ session_dir }}",
-                "_TRK_SERVER_CONTINUATION": "fixture-local-continuation"
+                "_TRK_SERVER_CONTINUATION": "fixture-local-continuation",
+                "_TRK_SERVER_STOP_ANCESTRY": "fixture-stop-ancestry"
             }))
             .unwrap(),
         );

@@ -139,7 +139,7 @@ export interface SocketClient extends SharedClient {
   trackingWrite(request: TrackingWriteRequest & { body: { change: { runtime: RuntimeAction } } }): Promise<TrackingResult<RuntimeProjection | RuntimeExecutor>>;
   trackingWrite(request: TrackingWriteRequest): Promise<TrackingWriteResult>;
   /** Private socket only. Negotiate before pairing or stopping. Instance changes on every restart. */
-  serverIdentity(request?: ServerIdentityRequest): Promise<{ "binary": string; "protocol": 4; "installation": string; "storage": number; "console": number; "home": [number, number]; "database": [number, number]; "user": (string | null); "instance": string; "origin": string; "shutdown"?: { "pid": number; "force": boolean; "requests": number; "jobs": number; "worker": (string | null); "gates"?: Array<string> } }>;
+  serverIdentity(request?: ServerIdentityRequest): Promise<{ "binary": string; "protocol": 4; "installation": string; "storage": number; "console": number; "home": [number, number]; "database": [number, number]; "user": (string | null); "instance": string; "origin": string; "shutdown"?: { "pid": number; "force": boolean; "requests": number; "jobs": number; "worker": (string | null); "gate_count"?: number; "gates"?: Array<string> } }>;
   /** Local private socket only. Request graceful shutdown of this instance. */
   stopServer(request: StopServerRequest): Promise<string>;
   /** Local private socket only. Request shutdown and interrupt this instance's gate checks. */
