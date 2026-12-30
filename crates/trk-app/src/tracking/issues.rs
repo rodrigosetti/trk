@@ -14,6 +14,10 @@ use trk_core::{Code, Ctx, Error, Result, StoreOpts};
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Read {
+    MutationIssue {
+        id: String,
+        full: bool,
+    },
     CreateEditor {
         repository: Option<Checkout>,
         issue_type: Option<String>,

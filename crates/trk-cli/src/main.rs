@@ -267,6 +267,9 @@ enum Cmd {
         /// Preview the issue without saving it
         #[arg(long)]
         dry_run: bool,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Change authored fields; $EDITOR with no options
     Edit {
@@ -321,6 +324,9 @@ enum Cmd {
         /// Preview changes without saving them
         #[arg(long)]
         dry_run: bool,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Claim a ready issue: open → claimed
     Claim {
@@ -336,6 +342,9 @@ enum Cmd {
         /// Replace an existing claim, including your own, with a fresh claim
         #[arg(long)]
         force: bool,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Release the claim: claimed → open
     Release {
@@ -348,6 +357,9 @@ enum Cmd {
         /// Note recorded with the release
         #[arg(short = 'm', long)]
         message: Option<String>,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Extend the lease
     Renew {
@@ -357,6 +369,9 @@ enum Cmd {
         /// New lease duration, e.g. 30m (default: configured agent lease for leased claims)
         #[arg(long)]
         lease: Option<String>,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Close an open, claimed or waiting issue
     Close {
@@ -375,6 +390,9 @@ enum Cmd {
         /// Preview the close without saving it
         #[arg(long)]
         dry_run: bool,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// End work without closing: claimed → waiting, for a named gate or human decision
     #[command(
@@ -416,6 +434,9 @@ enum Cmd {
         /// Preview the wait without saving it
         #[arg(long)]
         dry_run: bool,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Return a waiting or closed issue to open
     Reopen {
@@ -425,6 +446,9 @@ enum Cmd {
         /// Note recorded with the reopen
         #[arg(short = 'm', long)]
         message: Option<String>,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Continue a waiting issue with human instructions
     #[command(
@@ -464,6 +488,9 @@ enum Cmd {
         start_if_gone: bool,
         #[arg(long, hide = true, conflicts_with = "chat_reply")]
         expect_wait_id: Option<String>,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Inspect and run the waiting queue
     Queue {
@@ -480,6 +507,9 @@ enum Cmd {
         /// Sequence number of the note this note amends
         #[arg(long)]
         amends: Option<i64>,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Add or remove a blocker relationship between issues
     Dep {
@@ -501,6 +531,9 @@ enum Cmd {
         /// Short display text, e.g. "PR #12"; again with the same URL to change it
         #[arg(short, long)]
         label: Option<String>,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Remove a link from an issue
     Unlink {
@@ -509,6 +542,9 @@ enum Cmd {
         id: String,
         /// Web address to remove
         url: String,
+        /// Show detailed human output instead of a one-line receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Timeline of one issue, or all events including epic changes
     Log {
@@ -868,6 +904,9 @@ struct DepArgs {
     /// Issue blocking this issue
     #[arg(long, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
     blocked_by: Option<String>,
+    /// Show detailed human output instead of a one-line receipt
+    #[arg(long)]
+    full: bool,
 }
 
 impl DepArgs {

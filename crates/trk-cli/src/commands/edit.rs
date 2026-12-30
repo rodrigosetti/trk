@@ -2,16 +2,21 @@ use trk_core::error::Result;
 
 use crate::Cmd;
 use crate::env::Env;
-use crate::render::Out;
+use crate::render::{Out, Renderer};
 
-use super::read_value;
+use super::{read_value, receipt::Receipt};
 use crate::{editor, server};
 use trk_app::tracking::issues::{Change, EditEditor, Read, empty, needs_stored};
 use trk_core::error::bad_args;
 use trk_core::ops::Edit;
 use trk_core::repository::Checkout;
 
-pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out> {
+pub(super) fn run(
+    env: &Env,
+    cmd: Cmd,
+    checkout: Option<Checkout>,
+    renderer: &Renderer,
+) -> Result<Out> {
     match cmd {
         Cmd::Edit {
             id,
@@ -31,6 +36,7 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
             clear_tags,
             blocker_mode,
             dry_run,
+            full,
         } => edit(
             env,
             id,
@@ -65,13 +71,21 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
                     .transpose()?,
             },
             dry_run,
+            Receipt { renderer, full },
         ),
         _ => unreachable!(),
     }
 }
 
-fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
+fn edit(env: &Env, id: String, e: Edit, dry_run: bool, receipt: Receipt<'_>) -> Result<Out> {
     env.actor()?;
+    let render = |data| {
+        if dry_run {
+            receipt.issue(data, "Would edit", "proposed, not saved")
+        } else {
+            receipt.issue(data, "Edited", "saved")
+        }
+    };
     if !empty(&e) {
         let expected_repository = if needs_stored(&e) {
             Some(server::read(env, Read::EditRepository { id: id.clone() })?)
@@ -87,7 +101,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
             },
             dry_run,
         )
-        .map(Out::Issue);
+        .map(render);
     }
     let EditEditor {
         issue: cur,
@@ -155,5 +169,5 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
             dry_run,
         )
     })?;
-    Ok(Out::Issue(v))
+    Ok(render(v))
 }
