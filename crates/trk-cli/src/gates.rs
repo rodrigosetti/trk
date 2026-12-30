@@ -13,7 +13,7 @@ use trk_core::config_v2::gate_discovery::{self, DiscoveredGate, GateDiscovery, G
 use trk_core::config_v2::gates::{
     GateFirstCheck, GateHandler, GateOnPass, GateParameter, MAX_SCRIPT_BYTES, ScriptSubmission,
 };
-use trk_core::config_v2::graph::{BundleId, ImportGraph};
+use trk_core::config_v2::graph::BundleId;
 use trk_core::config_v2::resources::{PreLockResources, ResourceProvider, Standard300Resources};
 use trk_core::error::{Code, Error, Result};
 use trk_core::view::With;
@@ -220,20 +220,21 @@ fn uses_standard_300(plan: &Value) -> bool {
         })
 }
 
-// Re-read imports from the trusted installation and repository roots. Never
-// execute recorded TOML, or reconstruct a historical catalog by dropping gates.
+// Reuse the validated installation and repository graphs, including unrelated
+// current exports. Never execute recorded TOML or drop gates from a selection.
 fn resolve_prior_catalog(env: &mut Env, provider: &'static dyn ResourceProvider) -> Result<()> {
     use trk_core::config_v2::catalog::Catalog;
-    let prior = |graph: &ImportGraph<'_>| {
-        let BundleId::File(path) = &graph.root else {
-            return Err(invalid("expected an installation or checkout manifest"));
-        };
-        ImportGraph::from_text(path, graph.source(&graph.root), provider).map_err(invalid)
-    };
-    let project = prior(&env.schema2.project)?;
-    env.schema2.catalog = match &env.schema2.user {
-        Some(user) => Catalog::for_repository(&prior(user)?, &project),
-        None => Catalog::resolve(None, &project),
+    let schema = &mut env.schema2;
+    schema
+        .project
+        .use_prior_gate_policy(provider)
+        .map_err(invalid)?;
+    schema.catalog = match &mut schema.user {
+        Some(user) => {
+            user.use_prior_gate_policy(provider).map_err(invalid)?;
+            Catalog::for_repository(user, &schema.project)
+        }
+        None => Catalog::resolve(None, &schema.project),
     }
     .map_err(invalid)?;
     Ok(())

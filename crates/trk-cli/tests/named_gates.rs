@@ -354,6 +354,11 @@ fn standard_300_unmanaged_timer_retains_its_lane_and_honors_revocation() {
     // Actual 3.0.0 timer fingerprint with lock requirements, no selected plan.
     let digest = "sha256:83f3183bd2fdcc806966e63d86827a2e1d0507c891dcc98f3b68edbef278ce1d";
     historical_wait(&f, Some(digest), false);
+    let config = std::fs::read_to_string(f.dir.path().join(".trk/config.toml")).unwrap();
+    f.write(
+        "config.toml",
+        &format!("{config}\n[exports.gates]\nready = 'std.gates.blockers-satisfied'\n"),
+    );
     let preview = &f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0];
     assert!(preview["problem"].is_null(), "{preview}");
     assert!(

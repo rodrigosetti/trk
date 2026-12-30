@@ -379,6 +379,23 @@ fn standard_300_session_can_still_land_but_cannot_acquire_new_gates() {
             Ok(())
         })
         .unwrap();
+    // Current exports and unrelated active workflows may already use the new
+    // gate. They must remain valid without changing the recorded branch policy.
+    let config = f.dir.path().join(".trk/config.toml");
+    let mut local = std::fs::read_to_string(&config).unwrap();
+    local.push_str(
+        r#"
+[exports.gates]
+ready = "std.gates.blockers-satisfied"
+[routes.research]
+agent = "std.agents.researcher"
+workflow = "workflows.investigate"
+[workflows.investigate]
+extends = "std.workflows.notes"
+gates = ["std.gates.blockers-satisfied"]
+"#,
+    );
+    std::fs::write(&config, &local).unwrap();
     let discovery = f.ok(&["gates", "--issue", &f.id]);
     assert_eq!(discovery["landing"], "landings.local_merge", "{discovery}");
     let names: Vec<_> = discovery["gates"]
@@ -393,8 +410,6 @@ fn standard_300_session_can_still_land_but_cannot_acquire_new_gates() {
         accepted["waiting"]["definition_fingerprint"],
         plan["gates"]["gates"][1]["definition_fingerprint"]
     );
-    let config = f.dir.path().join(".trk/config.toml");
-    let local = std::fs::read_to_string(&config).unwrap();
     std::fs::write(
         &config,
         local.replace("compositions.local", "compositions.github"),
