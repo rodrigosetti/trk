@@ -66,6 +66,24 @@ impl Ctx<'_> {
         Ok(true)
     }
 
+    fn check_recovery_capacity(&self, id: &str, worker: &str, slots: Option<usize>) -> Result<()> {
+        let worker_limit = slots.ok_or_else(|| {
+            Error::new(
+                Code::InvalidState,
+                "the original worker is no longer configured",
+            )
+            .with_issue(id)
+        })?;
+        let limits = crate::worker::OriginalSlots {
+            worker: worker_limit,
+            installation: self.opts.worker_capacity,
+        };
+        if let Some(reason) = self.worker_slot_blocker(worker, limits)? {
+            return Err(Error::new(Code::InvalidState, reason).with_issue(id));
+        }
+        Ok(())
+    }
+
     /// Recover only the latest expired claim of the caller's original live run.
     /// `Store::write` serializes process evidence, admission, capacity and restoration.
     ///
@@ -165,16 +183,7 @@ impl Ctx<'_> {
         }
         let attempt: Option<String> = if let Some(worker) = &worker {
             crate::worker::check_worker_scope(worker, &issue)?;
-            let slots = worker_slots.get(worker).ok_or_else(|| {
-                Error::new(
-                    Code::InvalidState,
-                    "the original worker is no longer configured",
-                )
-                .with_issue(&id)
-            })?;
-            if let Some(reason) = self.worker_slot_blocker(worker, *slots)? {
-                return Err(Error::new(Code::InvalidState, reason).with_issue(&id));
-            }
+            self.check_recovery_capacity(&id, worker, worker_slots.get(worker).copied())?;
             Some(
                 self.conn
                     .query_row(

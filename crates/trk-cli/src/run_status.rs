@@ -224,6 +224,8 @@ fn inspect_record(
 
     let (terminal_presence, launcher_recovery) = if !probe {
         (None, None)
+    } else if record.worker.is_some() && c.worker_route_unconfirmed(&record.id)? {
+        (None, Some("The launcher has not confirmed the worker terminal. Inspect the launch before taking recovery action.".into()))
     } else if let Some(rex) = &record.rex {
         (crate::rex::terminal_presence(rex), None)
     } else {
@@ -525,6 +527,9 @@ mod tests {
         let (_dir, mut store, env, run) = fixture("false");
         store
             .write(AGENT, false, |c| {
+                let attempt = c.worker_attempts("pool")?.remove(0);
+                c.worker_phase(&attempt.id, "launching")?;
+                c.worker_phase(&attempt.id, "started")?;
                 c.wait(
                     &run.issue_id,
                     WaitOpts {
@@ -592,10 +597,8 @@ mod tests {
             .iter()
             .find(|worker| worker.worker == "pool")
             .unwrap();
-        assert_eq!(
-            worker.occupied, 1,
-            "disconnection never releases worker capacity"
-        );
+        assert_eq!(worker.owned, 1, "disconnection does not end ownership");
+        assert_eq!(worker.occupied, 0, "waiting releases execution capacity");
         assert_eq!(worker.attempts[0]["diagnostics"], expected);
         let crate::render::Out::Text(_, sessions) = crate::run::sessions(&env).unwrap() else {
             panic!("sessions must retain its serializable text output");

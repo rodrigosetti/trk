@@ -1,4 +1,4 @@
-//! Durable worker slot reservations, owned by the launched session rather than a lease.
+//! Durable session ownership and transactional execution capacity.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -9,6 +9,9 @@ use crate::model::{ActorId, State, fmt_ts};
 use crate::ops::ClaimOpts;
 use crate::queue::QueueFailure;
 use crate::store::Ctx;
+
+mod resume;
+pub use resume::{Continuation, OriginalSlots, Resumption, WorkerLimits, has_resumptions};
 
 /// Persisted worker intent and diagnostics, independent of waiting-queue intent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,6 +33,8 @@ pub struct WorkerStatus {
     pub configured: bool,
     pub query: Option<String>,
     pub slots: Option<usize>,
+    pub owned: usize,
+    pub resumptions: Vec<String>,
     pub occupied: usize,
     pub available: usize,
     pub intent: String,
@@ -141,11 +146,16 @@ pub struct WorkerAttempt {
     pub claim: i64,
     pub run_id: String,
     pub phase: String,
+    pub occupies_slot: bool,
     pub pid: i64,
     pub host: Option<String>,
     pub created_at: String,
 }
 
+// A fast run can wait before its launcher confirms startup. Only a confirmed
+// attempt may yield its slot; uncertain starts retain it even after expiry.
+const OCCUPIES: &str = "phase <> 'ended' AND (phase <> 'started' OR NOT EXISTS (
+    SELECT 1 FROM run r WHERE r.id = worker_attempt.run_id AND r.phase = 'waiting'))";
 const COLS: &str = "id, worker, issue, actor, claim, phase, pid, host, created_at, run_id";
 
 fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
@@ -160,6 +170,7 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
         host: row.get(7)?,
         created_at: row.get(8)?,
         run_id: row.get(9)?,
+        occupies_slot: row.get(10)?,
     })
 }
 
@@ -187,9 +198,13 @@ impl Ctx<'_> {
              UNION SELECT worker FROM worker_attempt WHERE phase <> 'ended'
              ORDER BY 1",
         )?;
-        Ok(stmt
+        let mut names = stmt
             .query_map([], |row| row.get(0))?
-            .collect::<std::result::Result<_, _>>()?)
+            .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
+        for pending in self.resumptions()? {
+            names.insert(pending.worker);
+        }
+        Ok(names.into_iter().collect())
     }
 
     /// List persisted rows, including disabled workers, in name order.
@@ -294,7 +309,7 @@ impl Ctx<'_> {
             [name],
             |row| row.get(0),
         )?;
-        if occupied {
+        if occupied || !self.worker_resumptions(name)?.is_empty() {
             return Err(Error::new(
                 Code::Busy,
                 format!("cannot forget worker '{name}' while attempt or run ownership remains"),
@@ -404,11 +419,26 @@ impl Ctx<'_> {
     /// Returns an error if outstanding attempts cannot be read.
     pub fn worker_attempts(&self, name: &str) -> Result<Vec<WorkerAttempt>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {COLS} FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended' ORDER BY claim"
+            "SELECT {COLS}, {OCCUPIES} FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended' ORDER BY claim"
         ))?;
         Ok(stmt
             .query_map([name], row_to_attempt)?
             .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Whether a lease sweep could free capacity without another admission.
+    /// The write transaction still decides expiry and protects uncertain starts.
+    ///
+    /// # Errors
+    /// Fails if the worker or claim records cannot be read.
+    pub fn expired_worker_claim(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM worker_attempt w JOIN claim c ON c.id=w.claim
+             WHERE w.phase='started' AND c.released_at IS NULL AND c.lease_until < ?1)",
+            )?
+            .query_row([self.ts()], |row| row.get(0))?)
     }
 
     /// Free installation slots, including all scopes and even removed workers'
@@ -417,31 +447,42 @@ impl Ctx<'_> {
     /// # Errors
     /// Fails if the number of occupied slots cannot be read as a `usize`.
     pub fn worker_capacity_remaining(&self) -> Result<Option<usize>> {
-        let Some(limit) = self.opts.worker_capacity else {
+        self.remaining_at(self.opts.worker_capacity)
+    }
+
+    fn remaining_at(&self, limit: Option<usize>) -> Result<Option<usize>> {
+        let Some(limit) = limit else {
             return Ok(None);
         };
         let occupied: usize = self.conn.query_row(
-            "SELECT count(*) FROM worker_attempt WHERE phase <> 'ended'",
+            &format!("SELECT count(*) FROM worker_attempt WHERE {OCCUPIES}"),
             [],
             |row| row.get(0),
         )?;
         Ok(Some(limit.saturating_sub(occupied)))
     }
 
+    /// Reservations, uncertain starts and executing sessions, excluding waits.
+    ///
+    /// # Errors
+    /// Fails if the outstanding attempts cannot be counted.
+    pub fn worker_occupied(&self, name: &str) -> Result<usize> {
+        Ok(self.conn.query_row(
+            &format!("SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND {OCCUPIES}"),
+            [name],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn worker_slot_blocker(
         &self,
         name: &str,
-        slots: usize,
+        slots: OriginalSlots,
     ) -> Result<Option<&'static str>> {
-        let occupied: usize = self.conn.query_row(
-            "SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended'",
-            [name],
-            |row| row.get(0),
-        )?;
-        if occupied >= slots {
+        if self.worker_occupied(name)? >= slots.worker {
             return Ok(Some("the original worker has no free slots"));
         }
-        if self.worker_capacity_remaining()? == Some(0) {
+        if self.remaining_at(slots.installation)? == Some(0) {
             return Ok(Some("the installation has no free worker slots"));
         }
         Ok(None)
@@ -463,22 +504,23 @@ impl Ctx<'_> {
         if opts.force {
             return Err(bad_args("worker reservations cannot force claims"));
         }
-        self.reserve_worker_with(name, slots, issue, || self.claim(issue, opts))
-    }
-
-    pub(crate) fn reserve_worker_with(
-        &self,
-        name: &str,
-        slots: usize,
-        issue: &str,
-        claim: impl FnOnce() -> Result<crate::model::Claim>,
-    ) -> Result<Option<WorkerAttempt>> {
         if slots == 0 {
             return Err(bad_args("worker slots must be positive"));
         }
-        if self.worker_slot_blocker(name, slots)?.is_some() {
+        if self.worker_available(name, slots)? == 0 {
             return Ok(None);
         }
+        self.reserve_worker_with(name, issue, || self.claim(issue, opts))
+            .map(Some)
+    }
+
+    // Caller has checked fresh or continuation capacity in this transaction.
+    pub(crate) fn reserve_worker_with(
+        &self,
+        name: &str,
+        issue: &str,
+        claim: impl FnOnce() -> Result<crate::model::Claim>,
+    ) -> Result<WorkerAttempt> {
         let issue = self.resolve_id(issue)?;
         let target = self.issue(&issue)?;
         check_worker_scope(name, &target)?;
@@ -502,6 +544,7 @@ impl Ctx<'_> {
             claim: claim.id,
             run_id: run.id.into(),
             phase: "reserved".into(),
+            occupies_slot: true,
             pid: i64::from(std::process::id()),
             host: crate::system::hostname().map(str::to_owned),
             // Process identity must use physical time, never a logical test clock.
@@ -513,7 +556,112 @@ impl Ctx<'_> {
             params![attempt.id, attempt.worker, attempt.issue, attempt.actor, attempt.claim,
                 attempt.phase, attempt.pid, attempt.host, attempt.created_at, attempt.run_id],
         )?;
-        Ok(Some(attempt))
+        Ok(attempt)
+    }
+
+    /// The generated name is only a proposal until the external launcher
+    /// returns. A harness can confirm its own spawn before that happens.
+    ///
+    /// # Errors
+    /// Refuses a foreign, retired or invalid launch admission.
+    pub fn begin_worker_launch(&self, id: &str) -> Result<bool> {
+        let attempt = self.worker_attempt(id)?;
+        if attempt.phase != "reserved" || !self.worker_phase(id, "launching")? {
+            return Ok(false);
+        }
+        // Keep the owner pair intact even if startup fails. Rex has no
+        // proposed terminal and binds its own address during registration.
+        if self.run_record(&attempt.run_id)?.terminal.is_some() {
+            self.event(
+                Some(&attempt.issue),
+                "set",
+                json!({"worker_route": attempt.run_id, "pending": true}),
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// Whether an external worker launcher has yet to supply a usable address.
+    /// Startup confirmation by the child does not confirm the parent's route.
+    ///
+    /// # Errors
+    /// Propagates failures reading the launch journal.
+    pub fn worker_route_unconfirmed(&self, run: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT coalesce((SELECT json_extract(e.payload,'$.pending')
+             FROM run r JOIN event e ON e.issue_id=r.issue_id AND e.actor=r.actor
+             WHERE r.id=?1 AND r.worker IS NOT NULL AND e.op='set'
+               AND json_extract(e.payload,'$.worker_route')=r.id
+             ORDER BY e.seq DESC LIMIT 1), 0)",
+            )?
+            .query_row([run], |row| row.get(0))?)
+    }
+
+    /// Complete the exact launch even if the session has since waited or
+    /// rotated its claim. Never redirect another run or a different wait.
+    ///
+    /// # Errors
+    /// Rejects a stale owner, changed route or mismatched accepted wait.
+    pub fn finish_worker_launch(&self, id: &str, terminal: &str) -> Result<()> {
+        let attempt = self.worker_attempt(id)?;
+        let stale = || Error::new(Code::InvalidState, "worker launch identity changed");
+        let ended = attempt.phase == "ended";
+        let run = self.run_record(&attempt.run_id)?;
+        if attempt.actor != self.actor_str()?
+            || run.actor != attempt.actor
+            || run.issue_id.as_str() != attempt.issue
+            || run.worker.as_deref() != Some(&attempt.worker)
+            || self.opts.run_authority.as_ref().is_some_and(|a| {
+                a.run_id != run.id || a.generation.is_some_and(|g| g != run.authority_generation)
+            })
+        {
+            return Err(stale());
+        }
+        let claim = self.latest_claim(&attempt.issue)?.ok_or_else(stale)?;
+        if ended
+            && (claim.id != attempt.claim || self.issue(&attempt.issue)?.state != State::Waiting)
+        {
+            // A released, closed or superseded session no longer owns a wait.
+            return Ok(());
+        }
+        if claim.actor != attempt.actor
+            || claim.id != attempt.claim
+            || claim.run_id.as_ref() != Some(&run.id)
+            || claim.authority_generation != Some(run.authority_generation)
+            || run.terminal != claim.terminal
+            || !self.worker_route_unconfirmed(&attempt.run_id)?
+        {
+            return Err(stale());
+        }
+        if ended {
+            // The supervisor may have revoked the session before its launcher
+            // returned. This binds evidence for replacement, never authority.
+            if run.outcome.as_deref() != Some("session_ended") || claim.released_at.is_none() {
+                return Err(stale());
+            }
+        } else {
+            self.guard_run_claim(&claim)?;
+        }
+        let wait = if claim.released_at.is_some() {
+            Some(
+                self.accepted_wait(&attempt.issue)?
+                    .filter(|w| {
+                        w.original_claim
+                            .as_ref()
+                            .is_some_and(|c| claim.matches_waiting_session(c))
+                    })
+                    .ok_or_else(stale)?,
+            )
+        } else {
+            None
+        };
+        self.bind_claim_terminal(&claim, terminal, wait.as_ref().map(|w| w.wait_id.as_str()))?;
+        if !ended {
+            self.worker_phase(id, "started")?;
+        }
+        Ok(())
     }
 
     /// Advance only the owning session's launch phase. A fast session may already have ended.
@@ -620,7 +768,7 @@ impl Ctx<'_> {
     fn worker_attempt(&self, id: &str) -> Result<WorkerAttempt> {
         self.conn
             .query_row(
-                &format!("SELECT {COLS} FROM worker_attempt WHERE id = ?1"),
+                &format!("SELECT {COLS}, {OCCUPIES} FROM worker_attempt WHERE id = ?1"),
                 [id],
                 row_to_attempt,
             )

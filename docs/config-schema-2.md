@@ -888,8 +888,8 @@ The optional settings fields are:
 | `claims` | `agent_lease` string |
 | `wait` | `chat_resume` boolean (deprecated; [migration](configuration.md#migration-waiting-settings)) |
 | `queue` | `interval`, `timeout`, `gc_grace` strings; `max_wakes` unsigned 32-bit integer; `start_if_gone` and `gc` booleans |
-| `capacity` | `slots` positive integer, installation-wide limit on outstanding worker attempts |
-| `workers.<name>` | `query` string and `slots` positive integer, both required per worker |
+| `capacity` | `slots` positive integer, installation-wide limit on concurrent worker execution, excluding idle waits and queued resumptions |
+| `workers.<name>` | `query` string and `slots` positive integer, both required per worker; same counting rules as `capacity` |
 | `run` | `worktrees`, `base`, `verify` strings |
 | `skill` | `path` string, `links` strings[] |
 | `views.<name>` | `query`, `sort` strings; `fields` strings[]; `limit` nonnegative platform-sized integer |

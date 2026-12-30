@@ -2,6 +2,7 @@ use std::path::Path;
 
 use trk_core::error::{Code, Error, Result, bad_args};
 use trk_core::repository::Checkout;
+use trk_core::worker::OriginalSlots;
 use trk_core::worker_scope::{key, split};
 use trk_core::{Ctx, Store};
 
@@ -107,10 +108,27 @@ impl Scope {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Limits(pub trk_core::config::ConfigDir);
+
+impl trk_core::worker::WorkerLimits for Limits {
+    fn slots(&self, run: &trk_core::run::RunRecord, _: Option<usize>) -> Result<OriginalSlots> {
+        resolve_slots(&self.0, run)?
+            .ok_or_else(|| Error::new(Code::InvalidState, "missing worker identity"))
+    }
+}
+
 /// Recovery follows the worker owner, not the caller or the issue catalog.
 /// This is also used inside lease restoration: metadata and config reads only.
 pub(crate) fn original_slots(
     env: &Env,
+    run: &trk_core::run::RunRecord,
+) -> Result<Option<OriginalSlots>> {
+    resolve_slots(&env.config, run)
+}
+
+fn resolve_slots(
+    root: &trk_core::config::ConfigDir,
     run: &trk_core::run::RunRecord,
 ) -> Result<Option<OriginalSlots>> {
     let Some(worker) = &run.worker else {
@@ -126,9 +144,9 @@ pub(crate) fn original_slots(
                 Error::new(Code::InvalidState, "worker and original checkout disagree")
             })?;
         checkout.check_metadata()?;
-        Schema2::for_repository(&env.config, Path::new(&checkout.primary_root))?
+        Schema2::for_repository(root, Path::new(&checkout.primary_root))?
     } else {
-        Schema2::load(&env.config)?
+        Schema2::load(root)?
     };
     let slots = config
         .catalog
@@ -152,9 +170,4 @@ pub(crate) fn original_slots(
             .slots
             .map(std::num::NonZeroUsize::get),
     }))
-}
-
-pub(crate) struct OriginalSlots {
-    pub worker: usize,
-    pub installation: Option<usize>,
 }

@@ -106,11 +106,16 @@ pub(crate) fn execute(
             change,
             dry_run,
         } => {
-            if matches!(change, Change::ChatReply { .. }) {
+            let resume = matches!(change, Change::ChatReply { .. } | Change::Resume { .. });
+            let data = if matches!(change, Change::ChatReply { .. }) {
                 crate::check::with_queue_lock(&env, || write(&env, key, change, dry_run))
             } else {
                 write(&env, key, change, dry_run)
+            }?;
+            if standalone && !dry_run && resume && data["outcome"] == "queued" {
+                crate::server::workers::schedule_resume(&env);
             }
+            Ok(data)
         }
     }
 }
@@ -135,8 +140,13 @@ fn apply(c: &Ctx<'_>, change: Change, admission: Option<crate::gates::Admission>
             let id = c.resolve_id(&id)?;
             let execution = c.reserve_execution(&id, trk_core::execution::Kind::Resume, None)?;
             let previous = c.latest_claim(&id)?.map(|claim| claim.id);
-            let claim = c.resume_chat(&id, &message)?;
+            let claim = c.request_chat_resume(&id, &message)?;
             execution.release(c)?;
+            let Some(claim) = claim else {
+                return Ok(
+                    json!({"issue":id,"outcome":"queued","chat_reply":true,"delivered":false}),
+                );
+            };
             Ok(
                 json!({"issue":id,"actor":claim.actor,"terminal":claim.terminal,
                 "claim":claim.id,"resumed_from":previous,"message":message,
@@ -368,7 +378,12 @@ pub(super) fn resume(
         }
     };
     let data = crate::server::write(env, change, false)?;
-    let (action, session) = if chat_reply {
+    let (action, session) = if data["outcome"] == "queued" {
+        (
+            "Queued resume for",
+            "waiting for worker capacity; no claim restored",
+        )
+    } else if chat_reply {
         ("Resumed", "original session from reported human chat reply")
     } else if data["outcome"] == "replacement_started" {
         ("Started replacement for", "new session")

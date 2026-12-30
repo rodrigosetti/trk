@@ -407,15 +407,8 @@ async fn action(
             Outcome::Dispatch(()) => {
                 let receipt = match op.control {
                     Control::StartWorker { .. } | Control::StartQueue {} => {
-                        if !local {
-                            // Tailnet listeners never schedule. Socket discovery uses
-                            // chdir on Darwin, so run it outside this threaded server.
-                            let started = std::process::Command::new(std::env::current_exe()?)
-                                .args(["server", "start"]).env("TRK_HOME", &env.loc.home.dir)
-                                .current_dir(&env.loc.home.dir).output()?;
-                            if !started.status.success() || crate::server::workers::require(&env.loc.home.dir).is_err() {
-                                return Ok(Err(unknown()));
-                            }
+                        if !local && (!super::start_local(&env)? || crate::server::workers::require(&env.loc.home.dir).is_err()) {
+                            return Ok(Err(unknown()));
                         }
                         if matches!(op.control, Control::StartQueue {}) && lifecycle::start_runner(&env, store, actor, true).is_err() {
                             return Ok(Err(unknown()));

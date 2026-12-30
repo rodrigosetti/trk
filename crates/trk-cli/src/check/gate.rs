@@ -612,6 +612,9 @@ pub(super) fn observe(
             )
         });
     }
+    if lock.execution.owner.kind == super::Kind::Resume {
+        return Ok(None);
+    }
     let reservation = store.write(actor, false, |c| {
         if !lock.execution.current(c)? {
             return Ok(None);
@@ -629,6 +632,7 @@ pub(super) fn observe(
                 !brokers.is_empty() && brokers.values().all(|broker| broker["recoverable"] == true)
             });
     let mut attestations = Value::Null;
+    let timer = Instant::now();
     let evidence = if fresh || recoverable {
         execute(
             &Attempt {
@@ -651,6 +655,7 @@ pub(super) fn observe(
             "previous runner stopped before durably recording this attempt; it was not executed again",
         )
     };
+    let duration_ms = u64::try_from(timer.elapsed().as_millis()).map_err(std::io::Error::other)?;
     store.write(actor, false, |c| {
         if !lock.execution.current(c)? {
             return Ok(None);
@@ -659,8 +664,11 @@ pub(super) fn observe(
         c.record_attested_gate_result(
             &issue.id,
             &accepted.wait_id,
-            &attempt,
-            &started,
+            trk_core::waits::GateAttempt {
+                id: &attempt,
+                started_at: &started,
+                duration_ms: Some(duration_ms),
+            },
             evidence,
             attestations,
         )

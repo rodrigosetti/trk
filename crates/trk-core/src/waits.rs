@@ -115,6 +115,14 @@ pub enum GateEvidence {
     RunnerError { error: RunnerError },
 }
 
+/// Runner-owned identity and timing, independent of handler evidence.
+#[derive(Debug, Clone, Copy)]
+pub struct GateAttempt<'a> {
+    pub id: &'a str,
+    pub started_at: &'a str,
+    pub duration_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GateResultRecord {
     pub result_id: String,
@@ -123,6 +131,9 @@ pub struct GateResultRecord {
     pub started_at: String,
     pub finished_at: String,
     pub last_checked_at: String,
+    /// Monotonic observation time, excluding any delay before disposition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     /// Includes the exact accepted definition, display schema and pending reason.
     pub accepted: AcceptedWait,
     pub evidence: GateEvidence,
@@ -133,6 +144,25 @@ pub struct GateResultRecord {
     pub disposition: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<Value>,
+}
+
+impl GateResultRecord {
+    /// Use only the original observation's clocks, even after a restart.
+    ///
+    /// # Errors
+    /// Fails if an older snapshot has no measurement and invalid timestamps.
+    pub fn observation_duration_ms(&self) -> Result<u64> {
+        if let Some(ms) = self.duration_ms {
+            return Ok(ms);
+        }
+        let timestamp = |text: &str| {
+            text.parse::<jiff::Timestamp>()
+                .map_err(|_| Error::new(Code::Internal, "invalid gate result timestamp"))
+        };
+        let elapsed = timestamp(&self.finished_at)?.duration_since(timestamp(&self.started_at)?);
+        u64::try_from(elapsed.as_millis())
+            .map_err(|_| Error::new(Code::Internal, "invalid gate observation duration"))
+    }
 }
 
 impl Ctx<'_> {
@@ -216,6 +246,35 @@ impl Ctx<'_> {
     /// # Errors
     /// Fails for an unknown wait, an invalid snapshot or a database read error.
     pub fn wait_record(&self, wait_id: &str) -> Result<AcceptedWait> {
+        let mut wait = self.wait_snapshot(wait_id)?;
+        // Keep the accepted policy immutable. The sole late-bound field
+        // comes from the launcher's binding for this exact wait and claim.
+        if let Some(claim) = &mut wait.original_claim
+            && claim.run_id.is_some()
+            && let Some(terminal) = self
+                .conn
+                .query_row(
+                    "SELECT json_extract(payload, '$.changes.\"claim.terminal\".to')
+                 FROM event WHERE issue_id=?1 AND seq>?2 AND op='set' AND actor=?3
+                 AND json_extract(payload,'$.claim')=?4 AND json_extract(payload,'$.launch_wait')=?5
+                 ORDER BY seq LIMIT 1",
+                    params![
+                        claim.issue_id,
+                        wait.revision,
+                        claim.actor,
+                        claim.id,
+                        wait_id
+                    ],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+        {
+            claim.terminal = Some(terminal);
+        }
+        Ok(wait)
+    }
+
+    pub(crate) fn wait_snapshot(&self, wait_id: &str) -> Result<AcceptedWait> {
         let (snapshot, claim): (String, Option<i64>) = self
             .conn
             .query_row(
@@ -349,7 +408,17 @@ impl Ctx<'_> {
         started_at: &str,
         evidence: GateEvidence,
     ) -> Result<Option<GateResultRecord>> {
-        self.record_attested_gate_result(id, wait_id, attempt_id, started_at, evidence, Value::Null)
+        self.record_attested_gate_result(
+            id,
+            wait_id,
+            GateAttempt {
+                id: attempt_id,
+                started_at,
+                duration_ms: None,
+            },
+            evidence,
+            Value::Null,
+        )
     }
 
     /// Trusted runner entry point: capabilities must come from independently
@@ -362,11 +431,15 @@ impl Ctx<'_> {
         &self,
         id: &str,
         wait_id: &str,
-        attempt_id: &str,
-        started_at: &str,
+        attempt: GateAttempt<'_>,
         evidence: GateEvidence,
         attestations: Value,
     ) -> Result<Option<GateResultRecord>> {
+        let GateAttempt {
+            id: attempt_id,
+            started_at,
+            duration_ms,
+        } = attempt;
         let Some(accepted) = self.accepted_wait(id)? else {
             return Ok(None);
         };
@@ -413,6 +486,7 @@ impl Ctx<'_> {
             started_at: started_at.into(),
             finished_at: self.now.to_string(),
             last_checked_at: self.now.to_string(),
+            duration_ms,
             accepted,
             evidence,
             attestations,
@@ -423,6 +497,7 @@ impl Ctx<'_> {
             "INSERT INTO gate_result(result_id,wait_id,attempt_id,finished_at,snapshot) VALUES (?1,?2,?3,?4,?5)",
             params![record.result_id, wait_id, attempt_id, record.finished_at, serde_json::to_string(&record)?],
         )?;
+        self.stage_gate_wake(&record)?;
         Ok(Some(record))
     }
 

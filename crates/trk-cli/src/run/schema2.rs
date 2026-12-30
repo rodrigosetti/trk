@@ -56,6 +56,32 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     selected.map_err(|error| error.with_detail("plan", plan.inspection()))
 }
 
+fn check_selected_launcher(
+    plan: &mut RunPlan,
+    launcher: &Launcher,
+    caller: Option<&trk_app::tracking::Caller>,
+) -> Result<()> {
+    if !launcher.is_rex() && !launcher.is_available(caller) {
+        return Err(Error::new(
+            Code::ConfigInvalid,
+            "selected launcher is unavailable",
+        ));
+    }
+    for candidate in &mut plan.launchers {
+        if Some(&candidate.name) == launcher.name.as_ref() {
+            candidate.availability = Availability::Available;
+        }
+    }
+    for candidate in &mut plan.availability {
+        if matches!(candidate.kind, AvailabilityKind::Launcher)
+            && Some(&candidate.name) == launcher.name.as_ref()
+        {
+            candidate.availability = Availability::Available;
+        }
+    }
+    Ok(())
+}
+
 fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String {
     // The host launcher can finish admitted work during a drain; its new
     // session has independent intake, even before the launcher returns.
@@ -617,9 +643,26 @@ impl Proposal<'_> {
         let mut selected = match browser {
             Some(request) => request
                 .destination
-                .map(|destination| launcher::explicit(env, destination))
+                .map(|destination| launcher::explicit(env, &destination.profile))
                 .transpose()?,
             None if !args.dry_run && !args.print && !args.foreground => {
+                if let Some(run_id) = self
+                    .admission
+                    .replacement
+                    .as_ref()
+                    .and_then(|r| r.previous().run_id.as_deref())
+                    && let Some(launcher) = read_store.read(None, |c| {
+                        launcher::worker_replacement(
+                            env,
+                            c,
+                            c.run_record(run_id)?,
+                            repository.map(|repo| repo.id.as_str()),
+                        )
+                    })?
+                {
+                    check_selected_launcher(decisions, &launcher, env.caller.as_ref())?;
+                    return Ok(Some(launcher));
+                }
                 Some(choose_launcher(decisions, env)?)
             }
             None => None,
@@ -749,6 +792,9 @@ impl Proposal<'_> {
                 launcher,
                 self.repository.as_ref().map(|repo| repo.id.as_str())
             )?);
+            if self.admission.worker.is_some() || self.admission.replacement.is_some() {
+                identity["replacement_pin"] = json!(launcher::replacement_pin(launcher)?);
+            }
         }
         if branch.is_some() {
             identity["verification"] = json!(crate::gates::verification_pin(env));
@@ -812,24 +858,7 @@ impl Proposal<'_> {
             // Do not let an unapproved launch run even a configured availability
             // probe. Unlike the CLI, an unavailable selection never falls through.
             let launcher = selected.as_ref().ok_or_else(stale_preview)?;
-            if !launcher.is_rex() && !launcher.is_available(None) {
-                return Err(Error::new(
-                    Code::ConfigInvalid,
-                    "selected launcher is unavailable",
-                ));
-            }
-            for candidate in &mut plan.launchers {
-                if Some(&candidate.name) == launcher.name.as_ref() {
-                    candidate.availability = Availability::Available;
-                }
-            }
-            for candidate in &mut plan.availability {
-                if matches!(candidate.kind, AvailabilityKind::Launcher)
-                    && Some(&candidate.name) == launcher.name.as_ref()
-                {
-                    candidate.availability = Availability::Available;
-                }
-            }
+            check_selected_launcher(plan, launcher, None)?;
         }
         if args.dry_run {
             let data = if args.full {
@@ -907,7 +936,7 @@ impl Proposal<'_> {
         snapshot["identity"] = identity.clone();
         snapshot["run_id"] = json!(self.uuid);
         let mut store = launch_store(env, self.admission.browser.is_some())?;
-        if self.admission.worker.is_some() {
+        if self.admission.worker.is_some() || self.admission.replacement.is_some() {
             // Both reservation and the irreversible launching boundary must
             // survive power loss before an external launcher can observe the run.
             store.conn().pragma_update(None, "synchronous", "FULL")?;
@@ -1082,7 +1111,8 @@ impl Proposal<'_> {
                     } => {
                         execution.require_current(c)?;
                         execution.phase(c, "replacing", None)?;
-                        c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
+                        attempt =
+                            c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
                     }
                     Replacement::Queue(request) => {
                         attempt = c.claim_replacing_gate_wait(request, note, claim_opts)?;
@@ -1145,7 +1175,7 @@ impl Proposal<'_> {
                 return Ok(false);
             }
             if let Some(attempt) = attempt {
-                c.worker_phase(&attempt.id, "launching")
+                c.begin_worker_launch(&attempt.id)
             } else {
                 c.run_phase(&run.id, "launching")
             }
@@ -1238,13 +1268,10 @@ impl Proposal<'_> {
             started.output = output.text;
         }
         store.write(actor, false, |c| {
-            if !original_admission(c, run)? {
-                return Ok(());
-            }
-            c.bind_terminal(id, &started.terminal)?;
             if let Some(attempt) = attempt {
-                c.worker_phase(&attempt.id, "started")?;
-            } else {
+                c.finish_worker_launch(&attempt.id, &started.terminal)?;
+            } else if original_admission(c, run)? {
+                c.bind_terminal(id, &started.terminal)?;
                 c.run_phase(&run.id, "started")?;
             }
             Ok(())

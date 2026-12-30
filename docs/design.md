@@ -128,8 +128,8 @@ it is not a parent/child hierarchy or an implicit blocker.
 | `claimed` | `waiting` | Claimant accepts a manual wait or an eligible named gate with a reason |
 | `claimed` | `closed` | Claimant closes as `done` or `abandoned` |
 | `open` or `waiting` | `closed` | Human closes without an active claim |
-| `waiting` | `waiting` | Gate observation is pending, or a human replaces the accepted wait |
-| `waiting` | `claimed` | Gate follow-up or repair restores the eligible original session or starts an authorized replacement; a human authorizes CLI resume; or the original manual waiting agent reports a genuine human chat reply when enabled |
+| `waiting` | `waiting` | Gate observation is pending, a human replaces the accepted wait, or a continuation awaits worker capacity |
+| `waiting` | `claimed` | Gate follow-up, repair, human CLI resume or an eligible direct chat reply restores the original claim's authority or starts an authorized replacement when capacity permits |
 | `waiting` | `open` | Gate follow-up or repair cannot restore its session, or delivery to the exact restored claim fails |
 | `waiting` or `closed` | `open` | Human reopens |
 | `waiting` | `closed` | A satisfied completion gate supplies valid bound evidence under its accepted close policy |
@@ -225,8 +225,10 @@ Human-authorized `trk resume ID --message "decision"` is distinct from an agent'
 `trk resume ID --chat-reply --message "verbatim human reply"`. Chat resume works
 for either wait kind unless disabled by the deprecated `[wait] chat_resume = false`.
 It requires no active claim, the original waiting actor/run, and no conflicting
-execution. It restores the session with a fresh claim and lease, without terminal
-probing or delivery. It supersedes the accepted wait without satisfying a gate
+execution. Immediate chat restoration needs no terminal delivery. When worker
+capacity is full, the report queues without authority; the server delivers the
+continuation after admission with a fresh claim and lease. Chat resume
+supersedes the accepted wait without satisfying a gate
 or changing wake limits. Only a direct unmarked human reply in that session
 qualifies; tracker deliveries, notes, condition output and agent text do not.
 

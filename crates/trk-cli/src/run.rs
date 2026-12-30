@@ -1056,6 +1056,9 @@ pub(crate) fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Ou
                     "run does not belong to the requested issue",
                 ));
             }
+            if record.worker.is_some() && c.worker_route_unconfirmed(run_id)? {
+                return Err(unavailable_session(&id));
+            }
             Ok((id, record))
         })?;
         let launcher = env
@@ -1120,13 +1123,20 @@ pub(crate) fn send_to(env: &Env, id: &str, claim: Claim, l: &Launcher, text: &st
     let actor = env.actor()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     let execution = store.write(actor, false, |c| {
-        if c.session_claim(id)?.is_none_or(|current| {
-            current.id != claim.id
-                || current.run_id != claim.run_id
-                || current.authority_generation != claim.authority_generation
-                || current.terminal != claim.terminal
-                || current.launcher != claim.launcher
-        }) {
+        if claim
+            .run_id
+            .as_deref()
+            .map(|run| c.worker_route_unconfirmed(run))
+            .transpose()?
+            .unwrap_or(false)
+            || c.session_claim(id)?.is_none_or(|current| {
+                current.id != claim.id
+                    || current.run_id != claim.run_id
+                    || current.authority_generation != claim.authority_generation
+                    || current.terminal != claim.terminal
+                    || current.launcher != claim.launcher
+            })
+        {
             return Err(
                 Error::new(Code::InvalidState, "session changed before delivery").with_issue(id),
             );
@@ -1200,6 +1210,97 @@ pub(crate) fn resume(
     start_if_gone: bool,
     expect_wait_id: Option<&str>,
 ) -> Result<Value> {
+    crate::check::with_queue_lock(env, || {
+        resume_locked(
+            env,
+            id,
+            message,
+            allow_pass_wake,
+            start_if_gone,
+            expect_wait_id,
+            None,
+        )
+    })
+}
+
+struct ResumeOrigin {
+    id: String,
+    revision: i64,
+    wait_id: Option<String>,
+    previous: Claim,
+}
+
+fn unavailable_session(id: &str) -> Error {
+    Error::new(Code::InvalidState, format!("{id}: original waiting session is absent, not live locally, or cannot receive instructions"))
+        .with_issue(id)
+        .with_hint(format!("restore local session/terminal/send access and retry resume; only if you independently confirm it is gone, use `trk reopen {id} -m \"start a replacement\"` then `trk run {id}`"))
+}
+
+fn resume_origin(
+    c: &trk_core::Ctx<'_>,
+    id: &str,
+    expect_wait_id: Option<&str>,
+    queued: Option<i64>,
+) -> Result<ResumeOrigin> {
+    let id = c.resolve_id(id)?;
+    let issue = c.issue(&id)?;
+    if issue.state != State::Waiting || c.active_claim(&id)?.is_some() {
+        return Err(Error::new(
+            Code::InvalidState,
+            format!(
+                "{id} is {}; only an unclaimed waiting issue can resume",
+                issue.state
+            ),
+        )
+        .with_issue(&id));
+    }
+    if c.resumption(&id)?.map(|pending| pending.seq) != queued {
+        return Err(
+            Error::new(Code::Busy, "waiting continuation changed or already queued")
+                .with_issue(&id),
+        );
+    }
+    let wait_id = c.accepted_wait(&id)?.map(|wait| wait.wait_id);
+    if expect_wait_id.is_some() && expect_wait_id != wait_id.as_deref() {
+        return Err(Error::new(
+            Code::InvalidState,
+            "waiting session changed; resume refused",
+        )
+        .with_issue(&id));
+    }
+    let previous = c
+        .session_claim(&id)?
+        .ok_or_else(|| unavailable_session(&id))?;
+    if !ActorId::parse(&previous.actor)?.is_agent()
+        || previous
+            .terminal
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err(unavailable_session(&id));
+    }
+    if let Some(run) = previous.run_id.as_deref()
+        && c.host_managed(run)?
+    {
+        return Err(unsupported_rex_harness().with_issue(&id));
+    }
+    Ok(ResumeOrigin {
+        revision: c.issue_revision(&id)?,
+        id,
+        wait_id,
+        previous,
+    })
+}
+
+pub(crate) fn resume_locked(
+    env: &Env,
+    id: &str,
+    message: &str,
+    allow_pass_wake: bool,
+    start_if_gone: bool,
+    expect_wait_id: Option<&str>,
+    queued: Option<i64>,
+) -> Result<Value> {
     let actor = env.actor()?.to_string();
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
@@ -1210,85 +1311,92 @@ pub(crate) fn resume(
     if message.is_empty() {
         return Err(trk_core::error::bad_args("resume needs a nonempty message"));
     }
-    crate::check::with_queue_lock(env, || {
-        let mut store = env.store()?;
-        let (id, revision, wait_id, previous) = store.read(None, |c| {
-            let id = c.resolve_id(id)?;
-            let issue = c.issue(&id)?;
-            if issue.state != State::Waiting || c.active_claim(&id)?.is_some() {
-                return Err(Error::new(
-                    Code::InvalidState,
-                    format!(
-                        "{id} is {}; only an unclaimed waiting issue can resume",
-                        issue.state
-                    ),
-                )
-                .with_issue(&id));
-            }
-            let previous = c.session_claim(&id)?;
-            let wait_id = c.accepted_wait(&id)?.map(|wait| wait.wait_id);
-            if expect_wait_id.is_some() && expect_wait_id != wait_id.as_deref() {
-                return Err(Error::new(
-                    Code::InvalidState,
-                    "waiting session changed; resume refused",
-                )
-                .with_issue(&id));
-            }
-            let revision = c.issue_revision(&id)?;
-            Ok((id, revision, wait_id, previous))
-        })?;
-        let unavailable = || {
-            Error::new(Code::InvalidState, format!("{id}: original waiting session is absent, not live locally, or cannot receive instructions"))
-                .with_issue(&id)
-                .with_hint(format!("restore local session/terminal/send access and retry resume; only if you independently confirm it is gone, use `trk reopen {id} -m \"start a replacement\"` then `trk run {id}`"))
+    let mut store = env.store()?;
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
+    let ResumeOrigin {
+        id,
+        revision,
+        wait_id,
+        previous,
+    } = store.read(None, |c| resume_origin(c, id, expect_wait_id, queued))?;
+    let unavailable = || unavailable_session(&id);
+    let defer = |c: &mut trk_core::Ctx<'_>| -> Result<bool> {
+        if queued.is_some() {
+            return Ok(c
+                .next_resumption()?
+                .is_none_or(|next| Some(next.seq) != queued));
+        }
+        let Some(wait_id) = wait_id.as_deref() else {
+            return Ok(false);
         };
-        let previous = previous.ok_or_else(unavailable)?;
-        if !ActorId::parse(&previous.actor)?.is_agent()
-            || previous
-                .terminal
-                .as_deref()
-                .is_none_or(|name| name.trim().is_empty())
-        {
-            return Err(unavailable());
+        c.defer_human_resume(&previous, wait_id, message, allow_pass_wake, start_if_gone)
+    };
+    let queued_receipt = || json!({"issue":id,"outcome":"queued","delivered":false});
+    if store.read(None, |c| c.worker_route_pending(&previous))? {
+        if store.write(&actor, false, defer)? {
+            return Ok(queued_receipt());
         }
-        if let Some(run) = previous.run_id.as_deref()
-            && store.read(None, |c| c.host_managed(run))?
-        {
-            return Err(unsupported_rex_harness().with_issue(&id));
+        return Err(unavailable());
+    }
+    let launcher = match session_launcher(env, &previous) {
+        Ok(launcher) => launcher.ok_or_else(unavailable)?,
+        Err(error) => {
+            if store.write(&actor, false, |c| {
+                Ok(c.worker_policy_unavailable(&previous)? && defer(c)?)
+            })? {
+                return Ok(queued_receipt());
+            }
+            return Err(error);
         }
-        let launcher = session_launcher(env, &previous)?.ok_or_else(unavailable)?;
-        let session = match session_terminal(&previous)
-            .and_then(|name| routed_session(env, &previous, launcher, name))
-        {
-            Ok(session) => session,
-            Err(problem) if start_if_gone && problem.status == WakeStatus::GoneTerminal => {
-                let wait_id = wait_id.as_deref().ok_or_else(unavailable)?;
-                let args = RunArgs {
-                    note: Some(message.to_owned()),
-                    ..Default::default()
-                };
-                let execution = store.write(&actor, false, |c| {
-                    c.reserve_execution(&id, trk_core::execution::Kind::Resume, None)
-                })?;
-                let launch = schema2::run(
-                    env,
-                    &store,
-                    &args,
-                    &id,
-                    None,
-                    None,
-                    Some(Replacement::Human {
-                        execution: &execution,
-                        previous: &previous,
-                        wait_id,
-                        revision,
-                    }),
-                );
-                store.write(&actor, false, |c| {
-                    execution.phase(c, "finished", None)?;
-                    execution.release(c)
-                })?;
-                let launch = launch.map_err(|error| {
+    };
+    let session = match session_terminal(&previous)
+        .and_then(|name| routed_session(env, &previous, launcher, name))
+    {
+        Ok(session) => session,
+        Err(problem) if start_if_gone && problem.status == WakeStatus::GoneTerminal => {
+            let wait_id = wait_id.as_deref().ok_or_else(unavailable)?;
+            let args = RunArgs {
+                note: Some(message.to_owned()),
+                ..Default::default()
+            };
+            let Some(execution) = store.write(&actor, false, |c| {
+                if defer(c)? {
+                    return Ok(None);
+                }
+                c.reserve_execution(&id, trk_core::execution::Kind::Resume, None)
+                    .map(Some)
+            })?
+            else {
+                return Ok(queued_receipt());
+            };
+            let launch = schema2::run(
+                env,
+                &store,
+                &args,
+                &id,
+                None,
+                None,
+                Some(Replacement::Human {
+                    execution: &execution,
+                    previous: &previous,
+                    wait_id,
+                    revision,
+                }),
+            );
+            store.write(&actor, false, |c| {
+                execution.phase(c, "finished", None)?;
+                execution.release(c)
+            })?;
+            if matches!(&launch, Err(Error::Coded(e)) if e.detail.get("worker_full") == Some(&Value::Bool(true)))
+            {
+                if queued.is_none() {
+                    store.write(&actor, false, |c| {
+                        c.queue_human_replacement(&previous, wait_id, message, allow_pass_wake)
+                    })?;
+                }
+                return Ok(queued_receipt());
+            }
+            let launch = launch.map_err(|error| {
                     if error.hint().is_some() {
                         return error;
                     }
@@ -1300,68 +1408,76 @@ pub(crate) fn resume(
                         "inspect `trk show {id} --with notes,runs,claims`; retry resume only if still waiting, or use `trk run {id}` if open"
                     ))
                 })?;
-                let Out::Text(_, mut data) = launch else {
-                    unreachable!("a replacement requests a normal tracked start");
-                };
-                data["outcome"] = json!("replacement_started");
-                data["allow_pass_wake"] = json!(false);
-                data["replaced_claim"] = json!(previous.id);
-                data["replaced_run"] = json!(previous.run_id);
-                return Ok(data);
-            }
-            Err(problem) if problem.status == WakeStatus::GoneTerminal => {
-                return Err(unavailable().with_hint(format!(
+            let Out::Text(_, mut data) = launch else {
+                unreachable!("a replacement requests a normal tracked start");
+            };
+            data["outcome"] = json!("replacement_started");
+            data["allow_pass_wake"] = json!(false);
+            data["replaced_claim"] = json!(previous.id);
+            data["replaced_run"] = json!(previous.run_id);
+            return Ok(data);
+        }
+        Err(problem) if problem.status == WakeStatus::GoneTerminal => {
+            return Err(unavailable().with_hint(format!(
                     "retry with `trk resume {id} --start-if-gone --message \"instructions\"` to authorize a replacement, or use `trk reopen {id} -m \"start a replacement\"` then `trk run {id}`"
                 )));
-            }
-            Err(problem) => return Err(unavailable().with_detail("liveness", json!(problem))),
-        };
-        let pass_policy = if allow_pass_wake {
-            "The human explicitly authorized one further successful pass wake for this session."
-        } else {
-            "This resume does not replenish the successful-pass wake allowance."
-        };
-        let instructions = format!(
-            "Human-authorized resume for {id}. Your original session's claim has been restored with a fresh lease. \
+        }
+        Err(problem) => return Err(unavailable().with_detail("liveness", json!(problem))),
+    };
+    let pass_policy = if allow_pass_wake {
+        "The human explicitly authorized one further successful pass wake for this session."
+    } else {
+        "This resume does not replenish the successful-pass wake allowance."
+    };
+    let instructions = format!(
+        "Human-authorized resume for {id}. Your original session's claim has been restored with a fresh lease. \
              Continue using the issue's notes and these human instructions. End this turn with close, wait, or release as appropriate. \
              This manual resume does not consume or reset the automatic failed-gate wake budget. \
              {pass_policy}\n\n{message}"
-        );
-        store.conn().pragma_update(None, "synchronous", "FULL")?;
-        let (claim, execution) = store.write(&actor, false, |c| {
-            let execution = c.reserve_execution(&id, trk_core::execution::Kind::Resume, None)?;
-            let claim = c.resume(&id, previous.id, revision, message, allow_pass_wake)?;
-            execution.phase(c, "delivering", Some(claim.id))?;
-            Ok((claim, execution))
+    );
+    let Some((claim, execution)) = store.write(&actor, false, |c| {
+        if defer(c)? {
+            return Ok(None);
+        }
+        let execution = c.reserve_execution(&id, trk_core::execution::Kind::Resume, None)?;
+        let claim = c.resume(&id, previous.id, revision, message, allow_pass_wake)?;
+        execution.phase(c, "delivering", Some(claim.id))?;
+        Ok(Some((claim, execution)))
+    })?
+    else {
+        return Ok(queued_receipt());
+    };
+    if let Err(error) = session.send(env, &execution, "human-resume", &instructions) {
+        let reopened = store.write(&actor, false, |c| {
+            execution.phase(c, "finished", None)?;
+            let reopened = c.resume_failed(&id, claim.id, &error.to_string())?;
+            execution.release(c)?;
+            Ok(reopened)
         })?;
-        if let Err(error) = session.send(env, &execution, "human-resume", &instructions) {
-            let reopened = store.write(&actor, false, |c| {
-                execution.phase(c, "finished", None)?;
-                let reopened = c.resume_failed(&id, claim.id, &error.to_string())?;
-                execution.release(c)?;
-                Ok(reopened)
-            })?;
-            return Err(Error::new(Code::Internal, format!("resume delivery failed: {error}"))
+        return Err(
+            Error::new(Code::Internal, format!("resume delivery failed: {error}"))
                 .with_issue(&id)
                 .with_detail("claim", claim.id)
                 .with_detail("reopened", reopened)
                 .with_hint(if reopened {
                     format!("the restored claim ended; a human may run `trk run {id}`")
                 } else {
-                    format!("the restored claim changed; inspect `trk show {id}` before further action")
-                }));
-        }
-        store.write(&actor, false, |c| {
-            execution.phase(c, "finished", None)?;
-            c.resume_delivered(&id, claim.id)?;
-            execution.release(c)
-        })?;
-        Ok(
-            json!({"issue": id, "actor": claim.actor, "terminal": claim.terminal, "outcome": "resumed",
+                    format!(
+                        "the restored claim changed; inspect `trk show {id}` before further action"
+                    )
+                }),
+        );
+    }
+    store.write(&actor, false, |c| {
+        execution.phase(c, "finished", None)?;
+        c.resume_delivered(&id, claim.id)?;
+        execution.release(c)
+    })?;
+    Ok(
+        json!({"issue": id, "actor": claim.actor, "terminal": claim.terminal, "outcome": "resumed",
                    "claim": claim.id, "resumed_from": previous.id, "message": message,
                    "delivered": true, "allow_pass_wake": allow_pass_wake}),
-        )
-    })
+    )
 }
 
 pub(crate) fn replace_gate_session(
@@ -1383,11 +1499,6 @@ pub(crate) fn replace_gate_session(
             "the original issue branch binding cannot be preserved",
         ));
     }
-    let worker = run
-        .worker
-        .as_deref()
-        .zip(crate::worker::original_slots(env, &run)?.map(|slots| slots.worker));
-    let request = trk_core::ops::GateReplacement { worker, ..*request };
     let args = RunArgs {
         note: Some(delivery(
             "queue-gate-replacement",
@@ -1403,7 +1514,7 @@ pub(crate) fn replace_gate_session(
         id,
         None,
         None,
-        Some(Replacement::Queue(request)),
+        Some(Replacement::Queue(*request)),
     )?
     else {
         unreachable!("queue replacement requests a tracked start");

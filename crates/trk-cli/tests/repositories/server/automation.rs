@@ -15,7 +15,7 @@ fn read(e: &Fixture, token: &str) -> Value {
     request(&mut curl(e, SOCKET, "automation"), token, 200)
 }
 
-fn configure(e: &Fixture, config: &str) {
+pub(super) fn configure(e: &Fixture, config: &str) {
     let path = e.root.join("tracker/config.toml");
     let mut text = fs::read_to_string(&path).unwrap();
     text.push_str(config);
@@ -676,6 +676,30 @@ fn automation_reports_worker_release_backoff() {
 }
 
 #[test]
+fn automation_distinguishes_queued_resumption_from_running_owner() {
+    let (e, mut store) = sessions::full_worker();
+    store
+        .write(AGENT, false, |c| {
+            assert!(
+                c.request_chat_resume("00001", "Continue after review")?
+                    .is_none()
+            );
+            Ok(())
+        })
+        .unwrap();
+    let (_server, origin) = serve(&e);
+    let owner = human(&e, &origin);
+    let panel = read(&e, &owner);
+    let review = &panel["workers"][0];
+    assert_eq!(review["resumptions"], json!(["00001"]));
+    assert_eq!(review["owned"], 2);
+    assert_eq!(review["occupied"], 1);
+    assert_eq!(review["available"], 0);
+    assert_eq!(local(&e, "issues/00001")["waiting"]["resumption"], "chat");
+    browser(&e, &origin, "resumption");
+}
+
+#[test]
 fn automation_reports_execution_backoff_and_waiting_ownership() {
     let e = setup();
     configure(
@@ -776,8 +800,11 @@ fn automation_reports_execution_backoff_and_waiting_ownership() {
     let review = rows.iter().find(|w| w["worker"] == "review").unwrap();
     assert_eq!(review["intent"], "paused");
     assert_eq!(review["owners"][0]["state"], "waiting");
-    assert_eq!(review["selection"]["decision"], "full");
-    assert_eq!(review["available"], 0);
+    assert_eq!(review["owners"][0]["occupies_slot"], false);
+    assert_eq!(review["owned"], 1);
+    assert_eq!(review["occupied"], 0);
+    assert_eq!(review["selection"]["decision"], "no_match");
+    assert_eq!(review["available"], 1);
     assert!(rows.iter().any(|w| w["status"] == "backoff"));
     assert!(
         rows.iter()

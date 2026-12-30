@@ -79,7 +79,7 @@ def session(issue):
         subprocess.run(['git', 'add', 'delivery'], check=True)
         subprocess.run(['git', 'commit', '-qm', 'Deliver reviewed change'], check=True)
         trk('wait', issue, '--gate', 'local-merged', '--reason', 'Verify and publish delivery')
-    # Waiting must not free the slot just because the trial harness returned.
+    # Keep the waiting session alive while the next delivery uses its slot.
     deadline = time.monotonic() + 60
     while not (home / 'finish').exists() and time.monotonic() < deadline:
         time.sleep(.05)

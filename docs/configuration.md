@@ -248,10 +248,13 @@ slots = 1
 
 Each worker requires `query` and `slots`. The query accepts ready-work filters
 and `@saved-view` references; saved-view ordering and limits apply. A positive
-`slots` value caps outstanding attempts across explicit ticks and opted-in
-supervision, including waiting sessions. Adding a table does not launch work
+`slots` value caps concurrent execution across explicit ticks and supervision.
+Reservations, uncertain launches, resumptions in progress and active runs count
+against both applicable limits. Manual and gated waits retain ownership but use
+neither budget. Eligible resumptions take priority over fresh launches.
+Adding a table does not launch work
 or change worker or queue enablement. Humans enable continuous admission with
-`trk worker start backend` and stop new admissions with `trk worker stop backend`.
+`trk worker start backend` and stop fresh automatic launches with `trk worker stop backend`.
 Use `trk worker stop --all` to disable all enabled workers, including
 workers whose definitions were removed, without stopping sessions or waiting checks.
 See [named workers](sessions.md#named-workers) for previews, durable occupancy,

@@ -22,6 +22,53 @@ fn check_failed_group_cleanup_leaves_no_log() {
 }
 
 #[test]
+fn replayed_gate_uses_original_observation_time_for_dashboard_estimates() {
+    let e = Env::new();
+    let id = e.waiting("saved observation", "exit 1");
+    // An older runner saved the result but stopped before disposition. Its
+    // snapshot has precise timestamps but no monotonic duration measurement.
+    let mut store = trk_core::Store::open(
+        &e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts {
+            now: Some("2026-11-20T10:00:02.1172Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let observation = trk_core::gate::GateObservation::from_bytes(
+        &trk_core::gate::DisplaySchema::default(),
+        br#"{"protocol":"gate-v1","outcome":"pending","summary":"still waiting","facts":{}}"#,
+    )
+    .unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            let wait = c.accepted_wait(&id)?.unwrap();
+            c.record_gate_result(
+                &id,
+                &wait.wait_id,
+                "attempt-saved",
+                "2026-11-20T10:00:00.7834Z",
+                trk_core::waits::GateEvidence::Observation { observation },
+            )
+        })
+        .unwrap()
+        .unwrap();
+    drop(store);
+
+    let pass = e.at("2026-11-20T10:05:00Z", &["queue", "run", &id, "--no-gc"]);
+    assert_eq!(pass["results"][0]["result"], "retry");
+    assert_eq!(pass["results"][0]["duration_ms"], 1333);
+    assert_eq!(
+        e.ok(&["dashboard"])["condition_runs"][0]["duration_ms"],
+        1333
+    );
+    assert_eq!(
+        e.ok(&["show", &id])["waiting"]["estimated_duration_ms"],
+        1333
+    );
+}
+
+#[test]
 fn dashboard_records_external_gate_runs_across_restarts() {
     let e = Env::new();
     let retry = e.waiting("pending", "exit 75");

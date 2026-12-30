@@ -796,7 +796,8 @@ dispatching any work in the draining instance.
 This is not a maintenance mode. **Every local server start resumes enabled
 automation**, including after an upgrade, crash or reboot. No boot service is
 installed. `trk server start`, `trk server run` and opening the local web dashboard
-start the scheduler. With automation enabled, even `list`, `ready`, `show`,
+start the scheduler. With automation enabled or a worker continuation queued,
+even `list`, `ready`, `show`,
 `whoami` or a dashboard snapshot can start it. **Due gates can merge changes,
 wake sessions and run cleanup before you inspect the result.** To inspect a
 stopped installation without starting it, use `trk server status --json`,
@@ -1020,8 +1021,9 @@ wake to the original session when it is restored. Chat resume never starts
 a replacement. Automatic gate follow-up has a
 [separate installation policy](#gate-execution-and-restoration).
 
-JSON `data.outcome` is `resumed` for original-session restoration and
-`replacement_started` for a newly launched run. For the original session,
+JSON `data.outcome` is `resumed` for original-session restoration,
+`replacement_started` for a newly launched run, or `queued` when waiting for
+[worker capacity](#waiting-for-worker-capacity). For the original session,
 `delivered: true` confirms launcher delivery, not that the agent read or completed
 the request. In the [browser](sessions.md#from-the-browser), **Resume session**
 authorizes only the original live session. Use the human CLI for an explicit
@@ -1048,6 +1050,39 @@ pending, resolve it before trying another start. If the issue is still waiting a
 resume is unavailable, a human can explicitly reopen and run it once it is safe
 to start another session.
 
+### Waiting for worker capacity
+
+After startup is confirmed, a manual wait, timer or other gate frees the worker
+slot and any installation slot without giving up the session. A new claim
+does not confirm an uncertain launch. A same-session chat reply can reuse
+the slot already held by that launch. Delivery and replacement decisions wait
+for the launcher's actual address, never the proposed name. A replacement
+requires fresh capacity. Gate checks, retries and closing without agent work
+need no worker slot. Manual `trk run` sessions use neither limit.
+
+When a worker-owned continuation cannot get both slots, human resume and
+`--chat-reply` return `outcome: "queued"` and `delivered: false`. A gate
+that needs follow-up or repair reports `result: "deferred"` and
+`wake.status: "deferred"`. The issue stays waiting, without a claim.
+Check `waiting.resumption` in `trk show ID --json` for `human`, `chat` or
+`gate`, and `trk worker status NAME --json` for pending issue IDs. Do not
+repeat the request, run the gate again or start another session.
+
+If the original worker definition or its checkout is unavailable, restore it
+in its original scope. The queued request remains pending and cannot use a
+different worker. Interrupting a gate wake before claim restoration also
+leaves the saved result pending for the next admission.
+
+Queuing a continuation can start the local server without enabling a worker or
+the queue. The server retains the request across restarts and admits eligible
+resumptions ahead of fresh launches, even for paused workers. It uses the
+recorded decision or gate result, not another gate execution. Queuing alone
+does not spend a wake or grant permission to replace a session. After admission,
+the original session gets a fresh claim and a message on its recorded route,
+or an authorized replacement gets its briefing. On delivery, verify the exact
+current run, claim and authority generation before working. A delayed chat
+delivery is not another human reply.
+
 ### Same-session chat resume
 
 For any wait, including a timer, prerequisite or `pr-merged`, a human can ask the
@@ -1065,8 +1100,9 @@ This records the **agent's report**, not human authorization. The agent-attribut
 an agent-attributed note says `Session reported a human reply in chat:` followed by
 the reply. Whitespace-only messages are refused, but accepted text is stored verbatim.
 The transaction requires the original waiting actor/run, an unclaimed waiting
-issue and no conflicting execution. It restores the session with a fresh claim
-and lease without terminal probing or delivery. It supersedes the old wait
+issue and no conflicting execution. Immediate restoration gives the session
+a fresh claim and lease without terminal probing or delivery. If queued,
+stop and wait for later delivery instead. Chat resume supersedes the old wait
 without satisfying a gate, authorizing a merge or closing the issue. Late results
 cannot affect resumed work, and a new wait can bind a revised branch head. Both
 failure and successful-wake limits are preserved.
@@ -1129,7 +1165,8 @@ atomic with claim restoration
 or replacement reservation, before delivery or launch. Waiting and automatic
 replacement preserve both wake budgets; success uses its separate allowance.
 
-If replacement admission is refused, the queue reopens with evidence. If launch
+A full worker or installation defers the wake. If replacement admission is
+refused rather than deferred, the queue reopens with evidence. If launch
 is uncertain, inspect `trk show ID --with notes,runs,claims` and reconcile the
 launcher before releasing the retained claim or starting another run. An
 undelivered briefing does not undo a confirmed start.

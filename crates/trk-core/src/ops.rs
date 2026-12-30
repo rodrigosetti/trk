@@ -221,6 +221,8 @@ pub enum CheckResult {
     Passed,
     /// The gate is pending: scheduled another observation.
     Retry,
+    /// Observation is durable; the original worker has no execution capacity.
+    Deferred,
     /// The gate needs attention: reopened with its durable evidence.
     Failed,
     /// A gate needing attention restored the waiting session for repair.
@@ -244,13 +246,13 @@ pub enum CheckResult {
 
 /// Admission fence for an exact queue wake. The caller holds the queue lock and
 /// has confirmed locally that the tracked original is gone.
+#[derive(Clone, Copy)]
 pub struct GateReplacement<'a> {
     pub execution: &'a crate::execution::Execution,
     pub previous: &'a Claim,
     pub wait_id: &'a str,
     pub revision: i64,
     pub result_id: &'a str,
-    pub worker: Option<(&'a str, usize)>,
 }
 
 impl CheckResult {
@@ -259,6 +261,7 @@ impl CheckResult {
         match self {
             CheckResult::Passed => "passed",
             CheckResult::Retry => "retry",
+            CheckResult::Deferred => "deferred",
             CheckResult::Failed => "failed",
             CheckResult::Woken { .. } => "woken",
             CheckResult::PassWoken { .. } => "pass_woken",
@@ -379,6 +382,11 @@ impl Ctx<'_> {
         duration_ms: u64,
         wake: Option<&crate::wake::WakeDisposition>,
     ) -> Result<()> {
+        // Deferred observations are already in gate_result and the request
+        // journal. Record the check once, on disposition, not once per drain.
+        if result == CheckResult::Deferred {
+            return Ok(());
+        }
         let result = match result {
             CheckResult::Passed | CheckResult::PassReopened => "passed",
             CheckResult::Woken { .. }
@@ -1185,24 +1193,44 @@ impl Ctx<'_> {
             .with_issue(&id));
         }
         self.guard_run_claim(&claim)?;
+        self.bind_claim_terminal(&claim, terminal, None)
+    }
+
+    pub(crate) fn bind_claim_terminal(
+        &self,
+        claim: &Claim,
+        terminal: &str,
+        wait_id: Option<&str>,
+    ) -> Result<()> {
         self.check_gc_overlap(None, Some(terminal))?;
         self.conn.execute(
             "UPDATE claim SET terminal = ?2 WHERE id = ?1",
             params![claim.id, terminal],
         )?;
+        let mut binding = json!({"claim": claim.id, "changes": {
+            "claim.terminal": {"from": claim.terminal, "to": terminal}
+        }});
         if let Some(run_id) = &claim.run_id {
-            self.conn.execute(
-                "UPDATE run SET terminal = ?2 WHERE id = ?1 AND ended_at IS NULL",
-                params![run_id, terminal],
-            )?;
+            let worker = self
+                .conn
+                .query_row(
+                    "UPDATE run SET terminal = ?2 WHERE id = ?1 AND current_claim = ?3
+                 AND (ended_at IS NULL OR (outcome='session_ended' AND ?4 IS NOT NULL))
+                 RETURNING worker IS NOT NULL",
+                    params![run_id, terminal, claim.id, wait_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?
+                .ok_or_else(|| Error::new(Code::InvalidState, "terminal owner changed"))?;
+            if worker {
+                binding["worker_route"] = json!(run_id);
+                binding["pending"] = json!(false);
+            }
         }
-        self.event(
-            Some(&id),
-            "set",
-            json!({"claim": claim.id, "changes": {
-                "claim.terminal": {"from": claim.terminal, "to": terminal}
-            }}),
-        )?;
+        if let Some(wait_id) = wait_id {
+            binding["launch_wait"] = json!(wait_id);
+        }
+        self.event(Some(&claim.issue_id), "set", binding)?;
         Ok(())
     }
 
@@ -1653,6 +1681,7 @@ impl Ctx<'_> {
             .ok_or_else(|| {
                 Self::invalid_state(&issue, "original waiting session changed or is absent")
             })?;
+        self.require_capacity(&previous)?;
         let authorization = self.note(
             id,
             &format!(
@@ -1693,6 +1722,43 @@ impl Ctx<'_> {
             .ok_or_else(|| Error::new(Code::Internal, "restored claim vanished"))
     }
 
+    /// Record a validated human request if it cannot execute immediately.
+    ///
+    /// # Errors
+    /// Rejects agents, blank messages and superseded waits or claims.
+    pub fn defer_human_resume(
+        &self,
+        previous: &Claim,
+        wait_id: &str,
+        message: &str,
+        allow_pass_wake: bool,
+        start_if_gone: bool,
+    ) -> Result<bool> {
+        self.resume_human_gate(&previous.issue_id)?;
+        self.guard_publication(&previous.issue_id)?;
+        if message.trim().is_empty()
+            || self
+                .accepted_wait(&previous.issue_id)?
+                .is_none_or(|w| w.wait_id != wait_id)
+            || self
+                .session_claim(&previous.issue_id)?
+                .is_none_or(|c| !c.matches_waiting_session(previous))
+        {
+            return Err(Error::new(
+                Code::InvalidState,
+                "waiting session changed; resume refused",
+            ));
+        }
+        self.defer(
+            previous,
+            &crate::worker::Continuation::Human {
+                message: message.into(),
+                allow_pass_wake,
+                start_if_gone,
+            },
+        )
+    }
+
     /// Consume the exact wait and claim for a fresh launch in the same write
     /// transaction. The caller must hold the queue lock and confirm absence.
     ///
@@ -1705,7 +1771,7 @@ impl Ctx<'_> {
         revision: i64,
         message: &str,
         opts: ClaimOpts,
-    ) -> Result<Claim> {
+    ) -> Result<Option<crate::worker::WorkerAttempt>> {
         let id = previous.issue_id.as_str();
         let authorizer = opts
             .on_behalf_of
@@ -1744,8 +1810,18 @@ impl Ctx<'_> {
             ..*self
         };
         human.ensure_actor(&human.actor_str()?, None)?;
+        let worker = self.require_replacement_capacity(previous)?;
         human.reopen(id, None)?;
-        let claim = self.claim_with_lineage(id, opts, None)?;
+        let claim = || self.claim_with_lineage(id, opts, None);
+        let attempt = if let Some(name) = worker {
+            Some(self.reserve_worker_with(&name, id, claim)?)
+        } else {
+            claim()?;
+            None
+        };
+        let claim = self
+            .active_claim(id)?
+            .ok_or_else(|| Error::new(Code::Internal, "replacement claim vanished"))?;
         human.event(
             Some(id),
             "note",
@@ -1762,7 +1838,7 @@ impl Ctx<'_> {
                 },
             }),
         )?;
-        Ok(claim)
+        Ok(attempt)
     }
 
     /// Admit a queue replacement atomically with the exact result, wake
@@ -1871,13 +1947,7 @@ impl Ctx<'_> {
                 Error::new(Code::InvalidState, "automatic wake allowance exhausted").with_issue(id),
             );
         }
-        if run.worker.as_deref() != request.worker.map(|(name, _)| name) {
-            return Err(Error::new(
-                Code::InvalidState,
-                "original worker configuration is unavailable",
-            )
-            .with_issue(id));
-        }
+        let worker = self.require_replacement_capacity(&previous)?;
         let foreign_slot: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM worker_attempt WHERE issue = ?1
              AND phase <> 'ended' AND (run_id IS NOT ?2 OR worker IS NOT ?3))",
@@ -1899,8 +1969,7 @@ impl Ctx<'_> {
             ..*self
         };
         queue.ensure_actor(QUEUE_WAKE_ACTOR, None)?;
-        // The open transition retires the old run and releases its slot. Neither
-        // is observable unless the new claim and reservation also commit.
+        // Retire the idle owner only if the new claim and reservation commit.
         queue.reopen(id, None)?;
         let claim = || {
             self.claim_with_lineage(
@@ -1909,17 +1978,8 @@ impl Ctx<'_> {
                 Some((&previous, issue.wake_count + u32::from(!passed), &cause)),
             )
         };
-        let attempt = if let Some((name, slots)) = request.worker {
-            Some(
-                self.reserve_worker_with(name, slots, id, claim)?
-                    .ok_or_else(|| {
-                        Error::new(
-                            Code::Busy,
-                            format!("worker {name} has no free replacement slot"),
-                        )
-                        .with_issue(id)
-                    })?,
-            )
+        let attempt = if let Some(name) = worker {
+            Some(self.reserve_worker_with(&name, id, claim)?)
         } else {
             claim()?;
             None
@@ -1980,6 +2040,19 @@ impl Ctx<'_> {
     /// # Errors
     /// Rejects disabled chat resume, ineligible waits or mismatched sessions.
     pub fn resume_chat(&self, id: &str, message: &str) -> Result<Claim> {
+        self.chat_reply(id, message, false)?
+            .ok_or_else(|| Error::new(Code::Busy, "worker has no free capacity"))
+    }
+
+    /// Accept an original-session chat report, even when it must wait for capacity.
+    ///
+    /// # Errors
+    /// Rejects invalid chat reports and duplicate or stale authorizations.
+    pub fn request_chat_resume(&self, id: &str, message: &str) -> Result<Option<Claim>> {
+        self.chat_reply(id, message, true)
+    }
+
+    fn chat_reply(&self, id: &str, message: &str, queue: bool) -> Result<Option<Claim>> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let hint = match issue.state {
@@ -2041,6 +2114,25 @@ impl Ctx<'_> {
                 "marked trk deliveries are not eligible human chat replies",
             ));
         }
+        self.restore_run_generation(&previous)?;
+        if queue {
+            if self.resumption(&id)?.is_some() {
+                return Err(Error::new(
+                    Code::Busy,
+                    "a continuation is already queued for this wait",
+                ));
+            }
+            if self.defer(
+                &previous,
+                &crate::worker::Continuation::Chat {
+                    message: message.into(),
+                },
+            )? {
+                return Ok(None);
+            }
+        } else {
+            self.require_capacity(&previous)?;
+        }
         let authorization = self.note(
             &id,
             &format!("Session reported a human reply in chat:\n\n{message}"),
@@ -2062,6 +2154,7 @@ impl Ctx<'_> {
             json!({"message": message, "resumed_from": previous.id, "claim": claim}),
         )?;
         self.active_claim(&id)?
+            .map(Some)
             .ok_or_else(|| Error::new(Code::Internal, "restored claim vanished"))
     }
 
@@ -2156,6 +2249,17 @@ impl Ctx<'_> {
         self.check_gc_overlap(previous.worktree.as_deref(), previous.terminal.as_deref())?;
         let generation = self.restore_run_generation(previous)?;
         let lease_until = self.lease_deadline(self.opts.agent_lease)?;
+        // The v31 claim trigger rebinds the worker and assumes a confirmed
+        // start. Preserve any outstanding launch across that same transaction.
+        let pending: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT phase FROM worker_attempt WHERE claim = ?1 AND run_id = ?2
+             AND phase IN ('reserved', 'launching')",
+                params![previous.id, previous.run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
         self.conn.execute(
             "INSERT INTO claim
              (issue_id, actor, claimed_at, lease_until, worktree, host, agent, terminal, launcher, run_id, authority_generation)
@@ -2176,10 +2280,21 @@ impl Ctx<'_> {
         )?;
         let claim = self.conn.last_insert_rowid();
         if let Some(run_id) = &previous.run_id {
+            if let Some(phase) = &pending {
+                self.conn.execute(
+                    "UPDATE worker_attempt SET phase = ?3 WHERE claim = ?1 AND run_id = ?2",
+                    params![claim, run_id, phase],
+                )?;
+            }
             self.conn.execute(
-                "UPDATE run SET current_claim = ?2, authority_generation = ?3, phase = 'started'
+                "UPDATE run SET current_claim = ?2, authority_generation = ?3, phase = ?4
                  WHERE id = ?1 AND ended_at IS NULL",
-                params![run_id, claim, generation],
+                params![
+                    run_id,
+                    claim,
+                    generation,
+                    pending.as_deref().unwrap_or("started")
+                ],
             )?;
         }
         let mut payload = json!({
@@ -2355,7 +2470,9 @@ impl Ctx<'_> {
              WHERE i.state = 'waiting' AND EXISTS (
                SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
                AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
-               AND json_extract(w.snapshot, '$.kind') = 'gated')
+               AND json_extract(w.snapshot, '$.kind') = 'gated'
+               AND NOT EXISTS (SELECT 1 FROM event e WHERE e.issue_id=i.id AND e.seq>w.revision
+                 AND e.op='note' AND json_extract(e.payload,'$.worker_resume.wait_id')=w.wait_id))
                AND (?1 OR i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?2)
              ORDER BY i.priority, i.next_check_at COLLATE trk_timestamp, i.id"
         ))?;
@@ -2378,7 +2495,9 @@ impl Ctx<'_> {
                  WHERE i.state = 'waiting' AND EXISTS (
                    SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
                    AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
-                   AND json_extract(w.snapshot, '$.kind') = 'gated')
+                   AND json_extract(w.snapshot, '$.kind') = 'gated'
+                   AND NOT EXISTS (SELECT 1 FROM event e WHERE e.issue_id=i.id AND e.seq>w.revision
+                     AND e.op='note' AND json_extract(e.payload,'$.worker_resume.wait_id')=w.wait_id))
                  ORDER BY i.next_check_at COLLATE trk_timestamp LIMIT 1",
             )?
             .query_row([], |row| row.get(0))
@@ -3156,6 +3275,16 @@ impl Ctx<'_> {
             Some(claim) if self.run_claim_current(&claim)? => Some(claim),
             _ => None,
         };
+        if let Some(previous) = &previous
+            && self.defer(
+                previous,
+                &crate::worker::Continuation::Gate {
+                    result_id: result_id.into(),
+                },
+            )?
+        {
+            return Ok(CheckResult::Deferred);
+        }
         let cause = json!({
             "kind": "gate_result", "wait_id": record.wait_id, "result_id": result_id,
             "wait_revision": accepted.revision, "result": if passed { "pass_woken" } else { "failed" },

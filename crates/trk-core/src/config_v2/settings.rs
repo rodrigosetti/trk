@@ -98,7 +98,7 @@ pub struct Queue {
     pub gc_grace: Option<String>,
 }
 
-/// Installation-wide limit on outstanding worker attempts, across all scopes.
+/// Installation-wide limit on concurrent worker execution, across all scopes.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Capacity {

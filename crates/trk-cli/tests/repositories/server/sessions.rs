@@ -597,6 +597,93 @@ fn readers_cannot_probe_launchers_or_submit_session_actions() {
     }
 }
 
+// One-shot worker: the second run occupies the only slot while the first
+// awaits a human decision. Neither queue nor worker supervision is enabled.
+pub(in crate::server) fn full_worker() -> (Fixture, Store) {
+    let e = setup();
+    automation::configure(
+        &e,
+        r#"
+[workers.review]
+query = 'type=change'
+slots = 1
+[launcher]
+use = ['fixture']
+send_delay = 0
+[launcher.profiles.fixture]
+start = ['/bin/sh', '-c', 'exit 1']
+exists = ['/bin/sh', '-c', 'exit 0']
+send = ['/bin/sh', '-c', 'test "$1" = fixture-00001', 'send', '{name}', '{text}']
+"#,
+    );
+    let mut store = Store::open(
+        &e.root.join("tracker/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    for (actor, id) in [(AGENT, ISSUE), ("agent:omp:running", "00002")] {
+        store
+            .write(actor, false, |c| {
+                let attempt = c
+                    .reserve_worker(
+                        "review",
+                        1,
+                        id,
+                        ClaimOpts {
+                            terminal: Some(format!("fixture-{id}")),
+                            host: trk_core::system::hostname().map(str::to_owned),
+                            launcher: Some("fixture".into()),
+                            ..Default::default()
+                        },
+                    )?
+                    .unwrap();
+                c.worker_phase(&attempt.id, "launching")?;
+                c.worker_phase(&attempt.id, "started")?;
+                if id == ISSUE {
+                    c.wait(
+                        id,
+                        WaitOpts {
+                            reason: Some("Human review".into()),
+                            ..Default::default()
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    (e, store)
+}
+
+#[test]
+fn standalone_chat_resume_preview_does_not_start_the_listener() {
+    let (e, store) = full_worker();
+    let status = || e.trk(&e.root, &["server", "status"]);
+    let offline = status();
+    assert_eq!(offline["running"], false);
+    // Exercise the standalone tracking executor: the public resume command
+    // submits only committed writes, but this protocol also accepts previews.
+    let preview = json!([
+        offline["protocol"], offline["binary"], null, {"actor": AGENT},
+        {"write": {"key": key(), "dry_run": true,
+            "change": {"chat_reply": {"id": ISSUE, "message": "Continue after review"}}}}
+    ]);
+    let mut child = e
+        .cli(&e.root)
+        .args(["server", "request"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &preview).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let reply = envelope(&out);
+    assert_eq!(reply["Ok"]["outcome"], "queued", "{reply}");
+    assert!(store.read(None, |c| c.resumption(ISSUE)).unwrap().is_none());
+    assert_eq!(status()["running"], false);
+}
+
 #[test]
 fn wait_is_generation_bound_and_only_a_human_may_resume_the_exact_accepted_wait() {
     let e = fixture();

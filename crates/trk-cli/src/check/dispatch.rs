@@ -29,6 +29,15 @@ pub(super) fn eligible(c: &Ctx<'_>, issue: &Issue) -> Result<Option<AcceptedWait
     let WaitPayload::Gated { gate } = &wait.payload else {
         return Ok(None);
     };
+    if let Some(pending) = c.resumption(&issue.id)? {
+        if !matches!(pending.request, trk_core::worker::Continuation::Gate { .. })
+            || c.next_resumption()?
+                .is_none_or(|next| next.seq != pending.seq)
+        {
+            return Ok(None);
+        }
+        return Ok(Some(wait));
+    }
     if gate.handler.get("executor").is_some()
         && issue.last_check_at.is_some()
         && let Some(next) = issue.next_check_at.as_deref()

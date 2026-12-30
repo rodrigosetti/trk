@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
@@ -148,6 +149,20 @@ struct Reader {
 
 fn encode(value: &impl Serialize) -> Result<Bytes> {
     Ok(serde_json::to_vec(value)?.into())
+}
+
+// Tailnet listeners never schedule. Local socket discovery changes the process
+// working directory on Darwin, so keep it outside this threaded server.
+pub(super) fn start_local(env: &Env) -> std::io::Result<bool> {
+    Ok(Command::new(std::env::current_exe()?)
+        .args(["server", "start"])
+        .env("TRK_HOME", &env.loc.home.dir)
+        .current_dir(&env.loc.home.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?
+        .success())
 }
 
 impl Reader {

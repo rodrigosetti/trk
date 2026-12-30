@@ -3,6 +3,8 @@
 //! Manual waits never execute. Exact durable observations are applied separately
 //! from completion evidence and claim-bound follow-up delivery.
 
+mod continuation;
+pub(crate) use continuation::continue_worker;
 mod dispatch;
 mod gate;
 pub(crate) mod lifecycle;
@@ -609,6 +611,7 @@ fn pass(
             Err(holder) => return Ok(Err(holder)),
         }
     };
+    let in_server = progress.as_ref().is_some_and(|p| p.watch.drain.is_some());
     let result = (|| {
         let mut store = env.store()?;
         // Observations must be durable before applying a result or delivering it.
@@ -725,6 +728,15 @@ fn pass(
     if let Some(lock) = queue_lock.as_mut() {
         lock.release()?;
     }
+    if !in_server
+        && let Ok(Ok(pass)) = &result
+        && pass
+            .results
+            .iter()
+            .any(|r| matches!(r.outcome, CheckOutcome::Deferred(_)))
+    {
+        crate::server::workers::schedule_resume(env);
+    }
     result
 }
 
@@ -781,8 +793,10 @@ fn run_gate(
             )
         },
     );
-    let duration_ms =
-        u64::try_from(started.elapsed().as_millis()).map_err(std::io::Error::other)?;
+    let duration_ms = match &gate_record {
+        Some(record) => record.observation_duration_ms()?,
+        None => u64::try_from(started.elapsed().as_millis()).map_err(std::io::Error::other)?,
+    };
     let execution = &lock.execution;
     interrupt.check()?;
     let pass_wake = gate_record.as_ref().is_some_and(|record| {
@@ -811,6 +825,12 @@ fn run_gate(
             )),
         };
         None
+    } else if (pass_wake || failed)
+        && let Some(previous) = previous
+        && store.read(None, |c| c.worker_route_pending(previous))?
+    {
+        wake = deferred_wake();
+        None
     } else if pass_wake || failed {
         let recorded = store.read(None, |c| c.session_claim(&i.id))?;
         match crate::run::waiting_session(env, &i.id, previous, recorded.as_ref()) {
@@ -823,7 +843,20 @@ fn run_gate(
     } else {
         None
     };
-    let replacement = if env.user.check.start_if_gone
+    // A terminal probe can outlive a shutdown request. Stop before either
+    // restoring authority or handing off to a replacement launcher.
+    interrupt.check()?;
+    let replacement = if wake.status == WakeStatus::Deferred {
+        Some(CheckResult::Deferred)
+    } else if wake.status == WakeStatus::LauncherUnavailable
+        && let Some(previous) = previous
+        && store.read(None, |c| c.worker_policy_unavailable(previous))?
+    {
+        // The checkout needed to resolve the worker can also own its launcher.
+        // Retain the observation instead of declaring the session gone.
+        wake = deferred_wake();
+        Some(CheckResult::Deferred)
+    } else if env.user.check.start_if_gone
         && wake.status == WakeStatus::GoneTerminal
         && let Some(previous) = previous.filter(|claim| claim.run_id.is_some())
         && let Some(record) = &gate_record
@@ -834,7 +867,6 @@ fn run_gate(
             wait_id: &accepted.wait_id,
             revision,
             result_id: &record.result_id,
-            worker: None,
         };
         let task = if pass_wake {
             "Complete the pending work under the selected workflow and delivery policy. \
@@ -922,6 +954,10 @@ fn finish_gate(
             return Ok((CheckResult::Skipped, current_revision));
         }
         let result = match (replacement, gate_record) {
+            (Some(CheckResult::Deferred), Some(record)) if execution.current(c)? => {
+                c.defer_gate_replacement(&i.id, &record.result_id)?;
+                CheckResult::Deferred
+            }
             (Some(result), Some(record)) => {
                 if c.record_gate_replacement(&record.result_id, result, &wake.detail)? {
                     result
@@ -1005,10 +1041,15 @@ fn finish_gate(
             "Informational update: the named gate passed for {}. The issue is closed; no further action is required.",
             i.id
         );
-        if let Some(claim) = previous {
+        if let Some(claim) = previous
+            && !store.read(None, |c| c.worker_route_pending(claim))?
+        {
             store.read(None, |c| execution.verify(c))?;
             let _ = crate::run::notify_waiting_session(env, execution, claim, &message);
         }
+    }
+    if result == CheckResult::Deferred {
+        wake = deferred_wake();
     }
     if result == CheckResult::Skipped {
         wake = WakeDisposition {
@@ -1104,6 +1145,9 @@ fn launch_gate_replacement(
                 },
             )
         }
+        Err(Error::Coded(error)) if error.detail.get("worker_full") == Some(&Value::Bool(true)) => {
+            (CheckResult::Deferred, deferred_wake())
+        }
         Err(error) => (
             CheckResult::ReplacementFailed,
             WakeDisposition {
@@ -1120,6 +1164,15 @@ fn launch_gate_replacement(
                 )),
             },
         ),
+    }
+}
+
+fn deferred_wake() -> WakeDisposition {
+    WakeDisposition {
+        status: WakeStatus::Deferred,
+        detail: "Gate result saved; continuation queued for worker capacity. No claim restored."
+            .into(),
+        next_action: None,
     }
 }
 
@@ -1187,6 +1240,11 @@ fn line(v: &CheckView, r: &Renderer) -> String {
             "{} {id}  {}  {title}",
             r.warning("!"),
             r.warning("passed → open, post-pass work pending")
+        ),
+        CheckOutcome::Deferred(_) => format!(
+            "{} {id}  {}  {title}",
+            r.activity("◷"),
+            r.activity("wake queued for worker capacity")
         ),
         CheckOutcome::Retry(run) => format!(
             "{} {id}  {}  {title}",
@@ -1433,7 +1491,12 @@ pub(crate) fn list(env: &Env) -> Result<Out> {
                 Error::new(Code::InvalidState, "waiting issue has no waiting details")
                     .with_issue(&issue.id)
             })?;
-            let mut state = String::new();
+            let mut state = waiting
+                .resumption
+                .as_ref()
+                .map_or_else(String::new, |kind| {
+                    format!("{kind} continuation queued for worker capacity")
+                });
             if let Some(phase) = waiting.phase {
                 state.push_str(phase.as_str());
             }

@@ -246,6 +246,37 @@ impl Ctx<'_> {
         Ok(active)
     }
 
+    fn session_resources(
+        &self,
+        id: &str,
+        kind: Kind,
+        wait: Option<&AcceptedWait>,
+    ) -> Result<BTreeSet<String>> {
+        let mut resources = BTreeSet::from([format!("issue:{id}")]);
+        if let Some(wait) = wait {
+            wait_keys(&mut resources, wait);
+        }
+        if kind == Kind::Gc {
+            for claim in self.claims(id)? {
+                session(&mut resources, &claim);
+            }
+        } else if let Some(claim) = self.session_claim(id)? {
+            session(&mut resources, &claim);
+        }
+        Ok(resources)
+    }
+
+    // Sends and reconciliation fences survive queue lock acquisition. Use
+    // the same keys as reservation, including aliases for the same terminal.
+    pub(crate) fn resume_fenced(&self, id: &str, held: &[Execution]) -> Result<bool> {
+        let wait = self.accepted_wait(id)?;
+        let keys = self.session_resources(id, Kind::Resume, wait.as_ref())?;
+        Ok(held.iter().any(|e| {
+            (e.owner.kind == Kind::Send || e.phase == "reconcile")
+                && conflicts(&e.owner.resources, &keys)
+        }))
+    }
+
     /// Only the accepted capability policy and stored identities supply keys.
     /// An explicit wait is mandatory for gates. Legacy manual waits may lack one.
     ///
@@ -276,7 +307,6 @@ impl Ctx<'_> {
                 "waiting queue owner has no execution identity",
             ));
         }
-        let mut resources = BTreeSet::from([format!("issue:{id}")]);
         let mut is_landing = false;
         let wait = self.accepted_wait(id)?;
         if let Some(expected) = expected
@@ -284,16 +314,7 @@ impl Ctx<'_> {
         {
             return Err(lost());
         }
-        if let Some(wait) = &wait {
-            wait_keys(&mut resources, wait);
-        }
-        if kind == Kind::Gc {
-            for claim in self.claims(id)? {
-                session(&mut resources, &claim);
-            }
-        } else if let Some(claim) = self.session_claim(id)? {
-            session(&mut resources, &claim);
-        }
+        let mut resources = self.session_resources(id, kind, wait.as_ref())?;
         if kind == Kind::Gate {
             let wait = expected.ok_or_else(lost)?;
             gate_keys(&mut resources, wait)?;
@@ -486,11 +507,20 @@ impl Execution {
     /// Propagates ownership verification, wait lookup and policy encoding errors.
     pub fn current(&self, c: &Ctx<'_>) -> Result<bool> {
         self.verify(c)?;
-        Ok(c.accepted_wait(&self.issue_id)?
-            .as_ref()
-            .map(policy)
-            .transpose()?
-            == self.owner.policy)
+        let wait = c.accepted_wait(&self.issue_id)?;
+        if wait.as_ref().map(policy).transpose()? == self.owner.policy {
+            return Ok(true);
+        }
+        // A gate may already be running when its launcher binds a terminal.
+        // Keep its observation only if its exact, immutable acceptance still
+        // matches. Delivery to the new address needs a fresh reservation.
+        if self.owner.kind == Kind::Gate
+            && let Some(wait) = wait
+            && Some(&wait.wait_id) == self.owner.wait_id.as_ref()
+        {
+            return Ok(Some(policy(&c.wait_snapshot(&wait.wait_id)?)?) == self.owner.policy);
+        }
+        Ok(false)
     }
 
     /// Require both current ownership and an unchanged accepted policy.

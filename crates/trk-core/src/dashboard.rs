@@ -286,6 +286,8 @@ impl Dashboard {
                         configured,
                         query,
                         slots,
+                        owned,
+                        resumptions,
                         occupied,
                         available,
                         intent,
@@ -302,7 +304,7 @@ impl Dashboard {
                         configured,
                         query,
                         slots,
-                        occupied,
+                        (owned, resumptions, occupied),
                         available,
                         intent,
                         status,
@@ -408,6 +410,7 @@ impl From<&Issue> for Waiting {
         Self {
             accepted: None,
             result: None,
+            resumption: None,
             reason: issue.waiting_reason.clone(),
             on_pass: issue.waiting_on_pass,
             interval: issue.check_interval,
@@ -693,6 +696,11 @@ impl Ctx<'_> {
         }
         let mut waiting = HashMap::new();
         let mut order = Vec::new();
+        let mut queued: HashMap<_, _> = self
+            .resumptions()?
+            .into_iter()
+            .map(|pending| (pending.issue, pending.request.kind().to_owned()))
+            .collect();
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i WHERE i.state = 'waiting'
              ORDER BY i.priority, i.next_check_at COLLATE trk_timestamp, i.id"
@@ -700,6 +708,7 @@ impl Ctx<'_> {
         for issue in st.query_map([], row_to_issue)? {
             let issue = issue?;
             let mut wait = Waiting::from(&issue);
+            wait.resumption = queued.remove(&issue.id);
             wait.accepted = self.accepted_wait(&issue.id)?;
             if let Some(accepted) = &wait.accepted {
                 wait.reason = Some(accepted.pending_work.clone());
@@ -714,7 +723,8 @@ impl Ctx<'_> {
                     wait.cwd = None;
                 }
             }
-            if let Some(accepted) = &wait.accepted
+            if wait.resumption.is_none()
+                && let Some(accepted) = &wait.accepted
                 && matches!(accepted.payload, crate::waits::WaitPayload::Gated { .. })
             {
                 order.push(issue.id.clone());
@@ -990,7 +1000,9 @@ impl Ctx<'_> {
                     }
                 }
                 State::Waiting => {
-                    if waiting
+                    if waiting.as_ref().is_some_and(|w| w.resumption.is_some()) {
+                        // An accepted continuation no longer needs a decision or a gate check.
+                    } else if waiting
                         .as_ref()
                         .and_then(|w| w.accepted.as_ref())
                         .is_some_and(|w| matches!(&w.payload, crate::waits::WaitPayload::Manual))

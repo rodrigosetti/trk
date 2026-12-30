@@ -176,6 +176,7 @@ async fn action(
             if !session.active() {
                 return Err(Error::new(Code::NotPermitted, "session ended"));
             }
+            let local = r.local;
             let (writer, base) = r.writer()?;
             let mut env = base.reload()?;
             env.actor = Some(actor.to_owned());
@@ -244,6 +245,15 @@ async fn action(
                         Err(e) => return Err(e),
                     };
                     writer.record_dispatch(id, &op.binding(principal), &data)?;
+                    // The authorization and receipt are durable. A failed start
+                    // must not invite the operator to repeat the resume.
+                    if !local
+                        && matches!(op, Action::Resume { .. })
+                        && data["outcome"] == "queued"
+                        && !super::start_local(&env).unwrap_or(false)
+                    {
+                        eprintln!("trk: continuation saved; local server unavailable");
+                    }
                     Ok(Json(data))
                 }
             })
@@ -265,8 +275,10 @@ fn dispatch(env: &Env, store: &Store, op: &Action) -> Result<Value> {
         } => {
             // resume checks this immutable wait again under the queue lock,
             // fences restoration by claim + revision and compensates a failed send.
-            run::resume(env, issue, message, *allow_pass_wake, false, Some(wait_id))?;
-            Ok(json!({"run_id":run_id,"delivered":true,"outcome":"resumed"}))
+            let receipt = run::resume(env, issue, message, *allow_pass_wake, false, Some(wait_id))?;
+            Ok(json!({
+                "run_id": run_id, "delivered": receipt["delivered"], "outcome": receipt["outcome"]
+            }))
         }
         Action::Send {
             issue,

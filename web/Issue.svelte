@@ -106,14 +106,16 @@
   {/if}
   {#if issue.waiting}
     <h3><Meta kind="gate" value={issue.waiting.gate} /></h3>
-    {#if check}
+    {#if issue.waiting.resumption}
+      <div>Resume queued · {issue.waiting.resumption} · Waiting for worker capacity. No claim restored.</div>
+    {:else if check}
       {#if !live}<div class="reason">Last queue snapshot · reconnecting</div>{/if}
       <GateProgress {check} {operation} {route} {live} />
     {:else if issue.waiting.phase}
       <div>{issue.waiting.phase}</div>
     {/if}
     <p>{issue.waiting.pending_work}</p>
-    {#if issue.waiting.next_run_at && (check?.phase !== 'scheduled' || check.next_run_at !== issue.waiting.next_run_at)}
+    {#if !issue.waiting.resumption && issue.waiting.next_run_at && (check?.phase !== 'scheduled' || check.next_run_at !== issue.waiting.next_run_at)}
       <div>Next check <time class="quiet" datetime={issue.waiting.next_run_at}>{timestamp(issue.waiting.next_run_at)}</time></div>
     {/if}
     {#if issue.waiting.on_pass}<div>On pass: {issue.waiting.on_pass}</div>{/if}

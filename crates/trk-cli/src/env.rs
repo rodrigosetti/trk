@@ -610,6 +610,7 @@ impl Env {
             max_wakes: self.user.check.max_wakes,
             chat_resume: self.user.wait.chat_resume,
             queue: self.user.check.clone(),
+            worker_limits: std::sync::Arc::new(crate::worker::Limits(self.config.clone())),
             worker_capacity: self
                 .schema2
                 .catalog

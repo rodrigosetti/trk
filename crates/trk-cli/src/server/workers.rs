@@ -142,6 +142,20 @@ pub(crate) fn ensure(env: &Env) -> Result<(QueueSupervisor, ListenerInstance)> {
     Ok((owner, ListenerInstance(client.hello.instance)))
 }
 
+/// A one-shot admission may have no enabled worker or queue. Never turn
+/// a committed authorization into a retryable error if startup fails.
+pub(crate) fn schedule_resume(env: &Env) {
+    if super::tracking::executor_owner().is_some()
+        || matches!(health(&env.loc.home.dir), Ok(Health::Running(_)))
+    {
+        return;
+    }
+    // Darwin socket discovery changes the process-wide working directory.
+    if !super::reads::start_local(env).unwrap_or(false) {
+        eprintln!("trk: continuation saved; local server unavailable");
+    }
+}
+
 fn next_heartbeat() -> Instant {
     Instant::now() + Duration::from_secs(trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS)
 }
@@ -149,6 +163,7 @@ fn next_heartbeat() -> Instant {
 struct Admission {
     name: String,
     actor: String,
+    resumption: Option<(String, i64)>,
     child: Child,
     started_at: jiff::Timestamp,
     _continuation: super::drain::Continuation,
@@ -256,14 +271,17 @@ impl Coordinator {
                     // Keep the executor's specific diagnostic. Only synthesize one
                     // for an interrupted admission that didn't record its own.
                     let setting = store.read(None, |c| c.worker_setting(&current.name))?;
-                    if !setting.last_failure.is_some_and(|f| {
-                        f.at.parse::<jiff::Timestamp>()
-                            .is_ok_and(|at| at >= current.started_at)
-                    }) {
+                    if current.resumption.is_some()
+                        || !setting.last_failure.is_some_and(|f| {
+                            f.at.parse::<jiff::Timestamp>()
+                                .is_ok_and(|at| at >= current.started_at)
+                        })
+                    {
                         record_failure(
                             env,
                             &current.actor,
                             &current.name,
+                            current.resumption.as_ref(),
                             format!("worker admission exited unexpectedly: {exit}"),
                             exit.code(),
                             exit.signal(),
@@ -288,29 +306,68 @@ impl Coordinator {
         if !self.acquire(&home.dir)? {
             return Ok(());
         }
-        let workers = store.read(None, |c: &trk_core::Ctx<'_>| c.worker_settings())?;
-        let eligible = || workers.iter().filter(|w| w.enabled && !retry_pending(w));
-        let Some(worker) = eligible()
-            .find(|w| w.name > self.last)
-            .or_else(|| eligible().next())
-        else {
+        // A paused or one-shot worker still owns its waiting sessions. Use
+        // the author of the accepted request, never an enabling operator.
+        let mut pending = trk_core::worker::has_resumptions(store.conn())?;
+        if pending {
+            let (expired, lock) =
+                store.read(None, |c| Ok((c.expired_worker_claim()?, c.check_lock()?)))?;
+            // Keep the observer read-only. Open a writer for the normal lease
+            // sweep only when a started session could be holding a stale slot.
+            if expired {
+                Store::open(&home.db, store.opts.clone())?.write(
+                    trk_core::wake::QUEUE_WAKE_ACTOR,
+                    false,
+                    |_| Ok(()),
+                )?;
+            }
+            // A live queue pass excludes all resumes, not fresh launches.
+            // Leave stale-owner recovery and the authoritative check to lock().
+            if let Some((pid, host, _, _)) = lock {
+                pending = host.as_deref() == hostname()
+                    && trk_core::system::process_liveness(pid) == trk_core::system::Liveness::Gone;
+            }
+        }
+        let next = store.read(None, |c| {
+            if pending && let Some(pending) = c.next_resumption()? {
+                return Ok(Some((
+                    pending.worker,
+                    pending.actor,
+                    Some((pending.issue, pending.seq)),
+                )));
+            }
+            let workers = c.worker_settings()?;
+            let eligible = || workers.iter().filter(|w| w.enabled && !retry_pending(w));
+            let Some(worker) = eligible()
+                .find(|w| w.name > self.last)
+                .or_else(|| eligible().next())
+            else {
+                return Ok(None);
+            };
+            let actor = worker
+                .set_by
+                .clone()
+                .ok_or_else(|| Error::new(Code::InvalidState, "enabled worker has no operator"))?;
+            Ok(Some((worker.name.clone(), actor, None)))
+        })?;
+        let Some((name, actor, resumption)) = next else {
             return Ok(());
         };
-        self.last.clone_from(&worker.name);
-        let actor = worker
-            .set_by
-            .as_deref()
-            .ok_or_else(|| Error::new(Code::InvalidState, "enabled worker has no operator"))?;
-        if !drain.admit_worker(&worker.name) {
+        if resumption.is_none() {
+            self.last.clone_from(&name);
+        }
+        if !drain.admit_worker(&name) {
             return Ok(());
         }
         let started_at = jiff::Timestamp::now();
         let continuation = drain.continuation();
-        match launch(&home.dir, actor, &worker.name, &continuation) {
+        let seq = resumption.as_ref().map(|(_, seq)| *seq);
+        match launch(&home.dir, &actor, &name, seq, &continuation) {
             Ok(child) => {
                 self.admission = Some(Admission {
-                    name: worker.name.clone(),
-                    actor: actor.into(),
+                    name,
+                    actor,
+                    resumption,
                     child,
                     started_at,
                     _continuation: continuation,
@@ -319,8 +376,9 @@ impl Coordinator {
             Err(e) => {
                 let result = record_failure(
                     env,
-                    actor,
-                    &worker.name,
+                    &actor,
+                    &name,
+                    resumption.as_ref(),
                     format!("could not start worker admission: {e}"),
                     None,
                     None,
@@ -352,6 +410,7 @@ fn launch(
     home: &Path,
     actor: &str,
     name: &str,
+    resumption: Option<i64>,
     continuation: &super::drain::Continuation,
 ) -> std::io::Result<Child> {
     lifecycle::bound_log(home)?;
@@ -366,7 +425,11 @@ fn launch(
     command
         .current_dir(home)
         .process_group(0)
-        .args(["--as", actor, "--format", "pretty", "worker", "admit", name])
+        .args(["--as", actor, "--format", "pretty", "worker", "admit", name]);
+    if let Some(seq) = resumption {
+        command.arg("--resumption").arg(seq.to_string());
+    }
+    command
         .env("TRK_HOME", home)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)

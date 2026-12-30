@@ -21,7 +21,10 @@ pub(crate) struct Worker {
     repository: Option<String>,
     query: Option<String>,
     slots: Option<usize>,
+    occupied: usize,
+    owned: usize,
     available: usize,
+    resumptions: Vec<String>,
     owners: Vec<Owner>,
     intent: &'static str,
     status: &'static str,
@@ -44,6 +47,7 @@ struct Owner {
     actor: String,
     phase: String,
     state: State,
+    occupies_slot: bool,
 }
 
 #[derive(Serialize)]
@@ -101,13 +105,13 @@ fn inspect(
                 run_id: a.run_id,
                 actor: a.actor,
                 phase: a.phase,
+                occupies_slot: a.occupies_slot,
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let available = slots
-        .unwrap_or(0)
-        .saturating_sub(owners.len())
-        .min(c.worker_capacity_remaining()?.unwrap_or(usize::MAX));
+    let occupied = c.worker_occupied(&name)?;
+    let available = c.worker_available(&name, slots.unwrap_or(0))?;
+    let resumptions = c.worker_resumptions(&name)?;
     let selection = match env {
         Some(env) => selection(env, c, scope, local, available),
         None => WorkerSelection {
@@ -138,7 +142,9 @@ fn inspect(
             supervisor,
             &owners,
             &selection,
+            occupied,
             available,
+            &resumptions,
         ),
     )?;
     let mut rex_profiles = Vec::new();
@@ -157,7 +163,10 @@ fn inspect(
         repository: scope.checkout.as_ref().map(|r| r.primary_root.clone()),
         query: definition.map(|d| d.query.clone()),
         slots,
+        occupied,
+        owned: owners.len(),
         available,
+        resumptions,
         owners,
         intent,
         status,

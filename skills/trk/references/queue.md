@@ -52,6 +52,7 @@ and delivery outcome separately from the gate's observation or runner error:
 | Result | Outcome |
 | --- | --- |
 | `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
+| `deferred` | Repair or continuation awaits worker capacity (`wake.status: "deferred"`). No restored claim. Do not repeat the gate. |
 | `pass_woken` | Satisfied gate restored the original claim and delivered continuation. Issue remains claimed for pending work, not closed. |
 | `pass_replaced` | Satisfied gate started a tracked replacement for pending work. |
 | `pass_reopened` | Satisfied gate could not restore or deliver continuation; issue reopened with evidence and pending work. |
@@ -72,6 +73,10 @@ pass could not acquire ownership; inspect `holder` and any already completed
 results. The holder may be another pass, GC or restoration. For a stale
 holder, ask a human to check the runner and all execution process groups on the recorded
 host before using `trk queue unlock`. Never remove locks manually.
+
+Checks and closing without agent work do not need worker slots. Deferred
+wakes survive restart and take priority over fresh launches when eligible.
+The server delivers them even for paused workers. See [waiting](waiting.md#waiting-for-a-worker-slot).
 
 `[queue] start_if_gone` defaults to `true`, including when omitted. It applies
 to repair and continuation wakes only when the tracked local original is

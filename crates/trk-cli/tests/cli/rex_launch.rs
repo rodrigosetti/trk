@@ -2646,7 +2646,7 @@ fn rex_native_worker_destination_obeys_selected_launcher_without_fallback() {
 }
 
 #[test]
-fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume() {
+fn rex_native_omp_worker_retains_owned_worktree_and_reacquires_slot_after_wait() {
     let rex = Rex::native(true, true, false);
     rex.worker();
     let ids = [rex.issue(), rex.issue()];
@@ -2680,9 +2680,10 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
             "Await the native session's decision",
         ],
     );
-    let waiting_tick = rex.ok(&["worker", "tick", "research"]);
-    assert_eq!(waiting_tick["occupied"], 1);
-    assert_eq!(waiting_tick["results"], json!([]));
+    let waiting_tick = rex.ok(&["worker", "tick", "research", "--dry-run"]);
+    assert_eq!(waiting_tick["owned"], 1);
+    assert_eq!(waiting_tick["occupied"], 0);
+    assert_eq!(waiting_tick["results"][0]["issue"], *other);
     assert_eq!(rex.history(other)["state"], "open");
     assert_eq!(rex.executions(), ["omp"]);
     assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);

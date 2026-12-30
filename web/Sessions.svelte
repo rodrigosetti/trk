@@ -22,7 +22,7 @@
   const canMessage = $derived(active && run?.terminal && !run.ended_at && run.terminal_presence !== false
     && run.harness_ready !== false && run.claim_authority !== 'expired' ? active : null);
   const canResume = $derived(canMessage?.wait_id && canMessage.wait_id === run?.waiting?.wait_id
-    && canMessage.wait_id === issue.waiting?.wait_id ? canMessage : null);
+    && canMessage.wait_id === issue.waiting?.wait_id && !issue.waiting?.resumption && !run?.waiting?.resumption ? canMessage : null);
   let availability = $state.raw<{ run_id: string; generation: number; available: boolean }>();
   const checked = $derived(active && availability?.run_id === active.run_id && availability.generation === active.generation
     ? availability : undefined);
@@ -143,8 +143,10 @@
     <div role="status" class="outcome">
       {#if 'briefing_delivery' in receipt}
         Session started · Briefing: <strong class:reason={receipt.briefing_delivery === 'not_delivered'}>{receipt.briefing_delivery.replaceAll('_', ' ')}</strong>
-      {:else}
+      {:else if receipt.delivered}
         Message delivered to launcher. Not an acknowledgement or completion.
+      {:else}
+        Resume request queued for worker capacity. This receipt does not confirm delivery or restore a claim.
       {/if}
     </div>
   {:else if receipt && 'id' in receipt && selected === null}
@@ -199,7 +201,7 @@
         {:else if wait.phase && wait.phase !== sameWait.phase}
           <div>Attempt wait: {wait.phase}</div>
         {/if}
-        {#if wait.next_run_at && wait.next_run_at !== sameWait?.next_run_at}
+        {#if !wait.resumption && wait.next_run_at && wait.next_run_at !== sameWait?.next_run_at}
           <div>Next check <time class="quiet" datetime={wait.next_run_at}>{timestamp(wait.next_run_at)}</time></div>
         {/if}
         {#if wait.on_pass && wait.on_pass !== sameWait?.on_pass}<div>On pass: {wait.on_pass}</div>{/if}
@@ -220,7 +222,7 @@
           </p>
         {/if}
       {/if}
-      {#if !canMessage && active && run.terminal_presence === false && active.wait_id && active.wait_id === issue.waiting?.wait_id}
+      {#if !canMessage && active && run.terminal_presence === false && active.wait_id && active.wait_id === issue.waiting?.wait_id && !issue.waiting?.resumption}
         <p class="reason">The original terminal is absent. Check <code>trk runs {issue.id} --json</code> on the launcher host.
           Only a human can authorize a replacement after confirmed local absence:
           <code>trk resume {issue.id} --start-if-gone --message "your decision"</code>.</p>

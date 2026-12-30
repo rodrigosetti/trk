@@ -183,7 +183,8 @@ The type of `data` depends on the command:
 | `attach <ID> [--run <full-run-id>]` | Attach result including `run_id` for a managed run and the selected `terminal`. Explicit run IDs must belong to the issue; attach does not restore authority or deliver input. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
 | Native Rex `send` | Launcher delivery only, as for legacy terminal launchers. An explicit paste and Enter target the pinned endpoint/block. No harness conversation identity, acknowledgement or completion is implied. |
-| Human `resume` | `outcome` is `resumed` for original-session restoration (`delivered: true` means launcher delivery only) or `replacement_started` for a fresh tracked launch with the instructions in its starting briefing. See [Human-authorized resume](waiting-and-queue.md#human-authorized-resume). |
+| Human `resume` | `outcome` is `resumed` for original-session restoration (`delivered: true` means launcher delivery only), `replacement_started` for a fresh tracked launch with the instructions in its starting briefing, or `queued` for deferred admission. See [Human-authorized resume](waiting-and-queue.md#human-authorized-resume). |
+| `resume --chat-reply` | Like human resume, `outcome: "queued"` means `delivered: false` and no restored authority. Unlike human resume, immediate chat restoration needs no send and chat cannot authorize a replacement. |
 | `dashboard [--repo PATH]` | Snapshot with nonclosed `issues`, `repositories`, `repository_filter`, counts, activity, workers, runner status and recent `condition_runs`; see below. |
 
 An import source token is an exact, opaque label from an import report, not a
@@ -251,7 +252,9 @@ inspection only. `available` respects both the worker and installation limits.
 | `enabled`, `set_by`, `set_at` | Persisted opt-in and attribution; attribution is null before the first change. |
 | `intent` | `configured` before opt-in, `paused` when explicitly disabled, `enabled` when opted in, or `unconfigured` without a definition. |
 | `status` | Observed `disabled`, `down`, `running`, `backoff`, `conflict` (legacy supervisor still owns admissions), or `unconfigured`; intent and liveness are separate. |
-| `occupied`, `available`, `attempts` | Current durable capacity and outstanding attempts, including waiting and uncertain launches. Attempts retain their existing fields and add machine-readable `state` and operator `diagnostic`. |
+| `owned`, `attempts` | Outstanding ownership, including waiting sessions. Each attempt reports issue `state`, operator `diagnostic` and boolean `occupies_slot`. An early wait retains its slot until launch confirmation. Optional `resumption_failure` records a queued admission failure and its `next_retry_at`, independently of worker enablement. |
+| `occupied`, `available` | Slots in use, and capacity for fresh launches after worker and installation limits and eligible resumptions. Idle waits do not count; uncertain launches do. |
+| `resumptions` | Queued issue IDs, including pending replacements whose original attempt ended. These requests use no slot before admission. |
 | `selection` | Read-only automatic selection. `issues` are ordered IDs and `error` is null or the query diagnostic. If a matching issue is deferred after release, `release_backoff` gives the first deferred `issue` and its `retry_at`. When backoff leaves nothing to admit, `decision` is `release_backoff`, not `no_match`. |
 | `last_dispatch` | Null before a real dispatch; otherwise `{at, decision, results}` retaining compact ordered `{issue, status, error}` outcomes (error is null on success), without launch data or briefings. Reads and dry-run do not overwrite it. |
 | `last_failure`, `supervisor`, `log_path`, `next_action` | Durable failure/retry details, live local server coordinator or null (independent of `queue.supervisor`), diagnostic log path, and operator recovery guidance. |
@@ -264,7 +267,7 @@ independent intent and lifecycle.
 `worker tick NAME` reports capacity before selection in `occupied` and `available`,
 and outstanding capacity after dispatch in `occupied_after`. `attempts` contains
 only outstanding attempts, each with `id`, `worker`, `issue`, `actor`, `claim`,
-`phase`, `pid`, `host`, `created_at`, issue `state`, and a human-readable `diagnostic`. Phases are
+`phase`, `pid`, `host`, `created_at`, issue `state`, `occupies_slot`, and a human-readable `diagnostic`. Phases are
 `reserved` (before external launch), `launching` (launch may have occurred), and
 `started` (launch confirmed). An interrupted `launching` attempt remains occupied
 even after claim lease expiry; `trk reap` skips pending attempts. Started claims
@@ -673,7 +676,8 @@ Other `session-actions` take one of these keys:
   plus a nonblank `message`.
   `delivered: true` confirms launcher delivery, not acknowledgement or completion.
 - `resume`: same target, `wait_id` and a nonblank `message`. Human authorization
-  only, not a chat reply. Restores only the original live session. Set
+  only, not a chat reply. Targets only the original live session; admission
+  can be queued without restoring a claim. Set
   `allow_pass_wake: true` only to authorize one further successful pass-wake.
 - `wait`: `issue`, `revision` and `reason`. A named wait adds `gate`,
   typed JSON `params` and optionally `on_pass` and `every` as permitted by
@@ -749,9 +753,9 @@ the log and previewing selections never start a supervisor or reserve work.
 - `GET /api/v1/automation` returns queue intent, runner and supervisor
   liveness, saved pause and cleanup policy, the gate schedule, the latest
   20 gate attempts (including unfinished reservations, observations, receipts,
-  disposition and delivery), and workers across known checkouts. Owners retain
+  disposition and delivery), and workers across known checkouts. Owners free
   capacity while waiting. The selection preview uses the current query, view
-  order and remaining capacity; it is not a launch promise.
+  order and capacity left after eligible resumptions; it is not a launch promise.
   Worker `rex_routing` is `repository` by default, `fixed` for an explicit
   fixed-session worker, or null without a definition. `destination` does not
   expose a dormant fixed binding in repository mode.
@@ -972,6 +976,7 @@ Named-gate `waiting.result` and optional issue-level `gate_result` use a
 | --- | --- |
 | `result_id`, `wait_id`, `attempt_id` | Exact durable result, accepted wait and runner attempt identities. |
 | `started_at`, `finished_at`, `last_checked_at` | Runner observation times; reading a view does not refresh them. |
+| `duration_ms` | Optional runner-measured observation duration in milliseconds, excluding time queued for resumption. |
 | `accepted` | The immutable acceptance snapshot, including `gate`, inputs, display schema, obligations and `pending_work`. |
 | `evidence.kind: "observation"` | `evidence.observation` contains the validated `outcome` (`pending`, `satisfied`, `needs_attention`), summary and typed facts. Unknown facts remain explicit; they are not inferred successes. |
 | `evidence.kind: "runner_error"` | `evidence.error` contains an execution/protocol `kind`, `code` and bounded `diagnostic` (`text`, `original_bytes`, `truncated`); no successful observation is fabricated. |
@@ -1210,6 +1215,7 @@ code, queue disposition or delivery status.
 | `result` | Outcome |
 | --- | --- |
 | `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
+| `deferred` | Follow-up or repair awaits worker capacity (`wake.status: "deferred"`). The completed gate need not run again; no claim has been restored. |
 | `pass_woken` | Satisfied gate restored the original claim for pending work and delivered the continuation; the issue remains claimed. |
 | `pass_replaced` | Satisfied gate started a tracked replacement for pending work. |
 | `pass_reopened` | Satisfied gate could not restore or deliver continuation; the issue reopened with evidence and pending work. |
@@ -1259,7 +1265,7 @@ Truncation is explicit; empty output is `""`. Dry runs and busy queue responses
 do not create records. Historical entries are unchanged; runs from before this
 journal was installed are not backfilled.
 
-Journal `result` uses five values: `passed`, `retry`, `woken`, `failed`, `skipped`.
+For a deferred wake, check `wake.status` separately from the gate observation.
 Satisfied continuation wakes map to `woken`; satisfied gates that reopen for
 an unavailable continuation map to `passed`. Attention and runner-error repair
 wakes and confirmed replacement starts also use `woken`; the `wake.status`
@@ -1272,10 +1278,14 @@ delivery/recovery outcome, not just the initial lifecycle transition.
 
 Condition results may also include `wake`; recorded executions always expose nullable
 `wake` (older records are null). It is independent of `result` and contains `status`,
-`detail`, and nullable `next_action`. Status values are `not_requested`, `delivered`, `queued`,
+`detail`, and nullable `next_action`. Status values are `not_requested`, `delivered`, `queued`, `deferred`,
 `missing_terminal`, `unknown_host`, `nonlocal_host`, `gone_terminal`,
 `launcher_unavailable`, `send_unavailable`, `liveness_unknown`, `wake_cap_exhausted`,
 `delivery_failed`, `replacement_started`, `replacement_failed`, and `stale`.
+`deferred` means the wake is waiting for worker capacity. While a continuation
+is queued, `waiting.resumption` identifies its source: `gate`, `human` or `chat`.
+This is neither delivery nor a claim. A queued human or chat request has
+`data.outcome: "queued"`; do not confuse it with a historical inbox status.
 Historical `queued` records durable inbox intent, never acknowledgement or
 completion. Inspect `trk runs ID --json` → `data[].delivery.inbox` for later
 consumption and settlement; a restored claim can still expire.

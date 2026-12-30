@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
 import { resolve } from 'node:path';
@@ -104,9 +104,17 @@ smoke: try {
 set -eu
 case "$1" in
   -V) echo 'tmux fixture' ;;
-  new-session) echo started >> "$HOME/starts"; echo '$41' ;;
-  has-session) [ "$3" = '$41' ] && [ -f "$HOME/starts" ] && [ ! -f "$HOME/gone" ] ;;
-  send-keys) [ "$3" = '$41' ]; [ "$4" = -l ]; printf '%s\\n' "$5" >> "$HOME/messages" ;;
+  new-session)
+    n=41
+    if [ -f "$HOME/starts" ]; then
+      while read -r _; do n=$((n+1)); done < "$HOME/starts"
+    fi
+    echo started >> "$HOME/starts"
+    session='$'$n
+    : > "$HOME/$session"
+    echo "$session" ;;
+  has-session) [ -f "$HOME/$3" ] ;;
+  send-keys) [ -f "$HOME/$3" ]; [ "$4" = -l ]; echo "$3" >> "$HOME/targets"; printf '%s\\n' "$5" >> "$HOME/messages" ;;
   *) exit 92 ;;
 esac
 `, { mode: 0o700 });
@@ -511,6 +519,7 @@ limit = 1
   assert.deepEqual(after.queue, before.queue);
   assert.deepEqual(after.condition_runs, []);
   await exerciseAutomation(page, config);
+  if (!tailnet) await exerciseQueuedResume(page);
 
   const unpaired = await context.newPage();
   await unpaired.goto(url);
@@ -701,6 +710,62 @@ async function exerciseAutomation(page, config) {
   await button('Supervisor log').click();
   await panel.getByText(/latest 32 KiB/).waitFor();
   await page.screenshot({ path: target + '/console-automation.png' });
+}
+
+// With both automatic launches and gate checks disabled, a human resume
+// must still drain as soon as the other session gives up the single slot.
+async function exerciseQueuedResume(page) {
+  function start(title) {
+    const id = create(title, '--epic', 'automation-preview');
+    const { results } = cli('worker', 'tick', 'preview');
+    assert.equal(results[0].issue, id);
+    const claim = cli('show', id).claim;
+    const asOwner = (...args) => invoke({
+      ...options, env: { ...env, TRK_ACTOR: claim.actor, TRK_RUN_ID: claim.run_id },
+    }, args);
+    return { id, claim, asOwner };
+  }
+  const waiting = start('Wait for a route decision');
+  waiting.asOwner('wait', waiting.id, '--reason', 'Which route?');
+  const busy = start('Check alternate routes');
+  const workers = page.getByRole('article', { name: 'Workers' });
+  await workers.getByText(/2 owned · 0 available for new launches/).waitFor();
+  await workers.getByRole('link', { name: `#${waiting.id} · waiting` }).click();
+  const sessions = page.locator('aside .sessions');
+  const resume = sessions.getByRole('button', { name: 'Resume session' });
+  await resume.click();
+  const dialog = page.getByRole('dialog');
+  const decision = 'Take the western route';
+  await dialog.getByLabel('Decision or instructions').fill(decision);
+  const [response] = await Promise.all([
+    page.waitForResponse('**/api/v1/session-actions'),
+    dialog.getByRole('button', { name: 'Resume session' }).click(),
+  ]);
+  assert.deepEqual(await response.json(), { run_id: waiting.claim.run_id, delivered: false, outcome: 'queued' });
+  await sessions.getByText(/Resume request queued for worker capacity/).waitFor();
+  await page.locator('aside').getByText(/Resume queued · human/).waitFor();
+  assert.equal(await resume.count(), 0);
+  assert.equal(cli('show', waiting.id).claim, null);
+  const messages = () => readFileSync(root + '/messages', 'utf8').split(decision).length - 1;
+  assert.equal(messages(), 0);
+
+  await page.getByRole('navigation', { name: 'Dashboard' }).getByRole('link', { name: 'Workers', exact: true }).click();
+  const queued = workers.getByRole('link', { name: `#${waiting.id}`, exact: true });
+  await queued.waitFor();
+  // A restored claim can be visible before the launcher finishes pasting.
+  const delivery = watch(root + '/messages');
+  try {
+    const sent = once(delivery, 'change', { signal: AbortSignal.timeout(6500) });
+    busy.asOwner('release', busy.id, '-m', 'Done checking alternatives');
+    await sent;
+  } finally { delivery.close(); }
+  await workers.getByRole('link', { name: `#${waiting.id} · claimed` }).waitFor();
+  await queued.waitFor({ state: 'detached' });
+  const restored = cli('show', waiting.id).claim;
+  assert.equal(restored.run_id, waiting.claim.run_id);
+  assert.equal(restored.authority_generation, waiting.claim.authority_generation + 1);
+  assert.equal(messages(), 1);
+  assert.equal(readFileSync(root + '/targets', 'utf8').trim().split('\n').at(-1), waiting.claim.terminal);
 }
 
 async function exerciseWrites(page, repository) {
@@ -1044,7 +1109,7 @@ async function exerciseSession(page, id) {
   await panel.getByText(/Generation 2/).first().waitFor();
   assert.equal(cli('show', id).claim.authority_generation, 2);
   assert.match(readFileSync(root + '/messages', 'utf8'), /source=human-resume/);
-  writeFileSync(root + '/gone', '');
+  rmSync(root + '/' + claim.terminal);
   cli('note', id, 'Check the tracked attempt again.');
   await panel.getByText('Absent', { exact: true }).waitFor();
   assert.equal(await button(panel, 'Send message').count(), 0);
