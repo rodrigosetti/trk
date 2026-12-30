@@ -28,6 +28,8 @@ impl Installation {
              '{cargo}' --json whoami > restart-lock.json\n\
              test ! -f check-second\n\
              mv '{next}' '{binary}'\n\
+             touch restart-ready\n\
+             IFS= read -r token && test \"$token\" = run || exit 1\n\
              touch restarted\n\
              exec '{binary}' \"$@\"\n",
             cargo = cargo_binary.display(),
@@ -53,6 +55,7 @@ impl Installation {
                 "_TRK_CHECK_RESTART",
                 std::ffi::OsString::from_vec(vec![0xff, b'x']),
             )
+            .stdin(Stdio::piped())
             .stdout(std::fs::File::create(&self.output).unwrap())
             .stderr(std::fs::File::create(&self.stderr).unwrap());
         CheckRunner::spawn_command(e, command)
@@ -60,6 +63,29 @@ impl Installation {
 
     fn replace(&self) {
         std::fs::rename(&self.replacement, &self.binary).unwrap();
+    }
+
+    fn wait_for_handoff(&self, e: &Env, runner: &mut CheckRunner) {
+        let ready = e.repo().join("restart-ready");
+        check_wait_until("the replacement to reach the restart handoff", || {
+            let status = runner.child.try_wait().unwrap();
+            assert!(
+                status.is_none(),
+                "runner exited before the restart handoff: {status:?}\nstderr: {}",
+                std::fs::read_to_string(&self.stderr).unwrap()
+            );
+            ready.exists()
+        });
+    }
+
+    fn resume(runner: &mut CheckRunner) {
+        runner
+            .child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"run\n")
+            .unwrap();
     }
 
     fn assert_restart(&self, e: &Env, runner: &CheckRunner, args: &[&str]) {
@@ -118,12 +144,17 @@ fn active_restart(exit: i32, targeted: bool) {
     assert_check_busy(&e, runner.child.id(), pgid);
     assert_eq!(std::fs::read(&install.stderr).unwrap(), b"");
     assert!(
-        !e.repo().join("restarted").exists(),
+        !e.repo().join("restart-ready").exists(),
         "restarted during a check"
     );
     std::fs::write(e.repo().join("check-release"), "").unwrap();
-    assert!(runner.wait().success());
+    // Gate cleanup and the resumed pass each get a bounded wait. The pipe
+    // keeps the replacement parked until we have observed the exec boundary.
+    install.wait_for_handoff(&e, &mut runner);
     assert!(!check_group_alive(pgid), "descendant survived re-exec");
+    assert!(!e.repo().join("check-second").exists());
+    Installation::resume(&mut runner);
+    assert!(runner.wait().success());
     install.assert_restart(&e, &runner, &args);
 
     let response: Value = serde_json::from_slice(&std::fs::read(&install.output).unwrap()).unwrap();
@@ -193,6 +224,20 @@ fn restart_of_explicit_id_does_not_replay_or_reject_completed_issue() {
 }
 
 #[test]
+fn abandoned_restart_cleans_up_the_parked_replacement() {
+    let e = Env::new();
+    let install = Installation::new(&e);
+    // Start directly at the replacement boundary to exercise fixture cleanup.
+    install.replace();
+    let mut runner = install.spawn(&e, &["--json", "whoami"]);
+    install.wait_for_handoff(&e, &mut runner);
+    let pgid = i64::from(runner.child.id());
+    drop(runner);
+    assert!(!check_group_alive(pgid), "abandoned replacement survived");
+    assert!(!e.repo().join("restarted").exists());
+}
+
+#[test]
 fn restart_while_watch_is_idle_preserves_emitted_results() {
     let e = Env::new();
     let id = e.waiting(
@@ -214,7 +259,9 @@ fn restart_while_watch_is_idle_preserves_emitted_results() {
          printf '%s' \"$_TRK_CHECK_RESTART\" > \"$TRK_REPO/restart-env\"; exit 75",
     );
     install.replace();
-    check_wait_until("idle watcher restart without waiting one hour", || {
+    install.wait_for_handoff(&e, &mut runner);
+    Installation::resume(&mut runner);
+    check_wait_until("the resumed watcher to process newly queued work", || {
         let watcher = e.ok(&["dashboard"])["queue_runner"].clone();
         assert_eq!(watcher["pid"], runner.child.id(), "{watcher}");
         assert_eq!(watcher["started_at"], before_restart["started_at"]);
