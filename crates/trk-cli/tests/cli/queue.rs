@@ -1246,7 +1246,20 @@ fn server_shutdown_drains_parallel_gates_and_requests_without_refill() {
     let (code, rejected) = e.run(&["note", &issue, "must not enter"]);
     assert_ne!(code, 0);
     assert_eq!(rejected["error"]["code"], "busy");
-    let mut repeated = queue_stop_client(&e, false);
+    // Match the attended installer: stdout is captured as JSON, but stderr
+    // is attached to the operator's terminal.
+    let json_output = e.dir.path().join("stop.json");
+    let (mut terminal, slave) = pty::pair();
+    pty::nonblocking(&terminal);
+    let mut repeated = CheckRunner::spawn_command(&e, {
+        let mut command = e.std_cmd();
+        command
+            .args(["server", "stop", "--json"])
+            .stdout(std::fs::File::create(&json_output).unwrap())
+            .stderr(Stdio::from(slave));
+        command
+    });
+    wait_for_terminal_stop_progress(&mut terminal);
     std::fs::write(&release_probe, "").unwrap();
     assert!(dashboard.wait().success());
 
@@ -1259,8 +1272,9 @@ fn server_shutdown_drains_parallel_gates_and_requests_without_refill() {
     });
     std::thread::sleep(Duration::from_millis(5300).saturating_sub(started.elapsed()));
     assert!(stop.child.try_wait().unwrap().is_none());
-    assert!(repeated.0.try_wait().unwrap().is_none());
+    assert!(repeated.child.try_wait().unwrap().is_none());
     assert_eq!(std::fs::read_to_string(&output).unwrap(), "");
+    assert_eq!(std::fs::read(&json_output).unwrap(), [] as [u8; 0]);
     assert!(e.trk_dir().join("server/api.sock").exists());
     assert!(!e.repo().join("backlog").exists());
     std::fs::write(e.repo().join("second-release"), "").unwrap();
@@ -1269,7 +1283,10 @@ fn server_shutdown_drains_parallel_gates_and_requests_without_refill() {
         std::fs::read_to_string(output).unwrap().trim(),
         "Server stopped"
     );
-    assert_eq!(stop_receipt(&mut repeated), json!({"running":false}));
+    assert!(repeated.wait().success());
+    let receipt: Value = serde_json::from_slice(&std::fs::read(json_output).unwrap()).unwrap();
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["data"], json!({"running":false}));
     assert!(!e.trk_dir().join("server/api.sock").exists());
     assert_eq!(e.ok(&["server", "status"])["running"], false);
     assert_eq!(e.ok(&["server", "stop"]), json!({"running":false}));
@@ -1445,6 +1462,18 @@ fn server_shutdown_drains_automatic_cleanup_and_its_terminal_probe() {
     std::fs::write(&release, "").unwrap();
     assert_eq!(stop_receipt(&mut stop), json!({"running":false}));
     assert_eq!(std::fs::read_to_string(closed).unwrap(), "once\n");
+}
+
+fn wait_for_terminal_stop_progress(terminal: &mut std::fs::File) {
+    let mut transcript = Vec::new();
+    check_wait_until("JSON stop to show progress on its terminal stderr", || {
+        let mut chunk = [0; 512];
+        while let Ok(n @ 1..) = terminal.read(&mut chunk) {
+            transcript.extend_from_slice(&chunk[..n]);
+        }
+        let text = String::from_utf8_lossy(&transcript);
+        text.contains("2 active gate(s)") && text.contains("trk server stop --force")
+    });
 }
 
 fn queue_stop_client(e: &Env, force: bool) -> QueueCommand {

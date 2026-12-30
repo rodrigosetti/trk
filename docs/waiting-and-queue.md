@@ -833,6 +833,11 @@ without a ready runner, during startup or retry, not a failed start. A non-null
 `queue status --json`: a non-null `runner` distinguishes runner readiness from
 supervisor-only `restarting`; `last_failure.next_retry_at` identifies a pending
 retry. Until a runner is live, due conditions remain stalled with no ETA.
+A start admitted before server shutdown can succeed with `deferred: true`,
+`enabled: true`, `adopted: false`, and both PIDs null. This saves intent for the
+next server start without starting or adopting a watch. For a deferred worker
+start, `deferred: true` and `supervisor_pid: null` likewise report saved intent
+without dispatch in the draining instance.
 Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 
 `trk queue log [-n N|--lines N] [-f|--follow]` shows the last 20 lines by default,

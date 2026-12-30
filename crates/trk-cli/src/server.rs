@@ -16,7 +16,7 @@ pub(crate) use client::tracking::{action, complete, output, query, read, write};
 pub(crate) use tracking::serve_request;
 
 use std::fmt::Write as _;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 use axum::Router;
@@ -159,7 +159,7 @@ pub(super) fn stop(force: bool, renderer: &Renderer) -> Result<Out> {
     Client::stop(
         &crate::env::tracker_home()?,
         force,
-        renderer.format == crate::render::Format::Pretty,
+        renderer.format == crate::render::Format::Pretty || std::io::stderr().is_terminal(),
     )?;
     Ok(Out::Text("Server stopped".into(), json!({"running":false})))
 }

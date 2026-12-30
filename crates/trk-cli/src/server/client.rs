@@ -499,7 +499,7 @@ impl Client {
         Ok(pairing)
     }
 
-    pub(super) fn stop(home: &TrackerHome, force: bool, pretty: bool) -> Result<()> {
+    pub(super) fn stop(home: &TrackerHome, force: bool, show_progress: bool) -> Result<()> {
         let Some(mut client) = Self::discover(home, Mode::Local, None, false)? else {
             return Ok(());
         };
@@ -525,7 +525,7 @@ impl Client {
         };
         client.transition = None;
 
-        let store = pretty.then(|| progress_store(home)).flatten();
+        let store = show_progress.then(|| progress_store(home)).flatten();
         let mut last_seen = Instant::now();
         let mut last_update = started;
         let mut previous = None;
@@ -552,7 +552,7 @@ impl Client {
                 if hello.shutdown.as_ref().is_some_and(|p| !force || p.force) {
                     unconfirmed = None;
                 }
-                if pretty && let Some(progress) = &hello.shutdown {
+                if show_progress && let Some(progress) = &hello.shutdown {
                     let work = DrainWork::read(store.as_ref(), progress);
                     let changed = previous.as_ref() != Some(&work);
                     if changed || last_update.elapsed() >= STOP_UPDATE {

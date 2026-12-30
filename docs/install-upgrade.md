@@ -247,7 +247,11 @@ Keep other clients out until finished. Do not use a direct `cargo install
    owner and, if running, inspects sessions, worker attempts and queue activity
    before stopping **only the server**. It never starts or stops the queue or
    workers, changes their options or rebinds destinations. A stopped server
-   stays stopped even with enabled automation.
+   stays stopped even with enabled automation. If the old binary supports
+   graceful stop, work admitted after the activity check still drains. Watch
+   progress on the terminal; only if you need to interrupt server-owned checks,
+   run the matching binary's `server stop --force` in another terminal with the
+   same `TRK_HOME`. The installer never forces shutdown.
 2. Keep the printed private `~/trk-before-upgrade.*` directory. It contains
    the matching `trk`, original server status (`intent.json`), database backup,
    stopped home archive and checksums. The archive omits only the top-level

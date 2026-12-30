@@ -173,7 +173,7 @@ The type of `data` depends on the command:
 | `queue locks` | Object with `at`, `runner` and `scheduler`. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | `worker tick NAME` | Object with `worker`, `query`, `decision`, `slots`, `occupied` (before dispatch), `available`, `occupied_after`, `dry_run`, outstanding `attempts`, and ordered `results` (`issue`, `status`, and applicable `data`/`error`). Preview decisions are `preview`, `full`, `no_match`, or `view_limit`; preview results contain IDs, not launch specs. See [named workers](sessions.md#named-workers). |
-| `worker start NAME...` | Object with enabled `workers` settings and `supervisor_pid` (local server coordinator). Human-only, idempotent; queue intent is unchanged. |
+| `worker start NAME...` | Object with enabled `workers` settings and `supervisor_pid` (local server coordinator). If admitted before shutdown, `deferred: true` and `supervisor_pid: null` mean intent is saved for the next server start; no worker dispatch starts in the draining instance. Human-only, idempotent; queue intent is unchanged. |
 | `worker stop NAME...` / `worker stop --all` | Object with disabled `workers` settings; active sessions and queue intent are unchanged. Human-only, idempotent. `--all` selects enabled workers, including removed definitions, in name order; none yields `workers: []`. |
 | `worker list` | Object with `workers` (the WorkerStatus array described below) and independent `queue` state. Empty results have `workers: []`. |
 | `worker status NAME` | One WorkerStatus object plus `queue`; an entirely unknown name returns `not_found`. |
@@ -398,8 +398,9 @@ requests before reporting success. While waiting, `status` still reports
 `running: true` and adds `shutdown` with request and store job counts, an
 admitted worker name, gate details when available, and whether force was
 requested. `trk server stop --force` interrupts only server-owned checks and
-does not cancel admitted store work. The stop command writes progress to
-stderr in pretty mode; JSON keeps the final `{"running":false}` payload.
+does not cancel admitted store work. Progress goes to stderr in pretty mode or
+when stderr is a terminal, including when stdout is captured as JSON. JSON
+stdout contains only the final receipt with `{"running":false}` on success.
 Stop does not change intent, stop launched sessions, upgrade storage or
 install anything. Check the outcome of a disconnected write before retrying.
 
@@ -1077,7 +1078,10 @@ for startup, retry and failure-history semantics.
 | `stopped` | Disabled, without a live runner. |
 
 A stale lock alone does not imply `working`. Human-only `queue start` enables
-intent and starts or adopts a watch; `queue stop` disables intent
+intent and starts or adopts a watch. A start admitted before shutdown can return
+`deferred: true` with `enabled: true`, `adopted: false`, `pid: null` and
+`supervisor_pid: null`: intent was saved for the next server start, but no watch
+was started or adopted. `queue stop` disables intent
 and waits for local watchers to finish their active gates, without starting
 queued checks or stopping worker scheduling. `queue stop --force` requests
 interruption instead. CLI JSON emits one final receipt; check `stopped` and
