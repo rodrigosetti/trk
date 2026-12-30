@@ -3615,6 +3615,82 @@ fn record_deliveries(e: &Env) -> PathBuf {
 }
 
 #[test]
+fn one_shot_resume_spawn_failure_backs_off_only_that_request_across_restart() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[capacity]\nslots=1\n[workers.pool]\nquery='state=open'\nslots=1\n",
+    );
+    let messages = record_deliveries(&e);
+    let first = e.create(&["Waiting"]);
+    let now = jiff::Timestamp::now().to_string();
+    let tick = ["worker", "tick", "pool"];
+    assert_results(&e.at(&now, &tick), &[(&first, "started")]);
+    let owner = actor(&e, &first);
+    as_actor(&e, &owner, &["wait", &first, "-r", "Choose"]);
+    let second = e.create(&["Using the slot"]);
+    assert_results(&e.at(&now, &tick), &[(&second, "started")]);
+
+    // A non-regular log prevents spawning an admission child. The accepted
+    // request must survive without enabling the worker or restoring a claim.
+    std::fs::create_dir(e.trk_dir().join("queue.log")).unwrap();
+    let queued = e.ok(&["resume", &first, "--message", "Continue"]);
+    assert_eq!(queued["outcome"], "queued");
+    as_actor(&e, &actor(&e, &second), &["close", &second]);
+    check_wait_until("one-shot continuation backoff", || {
+        worker_status(&e, "pool")["attempts"][0]["resumption_failure"].is_object()
+    });
+    e.ok(&["server", "stop"]);
+    let status = worker_status(&e, "pool");
+    assert_eq!(status["enabled"], false);
+    assert_eq!(status["resumptions"], json!([first]));
+    assert_eq!(status["occupied"], 0);
+    let failure = &status["attempts"][0]["resumption_failure"];
+    assert_eq!(failure["consecutive_failures"], 1);
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("regular queue log")
+    );
+    assert!(!messages.exists());
+
+    // Reopen on both sides of the persisted deadline, with no wall-clock wait.
+    let mut store = trk_core::Store::open(
+        &e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts {
+            worker_capacity: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let at: jiff::Timestamp = failure["at"].as_str().unwrap().parse().unwrap();
+    let retry = failure["next_retry_at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    assert_eq!(retry - at, jiff::SignedDuration::from_secs(10));
+    store.opts.now = Some(at);
+    store
+        .read(None, |c| {
+            assert!(c.active_claim(&first)?.is_none());
+            assert!(c.next_resumption()?.is_none());
+            assert_eq!(c.worker_available("pool", 1)?, 1);
+            Ok(())
+        })
+        .unwrap();
+    store.opts.now = Some(retry);
+    store
+        .read(None, |c| {
+            assert_eq!(c.next_resumption()?.unwrap().issue, first);
+            assert_eq!(c.worker_available("pool", 1)?, 0);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn one_shot_worker_resumes_after_lease_expiry_without_another_writer() {
     let e = Env::new();
     configure(&e, "[workers.pool]\nquery='state=open'\nslots=1\n");

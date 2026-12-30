@@ -700,6 +700,12 @@ Failure diagnostics and `next_retry_at` survive server restart; stop clears
 pending retry timing without erasing the last failure. Other workers continue
 during backoff.
 
+If the server cannot start a queued continuation, only that request backs
+off on the same schedule, even for a paused or one-shot worker. The issue
+notes record the failure and retry time. The request survives restart and
+regains priority when eligible. While it is backing off or a conflicting
+delivery is unresolved, other work can use the slot.
+
 An explicit release by a worker's agent frees the slot immediately but defers
 automatic launches of that issue across all workers for five minutes. Other ready
 matches can use the slot. Worker status and the Automation console show the
@@ -716,8 +722,10 @@ uses one slot on its worker and one against the optional installation limit.
 Changing the query does not evict an owner. Closing, releasing, supervised
 harness exit or normal started-claim expiry ends the attempt.
 
-A manual or gated wait frees both slots but retains session ownership. A
-worker can therefore own more sessions than it has slots. `worker status`
+A manual or gated wait frees both slots but retains session ownership.
+If the session waits before startup is confirmed, the launch still occupies
+both slots until confirmed or reconciled. A worker can therefore own more
+sessions than it has slots. `worker status`
 separates `owned` from `occupied`; `attempts[].occupies_slot` identifies the
 current consumers. `resumptions` lists queued issue IDs, including pending
 replacements even if the original attempt ended. These requests use no slot.

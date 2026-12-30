@@ -159,6 +159,7 @@ fn next_heartbeat() -> Instant {
 struct Admission {
     name: String,
     actor: String,
+    resumption: Option<(String, i64)>,
     child: Child,
     started_at: jiff::Timestamp,
     _continuation: super::drain::Continuation,
@@ -266,14 +267,17 @@ impl Coordinator {
                     // Keep the executor's specific diagnostic. Only synthesize one
                     // for an interrupted admission that didn't record its own.
                     let setting = store.read(None, |c| c.worker_setting(&current.name))?;
-                    if !setting.last_failure.is_some_and(|f| {
-                        f.at.parse::<jiff::Timestamp>()
-                            .is_ok_and(|at| at >= current.started_at)
-                    }) {
+                    if current.resumption.is_some()
+                        || !setting.last_failure.is_some_and(|f| {
+                            f.at.parse::<jiff::Timestamp>()
+                                .is_ok_and(|at| at >= current.started_at)
+                        })
+                    {
                         record_failure(
                             env,
                             &current.actor,
                             &current.name,
+                            current.resumption.as_ref(),
                             format!("worker admission exited unexpectedly: {exit}"),
                             exit.code(),
                             exit.signal(),
@@ -322,7 +326,11 @@ impl Coordinator {
         }
         let next = store.read(None, |c| {
             if pending && let Some(pending) = c.next_resumption()? {
-                return Ok(Some((pending.worker, pending.actor, Some(pending.seq))));
+                return Ok(Some((
+                    pending.worker,
+                    pending.actor,
+                    Some((pending.issue, pending.seq)),
+                )));
             }
             let workers = c.worker_settings()?;
             let eligible = || workers.iter().filter(|w| w.enabled && !retry_pending(w));
@@ -349,11 +357,13 @@ impl Coordinator {
         }
         let started_at = jiff::Timestamp::now();
         let continuation = drain.continuation();
-        match launch(&home.dir, &actor, &name, resumption, &continuation) {
+        let seq = resumption.as_ref().map(|(_, seq)| *seq);
+        match launch(&home.dir, &actor, &name, seq, &continuation) {
             Ok(child) => {
                 self.admission = Some(Admission {
                     name,
                     actor,
+                    resumption,
                     child,
                     started_at,
                     _continuation: continuation,
@@ -364,6 +374,7 @@ impl Coordinator {
                     env,
                     &actor,
                     &name,
+                    resumption.as_ref(),
                     format!("could not start worker admission: {e}"),
                     None,
                     None,

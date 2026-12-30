@@ -212,11 +212,14 @@ without replacement. This remains human-only; agents must not invoke it.
 
 Reservations, launches (including uncertain ones), resumptions in progress
 and active runs use worker and installation slots. Manual launches do not.
-Manual and gated waits free both slots but keep ownership. Status separates
+Manual and gated waits free both slots after startup is confirmed, but keep
+ownership. Status separates
 `owned` from `occupied`; check `attempts[].occupies_slot` and `resumptions`
 (queued issue IDs, including pending replacements). Queued requests use no
 slot. `available` and previews account for eligible resumptions before fresh
 launches. The local server processes them even after restart or worker pause.
+A blocked delivery or a continuation in retry backoff does not reserve a
+free slot. Check issue notes for the retry time; do not repeat the request.
 Changing the query does not evict owners. Closing, releasing, session exit
 or normal started-claim expiry ends ownership.
 

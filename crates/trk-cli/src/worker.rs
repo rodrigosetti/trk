@@ -149,7 +149,7 @@ fn describe(
         probe,
         schedule,
     )?;
-    let diagnostic = format!(
+    let mut diagnostic = format!(
         "{diagnostic}; claim {}; terminal {}; harness {}{}",
         status.claim_authority,
         match status.terminal_presence {
@@ -167,7 +167,19 @@ fn describe(
             .as_ref()
             .map_or_else(String::new, |action| format!("; {action}")),
     );
+    let failure = if state == trk_core::State::Waiting {
+        c.resumption(&attempt.issue)?.and_then(|r| r.last_failure)
+    } else {
+        None
+    };
     let mut value = serde_json::to_value(attempt)?;
+    if let Some(failure) = failure {
+        let _ = write!(diagnostic, "; continuation: {}", failure.message);
+        if let Some(retry) = &failure.next_retry_at {
+            let _ = write!(diagnostic, "; retry at {retry}");
+        }
+        value["resumption_failure"] = serde_json::to_value(failure)?;
+    }
     value["diagnostic"] = json!(diagnostic);
     value["state"] = json!(state);
     value["diagnostics"] = serde_json::to_value(status)?;
@@ -1144,7 +1156,7 @@ pub(crate) fn admit(env: &Env, name: &str) -> Result<Out> {
         Ok(_) => env
             .store()?
             .write(env.actor()?, false, |c| c.clear_worker_retry(name))?,
-        Err(error) => record_failure(env, actor, name, error.message(), None, None)?,
+        Err(error) => record_failure(env, actor, name, None, error.message(), None, None)?,
     }
     result
 }
@@ -1162,20 +1174,34 @@ pub(crate) fn record_failure(
     env: &Env,
     actor: &str,
     name: &str,
+    resumption: Option<&(String, i64)>,
     message: impl Into<String>,
     exit: Option<i32>,
     signal: Option<i32>,
 ) -> Result<()> {
     let mut store = env.store()?;
     let message = message.into();
-    store.write(actor, false, |c| {
-        let setting = c.worker_setting(name)?;
-        if !setting.enabled {
-            return Ok(());
-        }
-        let now = jiff::Timestamp::now();
-        let consecutive_failures = setting
-            .last_failure
+    let reporter = if resumption.is_some() {
+        trk_core::wake::QUEUE_WAKE_ACTOR
+    } else {
+        actor
+    };
+    store.write(reporter, false, |c| {
+        let previous = if let Some((issue, seq)) = resumption {
+            // A failed child may already have consumed or superseded the wait.
+            let Some(request) = c.resumption(issue)?.filter(|r| r.seq == *seq && r.worker == name) else {
+                return Ok(());
+            };
+            request.last_failure
+        } else {
+            let setting = c.worker_setting(name)?;
+            if !setting.enabled {
+                return Ok(());
+            }
+            setting.last_failure
+        };
+        let now = c.now;
+        let consecutive_failures = previous
             .as_ref()
             .filter(|failure| {
                 failure
@@ -1185,17 +1211,24 @@ pub(crate) fn record_failure(
             })
             .map_or(1, |failure| failure.consecutive_failures.saturating_add(1));
         let seconds = retry_seconds(consecutive_failures);
-        c.record_worker_failure(
-            name,
-            &trk_core::queue::QueueFailure {
-                at: now.to_string(),
-                message,
-                exit,
-                signal,
-                consecutive_failures,
-                next_retry_at: Some((now + jiff::SignedDuration::from_secs(seconds)).to_string()),
-            },
-        )
+        let retry = now + jiff::SignedDuration::from_secs(seconds);
+        let failure = trk_core::queue::QueueFailure {
+            at: now.to_string(),
+            message,
+            exit,
+            signal,
+            consecutive_failures,
+            next_retry_at: Some(retry.to_string()),
+        };
+        if let Some((issue, seq)) = resumption {
+            c.event(Some(issue), "note", json!({
+                "body": format!("Worker {name} could not start the queued continuation: {}. Next retry at {retry}.", failure.message),
+                "worker_resume_failure": {"request_seq":seq, "failure":failure}
+            }))?;
+            Ok(())
+        } else {
+            c.record_worker_failure(name, &failure)
+        }
     })
 }
 

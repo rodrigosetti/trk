@@ -252,7 +252,7 @@ inspection only. `available` respects both the worker and installation limits.
 | `enabled`, `set_by`, `set_at` | Persisted opt-in and attribution; attribution is null before the first change. |
 | `intent` | `configured` before opt-in, `paused` when explicitly disabled, `enabled` when opted in, or `unconfigured` without a definition. |
 | `status` | Observed `disabled`, `down`, `running`, `backoff`, `conflict` (legacy supervisor still owns admissions), or `unconfigured`; intent and liveness are separate. |
-| `owned`, `attempts` | Outstanding ownership, including waiting sessions. Each attempt reports issue `state`, operator `diagnostic` and boolean `occupies_slot`. |
+| `owned`, `attempts` | Outstanding ownership, including waiting sessions. Each attempt reports issue `state`, operator `diagnostic` and boolean `occupies_slot`. An early wait retains its slot until launch confirmation. Optional `resumption_failure` records a queued admission failure and its `next_retry_at`, independently of worker enablement. |
 | `occupied`, `available` | Slots in use, and capacity for fresh launches after worker and installation limits and eligible resumptions. Idle waits do not count; uncertain launches do. |
 | `resumptions` | Queued issue IDs, including pending replacements whose original attempt ended. These requests use no slot before admission. |
 | `selection` | Read-only automatic selection. `issues` are ordered IDs and `error` is null or the query diagnostic. If a matching issue is deferred after release, `release_backoff` gives the first deferred `issue` and its `retry_at`. When backoff leaves nothing to admit, `decision` is `release_backoff`, not `no_match`. |

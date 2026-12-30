@@ -293,8 +293,27 @@ fn phases_require_the_exact_actor_and_order_but_allow_a_fast_wait() {
     );
     assert!(phase(&mut store, &attempt, "launching"));
     wait(&mut store, &issue, None);
+    store.opts.worker_capacity = Some(1);
+    let fresh = create(&mut store);
+    assert!(attempts(&store)[0].occupies_slot);
+    store
+        .write(OTHER, false, |c| {
+            assert_eq!(c.worker_occupied("bugs")?, 1);
+            assert_eq!(c.worker_capacity_remaining()?, Some(0));
+            assert!(
+                c.reserve_worker("other", 1, &fresh, ClaimOpts::default())?
+                    .is_none()
+            );
+            Ok(())
+        })
+        .unwrap();
     assert!(phase(&mut store, &attempt, "started"));
     assert_eq!(attempts(&store)[0].phase, "started");
+    assert!(!attempts(&store)[0].occupies_slot);
+    assert_eq!(
+        store.read(None, |c| c.worker_available("bugs", 1)).unwrap(),
+        1
+    );
     store
         .write(HUMAN, false, |ctx| ctx.close(&issue, "done", None, false))
         .unwrap();
@@ -367,9 +386,11 @@ fn waits_retain_ownership_and_chat_reacquires_the_slot_only_after_release() {
 #[test]
 fn a_fenced_send_does_not_block_an_independent_queued_session() {
     let (_dir, mut store) = setup();
+    store.opts.worker_capacity = Some(1);
     let first = create(&mut store);
     let second = create(&mut store);
     let busy = create(&mut store);
+    let fresh = create(&mut store);
     for id in [&first, &second] {
         let attempt = store
             .write(OWNER, false, |c| {
@@ -402,6 +423,17 @@ fn a_fenced_send_does_not_block_an_independent_queued_session() {
             send.phase(c, "delivering", None)?;
             assert_eq!(c.next_resumption()?.unwrap().issue, second);
             assert_eq!(c.worker_available("bugs", 1)?, 0);
+            let unrelated = c.reserve_execution(&second, trk_core::execution::Kind::Send, None)?;
+            assert!(c.next_resumption()?.is_none());
+            assert_eq!(c.worker_available("bugs", 1)?, 1);
+            assert_eq!(c.worker_available("other", 1)?, 1);
+            assert!(
+                c.reserve_worker("other", 1, &fresh, ClaimOpts::default())?
+                    .is_some()
+            );
+            c.release_claim(&fresh, false, None)?;
+            unrelated.release(c)?;
+            assert_eq!(c.worker_available("other", 1)?, 0);
             send.phase(c, "finished", None)?;
             send.release(c)?;
             assert_eq!(c.next_resumption()?.unwrap().issue, first);

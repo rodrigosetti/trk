@@ -525,6 +525,9 @@ mod tests {
         let (_dir, mut store, env, run) = fixture("false");
         store
             .write(AGENT, false, |c| {
+                let attempt = c.worker_attempts("pool")?.remove(0);
+                c.worker_phase(&attempt.id, "launching")?;
+                c.worker_phase(&attempt.id, "started")?;
                 c.wait(
                     &run.issue_id,
                     WaitOpts {

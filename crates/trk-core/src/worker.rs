@@ -152,10 +152,10 @@ pub struct WorkerAttempt {
     pub created_at: String,
 }
 
-// The run transition is committed with claim release/restoration. Unknown
-// launches have no waiting run and must continue to count, even after expiry.
-const OCCUPIES: &str = "phase <> 'ended' AND NOT EXISTS (
-    SELECT 1 FROM run r WHERE r.id = worker_attempt.run_id AND r.phase = 'waiting')";
+// A fast run can wait before its launcher confirms startup. Only a confirmed
+// attempt may yield its slot; uncertain starts retain it even after expiry.
+const OCCUPIES: &str = "phase <> 'ended' AND (phase <> 'started' OR NOT EXISTS (
+    SELECT 1 FROM run r WHERE r.id = worker_attempt.run_id AND r.phase = 'waiting'))";
 const COLS: &str = "id, worker, issue, actor, claim, phase, pid, host, created_at, run_id";
 
 fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {

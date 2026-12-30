@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::model::Claim;
+use crate::queue::QueueFailure;
 use crate::run::RunRecord;
 use crate::{Code, Ctx, Error, Result};
 
@@ -69,12 +70,17 @@ pub struct Resumption {
     pub worker: String,
     pub run_id: String,
     pub request: Continuation,
+    pub last_failure: Option<QueueFailure>,
 }
 
 // Use the issue/seq index: only inspect events since each current worker wait.
 // The authorizer comes from the event, never a message or a client-supplied ID.
 const PENDING: &str = "SELECT e.seq, i.id, w.wait_id, e.actor, r.worker, r.id,
-        json_extract(e.payload, '$.worker_resume.request')
+        json_extract(e.payload, '$.worker_resume.request'),
+        (SELECT json_extract(f.payload,'$.worker_resume_failure.failure')
+         FROM event f WHERE f.issue_id=i.id AND f.seq>e.seq AND f.op='note'
+           AND json_extract(f.payload,'$.worker_resume_failure.request_seq')=e.seq
+         ORDER BY f.seq DESC LIMIT 1)
     FROM issue i JOIN accepted_wait w ON w.issue_id=i.id
     JOIN claim c ON c.id=w.original_claim JOIN run r ON r.id=c.run_id
     CROSS JOIN event e ON e.issue_id=i.id AND e.seq>w.revision AND e.op='note'
@@ -112,6 +118,11 @@ impl Ctx<'_> {
                 worker: row.get(4)?,
                 run_id: row.get(5)?,
                 request: serde_json::from_str(&row.get::<_, String>(6)?)?,
+                last_failure: row
+                    .get::<_, Option<String>>(7)?
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?,
             });
         }
         Ok(result)
@@ -147,23 +158,46 @@ impl Ctx<'_> {
             .slots(run, self.opts.worker_capacity)
     }
 
-    /// Oldest request whose worker and installation both have room. An
-    /// unavailable worker cannot stall unrelated workers sharing the cap.
-    /// # Errors
-    /// Fails if occupancy, ownership or the wait journal cannot be read.
-    pub fn next_resumption(&self) -> Result<Option<Resumption>> {
-        let held = self.executions()?;
+    // Selection and fresh-launch headroom must agree about which requests
+    // can run. Fenced and backing-off requests stay visible in the journal.
+    fn candidates(&self, worker: Option<&str>) -> Result<impl Iterator<Item = Result<Resumption>>> {
+        let mut requests = self.queued(None, worker)?;
+        requests.retain(|r| {
+            r.last_failure
+                .as_ref()
+                .and_then(|f| f.next_retry_at.as_deref())
+                .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                .is_none_or(|at| at <= self.now)
+        });
+        let held = if requests.is_empty() {
+            Vec::new()
+        } else {
+            self.executions()?
+        };
         // Queue admission cannot take over an uncertain non-send execution.
         if held
             .iter()
             .any(|e| e.owner.kind != crate::execution::Kind::Send && e.uncertain())
         {
-            return Ok(None);
+            requests.clear();
         }
-        for pending in self.resumptions()? {
-            if !held.is_empty() && self.resume_fenced(&pending.issue, &held)? {
-                continue;
+        Ok(requests.into_iter().filter_map(move |request| {
+            if held.is_empty() {
+                return Some(Ok(request));
             }
+            self.resume_fenced(&request.issue, &held)
+                .map(|blocked| (!blocked).then_some(request))
+                .transpose()
+        }))
+    }
+
+    /// Oldest request whose worker and installation both have room. An
+    /// unavailable worker cannot stall unrelated workers sharing the cap.
+    /// # Errors
+    /// Fails if occupancy, ownership or the wait journal cannot be read.
+    pub fn next_resumption(&self) -> Result<Option<Resumption>> {
+        for pending in self.candidates(None)? {
+            let pending = pending?;
             let run = self.run_record(&pending.run_id)?;
             if let Ok(slots) = self.original_slots(&run)
                 && self.worker_slot_blocker(&pending.worker, slots)?.is_none()
@@ -185,7 +219,8 @@ impl Ctx<'_> {
             return Ok(0);
         }
         let mut others = BTreeMap::new();
-        for pending in self.queued(None, self.opts.worker_capacity.is_none().then_some(name))? {
+        for pending in self.candidates(self.opts.worker_capacity.is_none().then_some(name))? {
+            let pending = pending?;
             let local = if pending.worker == name {
                 &mut free
             } else {
