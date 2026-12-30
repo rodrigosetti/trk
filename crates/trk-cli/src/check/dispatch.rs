@@ -7,7 +7,7 @@ use super::{
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc;
 use trk_core::config::CheckSection;
-use trk_core::execution::{GateRequest, conflicts};
+use trk_core::execution::{Execution, GateRequest, conflicts};
 use trk_core::waits::{AcceptedWait, WaitPayload};
 use trk_core::{Ctx, Store};
 
@@ -134,6 +134,37 @@ fn publish_intake(
     })
 }
 
+fn reserve(
+    owner: &Coordinator<'_>,
+    store: &mut Store,
+    watch: Option<&watch::Watch<'_>>,
+    candidate: &Pending,
+) -> Result<Option<(Issue, AcceptedWait, i64, Execution)>> {
+    let mut fence = None;
+    let reserved = store.write(&owner.actor, false, |c| {
+        fence = watch
+            .and_then(|watch| watch.drain)
+            .map(crate::server::drain::Drain::reserve_gate);
+        if !admits(c, watch)? {
+            return Ok(None);
+        }
+        owner.admitted(c)?;
+        let issue = c.issue(&candidate.issue)?;
+        let Some(wait) = eligible(c, &issue)? else {
+            return Ok(None);
+        };
+        if wait.wait_id != candidate.wait_id {
+            return Ok(None);
+        }
+        let revision = c.issue_revision(&issue.id)?;
+        let execution = c.reserve_execution(&issue.id, Kind::Gate, Some(&wait))?;
+        Ok(Some((issue, wait, revision, execution)))
+    });
+    // The stop receipt must observe this reservation committed or rolled back.
+    drop(fence);
+    reserved
+}
+
 pub(super) fn run(
     owner: &Coordinator<'_>,
     store: &mut Store,
@@ -157,6 +188,7 @@ pub(super) fn run(
     let mut active = Active::new();
     let mut pending = store.read(None, |c| initial_intake(c, &active, queue))?;
     let watch = progress.as_ref().map(|p| p.watch);
+    let drain = watch.and_then(|watch| watch.drain);
     if !pending.is_empty() {
         publish_intake(owner, store, watch, &pending)?;
     }
@@ -164,7 +196,7 @@ pub(super) fn run(
     let mut admitted = 0;
     let mut failure = None;
     let (tx, rx) = mpsc::channel();
-    std::thread::scope(|scope| -> Result<_> {
+    let result = std::thread::scope(|scope| -> Result<_> {
         loop {
             interrupt.check()?;
             let mut blocked = None;
@@ -219,36 +251,21 @@ pub(super) fn run(
                     deferred += 1;
                     continue;
                 }
-                let reserved = store.write(&owner.actor, false, |c| {
-                    if !admits(c, watch)? {
-                        return Ok(None);
-                    }
-                    owner.admitted(c)?;
-                    let issue = c.issue(&candidate.issue)?;
-                    let Some(wait) = eligible(c, &issue)? else {
-                        return Ok(None);
+                let (issue, wait, revision, execution) =
+                    match reserve(owner, store, watch, &candidate) {
+                        Ok(Some(job)) => job,
+                        Ok(None) => continue,
+                        Err(Error::Coded(e))
+                            if e.code == Code::Busy && e.detail.contains_key("holder") =>
+                        {
+                            blocked.get_or_insert_with(|| e.detail["holder"].clone());
+                            earlier.extend(candidate.request.resources.iter().cloned());
+                            pending.push_back(candidate);
+                            deferred += 1;
+                            continue;
+                        }
+                        Err(error) => return Err(error),
                     };
-                    if wait.wait_id != candidate.wait_id {
-                        return Ok(None);
-                    }
-                    let revision = c.issue_revision(&issue.id)?;
-                    let execution = c.reserve_execution(&issue.id, Kind::Gate, Some(&wait))?;
-                    Ok(Some((issue, wait, revision, execution)))
-                });
-                let (issue, wait, revision, execution) = match reserved {
-                    Ok(Some(job)) => job,
-                    Ok(None) => continue,
-                    Err(Error::Coded(e))
-                        if e.code == Code::Busy && e.detail.contains_key("holder") =>
-                    {
-                        blocked.get_or_insert_with(|| e.detail["holder"].clone());
-                        earlier.extend(candidate.request.resources.iter().cloned());
-                        pending.push_back(candidate);
-                        deferred += 1;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
                 let mut task = Lock::new(owner, execution);
                 let done = tx.clone();
                 let ordinal = admitted;
@@ -256,7 +273,13 @@ pub(super) fn run(
                     .name(format!("gate-{}", issue.id))
                     .spawn_scoped(scope, move || {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            run_gate(&mut task, interrupt, &issue, &wait, revision)
+                            let mut execute =
+                                || run_gate(&mut task, interrupt, &issue, &wait, revision);
+                            if let Some(drain) = drain {
+                                drain.with_launcher(execute)
+                            } else {
+                                execute()
+                            }
                         }))
                         .unwrap_or_else(|_| {
                             Err(Error::new(Code::Internal, "gate execution panicked"))
@@ -284,6 +307,16 @@ pub(super) fn run(
                     results: results.into_iter().map(|(_, view)| view).collect(),
                     gc: None,
                 }));
+            }
+            if let Some(drain) = drain.filter(|drain| drain.stopping()) {
+                // The scheduler already has the pinned store. Do not make
+                // shutdown observers open SQLite or retain a connection.
+                let gates = store.read(None, |c| {
+                    super::lifecycle::active_gates(c, |pid, host, _| {
+                        pid == i64::from(std::process::id()) && host == trk_core::system::hostname()
+                    })
+                });
+                drain.set_gates(gates.ok());
             }
             // Completion wakes us immediately. The timed wake is only for
             // changes originating outside this coordinator (including stop).
@@ -319,7 +352,11 @@ pub(super) fn run(
                 }
             }
         }
-    })
+    });
+    if let Some(drain) = drain.filter(|drain| drain.stopping()) {
+        drain.set_gates(Some(Vec::new()));
+    }
+    result
 }
 
 #[cfg(test)]

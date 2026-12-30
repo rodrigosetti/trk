@@ -425,6 +425,7 @@ pub(crate) fn group_alive(pgid: i64) -> bool {
 /// Signal handlers only set a flag; ordinary control flow owns all cleanup.
 struct Interrupt {
     signal: Arc<AtomicUsize>,
+    server_signal: Option<Arc<AtomicUsize>>,
     handlers: Vec<signal_hook::SigId>,
 }
 
@@ -432,6 +433,7 @@ impl Interrupt {
     fn new() -> std::io::Result<Self> {
         let mut interrupt = Self {
             signal: Arc::new(AtomicUsize::new(0)),
+            server_signal: None,
             handlers: Vec::with_capacity(3),
         };
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
@@ -451,7 +453,12 @@ impl Interrupt {
                 "queue runner's integration fixture ended",
             ));
         }
-        match self.signal.load(Ordering::Relaxed) {
+        let signal = self.signal.load(Ordering::Relaxed);
+        let server = self
+            .server_signal
+            .as_ref()
+            .map_or(0, |s| s.load(Ordering::Relaxed));
+        match if signal == 0 { server } else { signal } {
             0 => Ok(()),
             signal => Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
@@ -477,7 +484,7 @@ struct Pass {
 
 /// Cleanup is advisory and separate from recording gate outcomes. Real passes
 /// already own the queue lock; previews only inspect queue ownership.
-fn sweep(env: &Env, a: &CheckArgs) -> Option<Value> {
+fn sweep(env: &Env, a: &CheckArgs, drain: Option<&crate::server::drain::Drain>) -> Option<Value> {
     if a.id.is_some() || a.no_gc || !env.user.check.gc {
         return None;
     }
@@ -493,6 +500,8 @@ fn sweep(env: &Env, a: &CheckArgs) -> Option<Value> {
     };
     let result = if a.dry_run {
         with_gc_lock(env, true, collect)
+    } else if let Some(drain) = drain {
+        drain.with_launcher(collect)
     } else {
         collect()
     };
@@ -686,7 +695,7 @@ fn pass(
             }
             return Ok(Ok(Pass {
                 results: out,
-                gc: collect_gc.then(|| sweep(env, a)).flatten(),
+                gc: collect_gc.then(|| sweep(env, a, None)).flatten(),
             }));
         };
         interrupt.check()?;
@@ -709,7 +718,7 @@ fn pass(
                 .as_ref()
                 .map_or(Ok(true), |p| p.watch.enabled(&store))?
         {
-            pass.gc = sweep(env, a);
+            pass.gc = sweep(env, a, progress.as_ref().and_then(|p| p.watch.drain));
         }
         Ok(Ok(pass))
     })();
@@ -1468,6 +1477,7 @@ pub(crate) fn check(
             WatchRuntime {
                 interrupt: &interrupt,
                 executable: Some(&executable),
+                drain: None,
                 output: &mut std::io::stdout(),
                 diagnostics: &mut std::io::stderr(),
             },
@@ -1533,6 +1543,7 @@ pub(crate) fn check(
 struct WatchRuntime<'a> {
     interrupt: &'a Interrupt,
     executable: Option<&'a Executable>,
+    drain: Option<&'a crate::server::drain::Drain>,
     output: &'a mut dyn Write,
     diagnostics: &'a mut dyn Write,
 }
@@ -1547,6 +1558,7 @@ fn watch_loop(
     let WatchRuntime {
         interrupt,
         executable,
+        drain,
         output,
         diagnostics,
     } = runtime;
@@ -1556,7 +1568,7 @@ fn watch_loop(
         .as_secs()
         .max(1);
     let pause = Duration::from_secs(seconds.unsigned_abs());
-    let watch = watch::Watch::register(env, seconds, executable.is_none())?;
+    let watch = watch::Watch::register(env, seconds, drain)?;
     // Keep one read connection for cheap deadline/ownership polls.
     let store = env.store()?;
     let mut next_gc = Instant::now();

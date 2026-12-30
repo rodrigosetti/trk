@@ -15,6 +15,7 @@ use trk_app::operations::Principal;
 use uuid::Uuid;
 
 use super::Mode;
+use super::drain::DRAINING_HEADER;
 use super::reads::Service;
 
 pub(super) const CONSOLE_VERSION: u8 = 10;
@@ -348,7 +349,9 @@ pub(super) async fn guard(
         }
         return Ok(next.run(req).await);
     }
-    let stop = !browser && auth.mode == Mode::Local && path == "/api/v1/server/stop";
+    let stop = !browser
+        && auth.mode == Mode::Local
+        && matches!(path, super::drain::STOP | super::drain::FORCE);
     let bootstrap = !browser && path == "/api/v1/bootstrap";
     let private_control = req.method() == Method::POST && (bootstrap || stop);
     if private_control {
@@ -417,7 +420,11 @@ pub(super) async fn headers(req: Request, next: Next) -> Response {
                 s if s.is_client_error() => "bad_args",
                 _ => "internal",
             });
+        let draining = response.headers_mut().remove(DRAINING_HEADER);
         response = (status, Json(json!({"error":{"code":code}}))).into_response();
+        if let Some(draining) = draining {
+            response.headers_mut().insert(DRAINING_HEADER, draining);
+        }
     }
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

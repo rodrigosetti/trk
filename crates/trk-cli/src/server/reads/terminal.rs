@@ -172,6 +172,7 @@ async fn upgrade(State(auth): State<Auth>, ws: WebSocketUpgrade) -> Result<Respo
     let slot = SLOTS
         .try_acquire()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let work = auth.service.drain.request();
     Ok(ws
         .protocols([PROTOCOL])
         .max_frame_size(INPUT_LIMIT)
@@ -180,6 +181,7 @@ async fn upgrade(State(auth): State<Auth>, ws: WebSocketUpgrade) -> Result<Respo
         .max_write_buffer_size(stream::MAX_SNAPSHOT + 1024)
         .on_upgrade(move |socket| async move {
             let _slot = slot;
+            let _work = work;
             let mut browser = Browser {
                 socket,
                 sending: false,
@@ -202,10 +204,12 @@ struct Browser {
 }
 
 async fn serve(auth: &Auth, browser: &mut Browser) -> Result<()> {
-    let Some(Ok(Message::Text(text))) = timeout(DEADLINE, browser.socket.recv())
-        .await
-        .map_err(|_| End::Timeout)?
-    else {
+    let first = tokio::select! {
+        biased;
+        () = crate::server::stopping(auth.service.drain.watch()) => return Err(End::Detached),
+        result = timeout(DEADLINE, browser.socket.recv()) => result.map_err(|_| End::Timeout)?,
+    };
+    let Some(Ok(Message::Text(text))) = first else {
         return Err(End::Auth);
     };
     if text.len() > 1024 {
@@ -248,7 +252,7 @@ async fn relay(browser: &mut Browser, attempt: &Attempt) -> Result<()> {
     let ended = async {
         tokio::select! {
             () = attempt.session.ended() => End::Auth,
-            () = crate::server::stopping(attempt.service.shutdown.clone()) => End::Detached,
+            () = crate::server::stopping(attempt.service.drain.watch()) => End::Detached,
         }
     };
     tokio::pin!(ended);

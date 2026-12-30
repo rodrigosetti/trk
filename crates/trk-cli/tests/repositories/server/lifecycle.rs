@@ -1,6 +1,7 @@
 use super::*;
 use std::io::Write;
 use std::os::unix::net::UnixListener;
+use tokio_tungstenite::tungstenite::{Message, client, client::IntoClientRequest};
 
 #[test]
 fn fixture_drop_retires_only_its_own_detached_server() {
@@ -156,15 +157,17 @@ fn interrupted_start_and_stale_socket_after_reboot_are_recoverable() {
     assert!(out.status.success(), "{out:?}");
     let new = local(&e, "server");
     assert_ne!(old["instance"], new["instance"]);
-    response(
-        curl(&e, "http://localhost", "server/stop").args([
-            "-X",
-            "POST",
-            "-H",
-            &format!("If-Match: {}", old["instance"]),
-        ]),
-        412,
-    );
+    for route in ["server/stop", "server/stop/force"] {
+        response(
+            curl(&e, "http://localhost", route).args([
+                "-X",
+                "POST",
+                "-H",
+                &format!("If-Match: {}", old["instance"]),
+            ]),
+            412,
+        );
+    }
     assert_eq!(local(&e, "server"), new);
 }
 
@@ -177,22 +180,46 @@ fn stop_drains_active_stream_and_stays_private_after_config_change() {
     let mut stream = Stream::subscribe(&e, &origin, &format!("Authorization: Bearer {token}"), "");
     stream.event("resync");
     let owner = local(&e, "server");
-    writes::request(
-        curl(&e, &origin, "server/stop").args([
-            "-X",
-            "POST",
-            "-H",
-            &format!("Origin: {origin}"),
-            "-H",
-            &format!("If-Match: {}", owner["instance"]),
-        ]),
-        token,
-        404,
-    );
-    response(
-        curl(&e, "http://localhost", "server/stop").args(["-X", "POST"]),
-        412,
-    );
+    for route in ["server/stop", "server/stop/force"] {
+        writes::request(
+            curl(&e, &origin, route).args([
+                "-X",
+                "POST",
+                "-H",
+                &format!("Origin: {origin}"),
+                "-H",
+                &format!("If-Match: {}", owner["instance"]),
+            ]),
+            token,
+            404,
+        );
+        response(
+            curl(&e, "http://localhost", route).args(["-X", "POST"]),
+            412,
+        );
+    }
+
+    // A browser can upgrade before sending the authentication frame, and
+    // an unrelated client can stop mid-upload. Neither should hold shutdown.
+    let addr = origin.strip_prefix("http://").unwrap();
+    let mut request = format!("ws://{addr}/api/v1/terminal")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", origin.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "trk.terminal.v1".parse().unwrap());
+    let socket = std::net::TcpStream::connect(addr).unwrap();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+        .unwrap();
+    let (mut terminal, _) = client(request, socket).unwrap();
+    let mut idle = std::net::TcpStream::connect(addr).unwrap();
+    idle.set_read_timeout(Some(std::time::Duration::from_secs(4)))
+        .unwrap();
+    write!(idle, "POST /api/v1/session HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nContent-Length: 80\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{").unwrap();
     let config = e.root.join("tracker/config.toml");
     fs::write(
         &config,
@@ -211,6 +238,10 @@ fn stop_drains_active_stream_and_stays_private_after_config_change() {
     assert_eq!(e.trk(&e.root, &["server", "stop"])["running"], false);
     assert!(server.0.wait().unwrap().success());
     assert!(stream.1.0.wait().unwrap().success());
+    assert!(matches!(terminal.read(), Ok(Message::Close(_))));
+    let mut response = Vec::new();
+    idle.read_to_end(&mut response).unwrap();
+    assert!(!response.starts_with(b"HTTP/1.1 200"));
     assert!(!e.root.join("tracker/server/api.sock").exists());
     assert_eq!(e.trk(&e.root, &["server", "stop"])["running"], false);
 }
@@ -238,19 +269,23 @@ fn mismatches_never_receive_a_stop_or_disclose_peer_content() {
     assert_eq!(unknown.read(&mut [0]).unwrap(), 0);
     let lock = fs::File::open(&dir).unwrap();
     lock.try_lock().unwrap();
-    for (field, value) in [
-        ("binary", json!("secret-version")),
-        ("protocol", json!(3)),
-        ("protocol", json!(99)),
-        ("installation", json!("99")),
-        ("storage", json!(999)),
-        ("home", json!([0, 0])),
+    for (command, field, value) in [
+        ("stop", "binary", json!("secret-version")),
+        ("stop", "protocol", json!(3)),
+        ("stop", "protocol", json!(99)),
+        ("stop", "installation", json!("99")),
+        ("stop", "storage", json!(999)),
+        ("stop", "home", json!([0, 0])),
+        ("status", "binary", json!("secret-version")),
+        ("status", "home", json!([0, 0])),
+        ("status", "database", json!([0, 0])),
+        ("status", "instance", json!("not-a-uuid")),
     ] {
         let mut reply = actual.clone();
         reply[field] = value;
         let child = e
             .cli(&e.root)
-            .args(["server", "stop"])
+            .args(["server", command])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -276,6 +311,102 @@ fn mismatches_never_receive_a_stop_or_disclose_peer_content() {
         assert!(!error.to_string().contains("secret-version"));
     }
     assert_eq!(fs::metadata(dir.join("api.sock")).unwrap().ino(), ino);
+}
+
+#[test]
+fn terminal_stop_does_not_open_replaced_storage_or_stop_a_new_instance() {
+    for restarted in [false, true] {
+        let e = Fixture::new();
+        let (mut server, _) = serve(&e);
+        let hello = local(&e, "server");
+        e.trk(&e.root, &["server", "stop"]);
+        assert!(server.0.wait().unwrap().success());
+
+        let home = e.root.join("tracker");
+        if !restarted {
+            for suffix in ["", "-wal", "-shm"] {
+                let old = home.join(format!("trk.db{suffix}"));
+                if old.exists() {
+                    fs::rename(old, home.join(format!("retired.db{suffix}"))).unwrap();
+                }
+            }
+            let replacement = rusqlite::Connection::open(home.join("trk.db")).unwrap();
+            replacement
+                .execute_batch("PRAGMA journal_mode = WAL; PRAGMA user_version = 999; CREATE TABLE private_data (id INTEGER);")
+                .unwrap();
+        }
+
+        let dir = home.join("server");
+        let alias = tempfile::tempdir_in(".").unwrap();
+        symlink(&dir, alias.path().join("s")).unwrap();
+        let path = alias
+            .path()
+            .strip_prefix(std::env::current_dir().unwrap())
+            .unwrap_or(alias.path())
+            .join("s/api.sock");
+        let listener = UnixListener::bind(path).unwrap();
+        let lock = fs::File::open(&dir).unwrap();
+        lock.try_lock().unwrap();
+
+        let child = e
+            .command(env!("CARGO_BIN_EXE_trk"), &e.root)
+            .args(["--format", "pretty", "server", "stop"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let exchange = |expected: &str, body: &Value| {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut headers).unwrap(), 0);
+            }
+            assert!(headers.starts_with(expected), "{headers}");
+            if expected.starts_with("POST") {
+                assert!(headers.contains(&format!("If-Match: {}\r\n", hello["instance"])));
+            } else if !restarted {
+                assert!(!home.join("trk.db-wal").exists());
+                assert!(!home.join("trk.db-shm").exists());
+            }
+            write!(stream.get_mut(), "HTTP/1.0 200 OK\r\n\r\n{body}").unwrap();
+        };
+        exchange("GET /api/v1/server ", &hello);
+        exchange("POST /api/v1/server/stop ", &hello["instance"]);
+        let mut next = hello.clone();
+        if restarted {
+            next["instance"] = json!(uuid::Uuid::new_v4());
+        } else {
+            next["shutdown"] =
+                json!({"pid":1,"force":false,"requests":0,"jobs":0,"worker":null,"gates":[]});
+        }
+        exchange("GET /api/v1/server ", &next);
+        if !restarted {
+            drop(lock);
+        }
+        let output = child.wait_with_output().unwrap();
+        if restarted {
+            assert!(!output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, [] as [u8; 0]);
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                stderr.contains("server instance changed during shutdown"),
+                "{stderr}"
+            );
+            listener.set_nonblocking(true).unwrap();
+            assert!(
+                matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        } else {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, b"Server stopped\n");
+            assert!(!home.join("trk.db-wal").exists());
+            assert!(!home.join("trk.db-shm").exists());
+        }
+    }
 }
 
 #[test]

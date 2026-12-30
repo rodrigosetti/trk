@@ -271,9 +271,31 @@ pub(crate) fn start_runner(
     actor: &str,
     in_server: bool,
 ) -> Result<Out> {
-    use crate::server::workers;
+    use crate::server::workers::{self, ListenerState};
+    let home = &env.loc.home.dir;
+    let draining_owner = || {
+        if in_server {
+            Ok(crate::server::drain::Drain::launcher_scope_draining()
+                .then(|| i64::from(std::process::id())))
+        } else {
+            workers::draining_owner(env)
+        }
+    };
+    let deferred = || {
+        Out::Text(
+            "Queue enabled; it will resume on the next server start.".into(),
+            json!({
+                "enabled": true, "deferred": true, "pid": null, "supervisor_pid": null,
+                "host": hostname(), "log_path": home.join("queue.log"), "adopted": false,
+            }),
+        )
+    };
     let state = store.read(None, |c: &trk_core::Ctx<'_>| c.queue())?;
     if let Some(supervisor) = state.supervisor {
+        if Some(supervisor.host.as_str()) == hostname() && draining_owner()? == Some(supervisor.pid)
+        {
+            return Ok(deferred());
+        }
         return Ok(started(
             env,
             store.read(None, |c| {
@@ -292,22 +314,33 @@ pub(crate) fn start_runner(
         .into_iter()
         .next()
     {
+        if Some(watch.host.as_str()) == hostname() && draining_owner()? == Some(watch.pid) {
+            return Ok(deferred());
+        }
         return Ok(started(env, Some(watch.pid), &watch.host, true, None));
     }
-    bound_log(&env.loc.home.dir)?;
-    if !in_server {
-        workers::ensure(env)?;
+    if draining_owner()?.is_some() {
+        return Ok(deferred());
     }
-    let home = &env.loc.home.dir;
-    let mut owner = match workers::health(home)? {
-        workers::Health::Running(owner) => owner,
-        workers::Health::Conflict => return Err(Error::new(Code::Busy, workers::CONFLICT)),
-        workers::Health::Down => {
-            return Err(Error::new(
-                Code::InvalidState,
-                "local scheduler unavailable",
-            ));
+    bound_log(home)?;
+    let (mut owner, listener) = if in_server {
+        let owner = match workers::health(home)? {
+            workers::Health::Running(owner) => owner,
+            workers::Health::Conflict => return Err(Error::new(Code::Busy, workers::CONFLICT)),
+            workers::Health::Down => {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "local scheduler unavailable",
+                ));
+            }
+        };
+        (owner, None)
+    } else {
+        let (owner, listener) = workers::ensure(env)?;
+        if listener.state(env)? != ListenerState::Running {
+            return Ok(deferred());
         }
+        (owner, Some(listener))
     };
     // A pre-cutover queue-only supervisor used this second fence. Never
     // overwrite its registration, even with a stale heartbeat.
@@ -321,6 +354,9 @@ pub(crate) fn start_runner(
     store.write(actor, false, |c| c.set_queue_supervisor(Some(&owner)))?;
     drop(fence);
     let deadline = Instant::now() + START_TIMEOUT;
+    let matches_owner = |s: &trk_core::queue::QueueSupervisor| {
+        s.pid == owner.pid && s.started_at == owner.started_at && s.host == owner.host
+    };
     loop {
         // The public runner snapshot can show a concurrent one-shot instead
         // of the watcher. Only acknowledge this coordinator's registration.
@@ -335,16 +371,37 @@ pub(crate) fn start_runner(
                 c.queue_failure()?,
             ))
         })?;
-        if !supervisor.is_some_and(|s| s.pid == owner.pid && s.started_at == owner.started_at) {
-            return Err(Error::new(
-                Code::InvalidState,
-                "queue coordinator exited during startup",
-            ));
-        }
-        if pid.is_some()
+        let still_owned = supervisor.as_ref().is_some_and(matches_owner);
+        if !still_owned
+            || pid.is_some()
             || failure.is_some_and(|f| f.next_retry_at.is_some())
             || Instant::now() >= deadline
         {
+            if let Some(listener) = &listener {
+                match listener.state(env)? {
+                    ListenerState::Running => (),
+                    ListenerState::Draining => return Ok(deferred()),
+                    ListenerState::Retired => {
+                        // The old listener may have exited before consuming our
+                        // handoff. Clear only its registration, not a successor's.
+                        store.write(actor, false, |c| {
+                            if c.queue_registration()?.as_ref().is_some_and(matches_owner) {
+                                c.set_queue_supervisor(None)?;
+                            }
+                            Ok(())
+                        })?;
+                        return Ok(deferred());
+                    }
+                }
+            } else if draining_owner()? == Some(owner.pid) {
+                return Ok(deferred());
+            }
+            if !still_owned {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "queue coordinator exited during startup",
+                ));
+            }
             return Ok(started(env, pid, &owner.host, false, Some(owner.pid)));
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -555,28 +612,11 @@ impl StopTargets {
                 && c.check_lock()?.is_some_and(|(pid, host, started, _)| {
                     targeted(pid, host.as_deref(), &started)
                 });
-            let mut active = Vec::new();
-            if progress
-                && local
-                && let Some(runner) = c
-                    .queue_runner()?
-                    .filter(|r| targeted(r.pid, r.host.as_deref(), &r.started_at))
-                && !runner.running.is_empty()
-            {
-                let executions = c.executions()?;
-                for running in &runner.running {
-                    let stage = executions
-                        .iter()
-                        .find(|e| {
-                            e.owner.pid == runner.pid
-                                && e.owner.wait_id == running.wait_id
-                                && e.issue_id == running.issue_id
-                        })
-                        .map_or("running", |e| e.phase.as_str());
-                    active.push(format!("{} ({stage})", running.issue_id));
-                }
-                active.sort_unstable();
-            }
+            let active = if progress && local {
+                active_gates(c, targeted)?
+            } else {
+                Vec::new()
+            };
             Ok((local, c.queue_setting()?.enabled, unresolved, active))
         })?;
         // Remote expiry isn't proof of shutdown. Report the remote identities
@@ -601,6 +641,34 @@ impl StopTargets {
             active,
         })
     }
+}
+
+pub(crate) fn active_gates(
+    c: &trk_core::Ctx<'_>,
+    targeted: impl FnOnce(i64, Option<&str>, &str) -> bool,
+) -> Result<Vec<String>> {
+    let Some(runner) = c
+        .queue_runner()?
+        .filter(|r| targeted(r.pid, r.host.as_deref(), &r.started_at))
+        .filter(|r| !r.running.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    let executions = c.executions()?;
+    let mut active = Vec::with_capacity(runner.running.len());
+    for running in &runner.running {
+        let stage = executions
+            .iter()
+            .find(|e| {
+                e.owner.pid == runner.pid
+                    && e.owner.wait_id == running.wait_id
+                    && e.issue_id == running.issue_id
+            })
+            .map_or("running", |e| e.phase.as_str());
+        active.push(format!("{} ({stage})", running.issue_id));
+    }
+    active.sort_unstable();
+    Ok(active)
 }
 
 pub(crate) struct StopObservation {

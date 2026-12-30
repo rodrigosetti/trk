@@ -22,6 +22,8 @@ pub(crate) mod tracking;
 
 pub(super) const PROTOCOL: u32 = 4;
 const TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_POLL: Duration = Duration::from_millis(150);
+const STOP_UPDATE: Duration = Duration::from_secs(2);
 const RECOVERY: &str = "Use the binary that started this home to run `trk server stop` (or stop the foreground server with Ctrl-C). Once safe, run `trk server start` with the new binary and same TRK_HOME. Local startup, even from a read or dashboard, resumes enabled workers and queue gates including merges. For Tailscale restart `trk dashboard --tailscale` instead.";
 
 pub(super) fn incompatible(reason: &str) -> Error {
@@ -49,6 +51,15 @@ pub(super) struct Hello {
     user: Option<String>,
     pub instance: String,
     pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) shutdown: Option<super::drain::Progress>,
+}
+
+#[derive(Clone, Copy)]
+enum IdentityCheck<'a> {
+    Configured(&'a Env),
+    Status,
+    Stop,
 }
 
 impl Hello {
@@ -65,10 +76,11 @@ impl Hello {
             user: env.user.user.email.clone(),
             instance: Uuid::new_v4().to_string(),
             origin: String::new(),
+            shutdown: None,
         })
     }
 
-    fn check(&self, home: &TrackerHome, mode: Mode, env: Option<&Env>) -> Result<()> {
+    fn check(&self, home: &TrackerHome, mode: Mode, check: IdentityCheck<'_>) -> Result<()> {
         if self.protocol != PROTOCOL || self.console != mode.console_version() {
             return Err(incompatible("protocol or console generation differs"));
         }
@@ -83,14 +95,15 @@ impl Hello {
         if self.storage != trk_core::store::schema_version() {
             return Err(incompatible("storage version differs"));
         }
-        // Stop must remain possible after a configuration edit or storage failure.
-        if let Some(env) = env {
-            if self.database != identity(&home.db)? {
-                return Err(incompatible("database replaced"));
-            }
-            if self.user != env.user.user.email {
-                return Err(incompatible("configured user changed"));
-            }
+        // Stop must remain possible after a storage failure. Status checks
+        // the database but does not authorize access as the configured user.
+        if !matches!(check, IdentityCheck::Stop) && self.database != identity(&home.db)? {
+            return Err(incompatible("database replaced"));
+        }
+        if let IdentityCheck::Configured(env) = check
+            && self.user != env.user.user.email
+        {
+            return Err(incompatible("configured user changed"));
         }
         if Uuid::try_parse(&self.instance).is_err() || !mode.valid_origin(&self.origin) {
             return Err(incompatible("invalid instance or origin"));
@@ -105,7 +118,7 @@ fn request<T: DeserializeOwned>(
     route: &'static str,
     instance: Option<&str>,
 ) -> Result<T> {
-    exchange(stream, route, instance, &[], None, None).map_err(Error::from)
+    exchange(stream, route, instance, &[], None, None, None).map_err(Error::from)
 }
 
 enum ExchangeError {
@@ -118,6 +131,18 @@ enum ExchangeError {
 }
 
 impl ExchangeError {
+    fn lost_stop_receipt(&self) -> bool {
+        self.disconnected()
+            || matches!(
+                self,
+                Self::Io {
+                    operation: "read",
+                    kind: ErrorKind::TimedOut | ErrorKind::WouldBlock,
+                    ..
+                }
+            )
+    }
+
     fn disconnected(&self) -> bool {
         matches!(
             self,
@@ -125,7 +150,8 @@ impl ExchangeError {
                 kind: ErrorKind::BrokenPipe
                     | ErrorKind::UnexpectedEof
                     | ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted,
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::NotConnected,
                 ..
             }
         )
@@ -175,13 +201,19 @@ fn exchange<T: DeserializeOwned>(
     body: &[u8],
     token: Option<&str>,
     key: Option<Uuid>,
+    continuation: Option<Uuid>,
 ) -> std::result::Result<T, ExchangeError> {
     let io = |operation, kind| ExchangeError::Io {
         route,
         operation,
         kind,
     };
-    let timeout = if token.is_some() {
+    let stop = matches!(route, "server/stop" | "server/stop/force");
+    let timeout = if stop {
+        // The reservation fence can delay acknowledgement after the state
+        // changes. Switch to observing progress instead of blocking on it.
+        STOP_UPDATE
+    } else if token.is_some() {
         // Runtime requests include bounded dashboard waits up to five minutes.
         Duration::from_secs(315)
     } else {
@@ -210,6 +242,9 @@ fn exchange<T: DeserializeOwned>(
         if let Some(key) = key {
             write!(stream, "Idempotency-Key: {key}\r\n")?;
         }
+        if let Some(continuation) = continuation {
+            write!(stream, "{}: {continuation}\r\n", super::drain::CONTINUATION_HEADER)?;
+        }
         stream.write_all(b"\r\n")?;
         stream.write_all(body)
     })()
@@ -235,6 +270,30 @@ fn exchange<T: DeserializeOwned>(
     let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(io("read", ErrorKind::UnexpectedEof));
     };
+    if stop && buf.starts_with(b"HTTP/1.0 409 ") {
+        return Err(Error::new(
+            Code::Busy,
+            "an admitted task cannot stop the server that is waiting for it",
+        )
+        .with_hint("Use `trk server stop` from another terminal.")
+        .into());
+    }
+    if buf.starts_with(b"HTTP/1.0 503 ") {
+        let draining = buf[..end].split(|byte| *byte == b'\n').any(|line| {
+            let mut fields = line.splitn(2, |byte| *byte == b':');
+            fields.next().is_some_and(|name| {
+                name.eq_ignore_ascii_case(super::drain::DRAINING_HEADER.as_bytes())
+            }) && fields
+                .next()
+                .is_some_and(|value| value.trim_ascii() == b"1")
+        });
+        return Err(if draining {
+            busy_draining()
+        } else {
+            Error::new(Code::Busy, "tracking service temporarily unavailable")
+        }
+        .into());
+    }
     if !buf.starts_with(b"HTTP/1.0 200 ") {
         return Err(invalid());
     }
@@ -245,6 +304,17 @@ fn exchange<T: DeserializeOwned>(
             invalid()
         }
     })
+}
+
+fn continuation_from_env() -> Option<Uuid> {
+    std::env::var(super::drain::CONTINUATION_ENV)
+        .ok()
+        .and_then(|token| Uuid::try_parse(&token).ok())
+}
+
+pub(super) fn busy_draining() -> Error {
+    Error::new(Code::Busy, "tracking service is not accepting requests")
+        .with_hint("Check `trk server status`; wait for shutdown before retrying. A later read can restart the server.")
 }
 
 fn pause(deadline: Instant) -> Result<()> {
@@ -314,33 +384,47 @@ fn launch(home: &TrackerHome) -> Result<Child> {
 pub(super) struct Client {
     dir: std::path::PathBuf,
     pub hello: Hello,
-    // Serialize start, pairing and stop through the final acknowledgement.
+    // Serialize demand start/pairing with initial stop negotiation only.
     transition: Option<fs::File>,
 }
 
 impl Client {
     pub(super) fn ensure(env: &Env, mode: Mode) -> Result<Self> {
-        Self::discover(&env.loc.home, mode, Some(env), mode == Mode::Local)?
-            .ok_or_else(|| incompatible("foreground owner exited"))
+        Self::discover(
+            &env.loc.home,
+            mode,
+            IdentityCheck::Configured(env),
+            mode == Mode::Local,
+        )?
+        .ok_or_else(|| incompatible("foreground owner exited"))
     }
 
     pub(super) fn status(env: &Env) -> Result<Option<Self>> {
-        Self::discover(&env.loc.home, Mode::Local, Some(env), false)
+        Self::discover(
+            &env.loc.home,
+            Mode::Local,
+            IdentityCheck::Configured(env),
+            false,
+        )
+    }
+
+    pub(super) fn inspect(home: &TrackerHome) -> Result<Option<Self>> {
+        Self::discover(home, Mode::Local, IdentityCheck::Status, false)
     }
 
     fn discover(
         home: &TrackerHome,
         mode: Mode,
-        env: Option<&Env>,
+        check: IdentityCheck<'_>,
         start: bool,
     ) -> Result<Option<Self>> {
-        Self::discover_with(home, mode, env, start, launch)
+        Self::discover_with(home, mode, check, start, launch)
     }
 
     fn discover_with(
         home: &TrackerHome,
         mode: Mode,
-        env: Option<&Env>,
+        check: IdentityCheck<'_>,
         start: bool,
         launch: impl Fn(&TrackerHome) -> Result<Child>,
     ) -> Result<Option<Self>> {
@@ -349,10 +433,15 @@ impl Client {
             result => result?,
         };
         let deadline = Instant::now() + TIMEOUT;
-        let transition = if start || env.is_none() {
+        let transition = if start || matches!(check, IdentityCheck::Stop) {
             let file = socket::private_file(&dir.join("start.lock"), true)?;
             loop {
-                match file.try_lock() {
+                let lock = if start {
+                    file.try_lock()
+                } else {
+                    file.try_lock_shared()
+                };
+                match lock {
                     Ok(()) => break Some(file),
                     Err(TryLockError::WouldBlock) => pause(deadline)?,
                     Err(TryLockError::Error(e)) => return Err(e.into()),
@@ -369,16 +458,36 @@ impl Client {
                         check_startup_disconnect(child.as_mut(), &dir, deadline)?;
                         return Err(incompatible("socket without an owner lock"));
                     }
-                    let hello: Hello = match exchange(stream, "server", None, &[], None, None) {
+                    let hello: Hello = match exchange(stream, "server", None, &[], None, None, None)
+                    {
                         Ok(hello) => hello,
                         Err(error) => {
+                            if matches!(check, IdentityCheck::Stop)
+                                && !start
+                                && error.lost_stop_receipt()
+                            {
+                                // Discovery was read-only and never established an
+                                // instance. Only observe retirement; a later hello
+                                // could name a replacement we must not stop.
+                                let deadline = Instant::now() + TIMEOUT;
+                                while socket::locked(&dir)? {
+                                    pause(deadline)?;
+                                }
+                                return Ok(None);
+                            }
                             if error.disconnected() {
+                                if !start && !socket::locked(&dir)? {
+                                    return Ok(None);
+                                }
                                 check_startup_disconnect(child.as_mut(), &dir, deadline)?;
                             }
                             return Err(error.into());
                         }
                     };
-                    hello.check(home, mode, env)?;
+                    hello.check(home, mode, check)?;
+                    if start && hello.shutdown.is_some() {
+                        return Err(busy_draining());
+                    }
                     return Ok(Some(Self {
                         dir,
                         hello,
@@ -415,21 +524,106 @@ impl Client {
         Ok(pairing)
     }
 
-    pub(super) fn stop(home: &TrackerHome) -> Result<()> {
-        let Some(client) = Self::discover(home, Mode::Local, None, false)? else {
+    pub(super) fn stop(home: &TrackerHome, force: bool, show_progress: bool) -> Result<()> {
+        let Some(mut client) = Self::discover(home, Mode::Local, IdentityCheck::Stop, false)?
+        else {
             return Ok(());
         };
         let id = &client.hello.instance;
-        let receipt: String = request(socket::connect(&client.dir)?, "server/stop", Some(id))?;
-        if receipt != *id {
-            return Err(incompatible("shutdown owner changed"));
+        let route = if force {
+            "server/stop/force"
+        } else {
+            "server/stop"
+        };
+        let continuation = super::drain::stop_ancestry().or_else(continuation_from_env);
+        let started = Instant::now();
+        let mut unconfirmed = match socket::connect(&client.dir) {
+            Ok(stream) => {
+                match exchange::<String>(stream, route, Some(id), &[], None, None, continuation) {
+                    Ok(receipt) if receipt == *id => None,
+                    Ok(_) => return Err(incompatible("shutdown owner changed")),
+                    Err(e) if e.lost_stop_receipt() => Some(Error::from(e)),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Err(e) if closing(&e) => Some(e.into()),
+            Err(e) => return Err(e.into()),
+        };
+        client.transition = None;
+
+        let mut last_seen = Instant::now();
+        let mut last_update = started;
+        let mut previous = None;
+        loop {
+            if !socket::locked(&client.dir)? {
+                return Ok(());
+            }
+            let hello: Option<Hello> = match socket::connect(&client.dir) {
+                Ok(stream) => match exchange(stream, "server", None, &[], None, None, None) {
+                    Ok(hello) => Some(hello),
+                    Err(e) if e.lost_stop_receipt() => None,
+                    Err(e) => return Err(e.into()),
+                },
+                Err(e) if closing(&e) => None,
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(hello) = hello {
+                if hello.instance != *id {
+                    return Err(Error::new(Code::Busy, "server instance changed during shutdown")
+                        .with_hint("No stop request was sent to the replacement. Inspect `trk server status`."));
+                }
+                last_seen = Instant::now();
+                if hello.shutdown.as_ref().is_some_and(|p| !force || p.force) {
+                    unconfirmed = None;
+                }
+                if show_progress && let Some(progress) = hello.shutdown {
+                    let changed = previous.as_ref() != Some(&progress);
+                    if changed || last_update.elapsed() >= STOP_UPDATE {
+                        let mut stderr = std::io::stderr().lock();
+                        if previous.is_none() && !progress.force {
+                            let _ = writeln!(
+                                stderr,
+                                "To interrupt server-owned gates, run `trk server stop --force` in another terminal."
+                            );
+                        }
+                        let phase = if progress.force {
+                            "Interrupting server checks"
+                        } else if changed {
+                            "Draining server"
+                        } else {
+                            "Still waiting for server drain"
+                        };
+                        let _ = writeln!(
+                            stderr,
+                            "{phase} ({}s): {progress}",
+                            started.elapsed().as_secs()
+                        );
+                        last_update = Instant::now();
+                        previous = Some(progress);
+                    }
+                }
+            }
+            if started.elapsed() >= TIMEOUT
+                && let Some(error) = unconfirmed.take()
+            {
+                // A lost acknowledgement may simply race another stop. Bound
+                // observation of retirement; do not send a second request.
+                return Err(error);
+            }
+            if last_seen.elapsed() >= TIMEOUT {
+                // Bound loss of private control, not the duration of a drain.
+                pause(last_seen + TIMEOUT)?;
+            }
+            std::thread::sleep(STOP_POLL);
         }
-        let deadline = Instant::now() + TIMEOUT;
-        while socket::locked(&client.dir)? {
-            pause(deadline)?;
-        }
-        Ok(())
     }
+}
+
+fn closing(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused
+    )
 }
 
 #[cfg(test)]
@@ -437,6 +631,52 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn shutdown_hello_fits_control_transport_with_six_hundred_gates() {
+        let drain = super::super::Drain::new();
+        drain.stop(false);
+        for padding in ["", &"\t".repeat(120)] {
+            drain.set_gates(Some(
+                (0..600)
+                    .map(|id| format!("{id:05} (running){padding}"))
+                    .collect(),
+            ));
+            let hello = Hello {
+                binary: env!("TRK_VERSION").into(),
+                protocol: PROTOCOL,
+                installation: crate::env::HOME_FORMAT.trim_end().into(),
+                storage: trk_core::store::schema_version(),
+                console: Mode::Local.console_version(),
+                home: (1, 2),
+                database: (1, 3),
+                user: Some("owner@example.org".into()),
+                instance: Uuid::new_v4().to_string(),
+                origin: "http://127.0.0.1:8080".into(),
+                shutdown: Some(drain.progress()),
+            };
+            let (client, mut owner) = UnixStream::pair().unwrap();
+            let body = serde_json::to_string(&hello).unwrap();
+            write!(owner, "HTTP/1.0 200 OK\r\n\r\n{body}").unwrap();
+            owner.shutdown(std::net::Shutdown::Write).unwrap();
+            let progress = request::<Hello>(client, "server", None)
+                .unwrap()
+                .shutdown
+                .unwrap();
+            assert_eq!(progress.gate_count, Some(600));
+            let details = progress.gates.as_ref().unwrap();
+            assert!((1..600).contains(&details.len()));
+            let shown = progress.to_string();
+            assert!(
+                shown.contains("600 active gate(s): 00000 (running)"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains(&format!("({} not shown)", 600 - details.len())),
+                "{shown}"
+            );
+        }
+    }
 
     #[test]
     fn disconnect_before_startup_hello_reports_child_failure() {
@@ -464,7 +704,7 @@ mod tests {
 
         let home = TrackerHome::new(std::env::current_dir().unwrap());
         let result = std::thread::scope(|scope| {
-            Client::discover_with(&home, Mode::Local, None, true, |home| {
+            Client::discover_with(&home, Mode::Local, IdentityCheck::Status, true, |home| {
                 let (owner, listener) = socket::Socket::bind(&home.dir, Mode::Local)?;
                 let mut child = Command::new("sh")
                     .args(["-c", "read -r line; exit 1"])

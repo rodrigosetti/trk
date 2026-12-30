@@ -781,8 +781,19 @@ running resets the failure streak. Disabling queue intent stops queue restarts;
 worker scheduling continues independently. Neither graceful nor forced stop
 counts as a queue failure.
 An enabled queue without a live runner or supervisor is **down**.
-`trk server stop` interrupts the server's watch without disabling checks,
-pausing workers or ending sessions. **Every local server start resumes enabled
+`trk server stop` stops new automatic admissions and ordinary requests to this
+instance. It closes dashboard streams and waits for admitted gates, worker
+launches and requests to finish. It preserves enabled settings and running
+sessions. The terminal shows active work and elapsed time; `trk server status`
+still works during the drain. There is no automatic escalation. If you need to
+interrupt server-owned gates, use `trk server stop --force`, either initially
+or from a second terminal. It still waits for store work and admitted launches
+to settle. It does not interrupt separate foreground watches or manual passes.
+A launcher, gate, or session the server is waiting for cannot synchronously stop
+that server; use another terminal. A queue or worker start already admitted when
+the server drains can save enabled intent for the next server start without
+dispatching any work in the draining instance.
+This is not a maintenance mode. **Every local server start resumes enabled
 automation**, including after an upgrade, crash or reboot. No boot service is
 installed. `trk server start`, `trk server run` and opening the local web dashboard
 start the scheduler. With automation enabled, even `list`, `ready`, `show`,
@@ -822,6 +833,11 @@ without a ready runner, during startup or retry, not a failed start. A non-null
 `queue status --json`: a non-null `runner` distinguishes runner readiness from
 supervisor-only `restarting`; `last_failure.next_retry_at` identifies a pending
 retry. Until a runner is live, due conditions remain stalled with no ETA.
+A start admitted before server shutdown can succeed with `deferred: true`,
+`enabled: true`, `adopted: false`, and both PIDs null. This saves intent for the
+next server start without starting or adopting a watch. For a deferred worker
+start, `deferred: true` and `supervisor_pid: null` likewise report saved intent
+without dispatch in the draining instance.
 Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 
 `trk queue log [-n N|--lines N] [-f|--follow]` shows the last 20 lines by default,

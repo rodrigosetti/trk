@@ -233,6 +233,244 @@ fn managed_tracking_does_not_wait_for_dashboard_probes() {
 }
 
 #[test]
+fn shutdown_keeps_control_available_during_a_background_stream_refresh() {
+    let e = writes::setup();
+    managed_fixture(&e, "exit 0");
+    let home = e.root.join("tracker");
+    let config = home.join("config.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("exists = [\"true\"]", "exists = [\"sh\", \"hold-refresh\"]"),
+    )
+    .unwrap();
+    fs::write(
+        home.join("hold-refresh"),
+        "test -f hold-refresh-now || exit 0\n\
+         touch refresh-entered\n\
+         for i in $(seq 300); do\n\
+           test ! -f refresh-released || exit 0\n\
+           sleep 0.025\n\
+         done\nexit 1\n",
+    )
+    .unwrap();
+    let (mut store, _) = writes::managed(&e);
+    store
+        .write("agent:omp:slow-refresh", false, |c| {
+            c.claim(
+                "00002",
+                trk_core::ops::ClaimOpts {
+                    host: trk_core::system::hostname().map(str::to_owned),
+                    terminal: Some("slow".into()),
+                    launcher: Some("shell".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let (mut server, origin) = serve(&e);
+    let session = exchange(&e, &origin, &origin, &code(&e, &origin), 200);
+    let auth = format!(
+        "Authorization: Bearer {}",
+        session["token"].as_str().unwrap()
+    );
+    let mut stream = Stream::subscribe(&e, &origin, &auth, "");
+    stream.event("resync");
+    fs::write(home.join("hold-refresh-now"), "").unwrap();
+    e.trk(
+        &e.root,
+        &["note", "00001", "Trigger a background stream refresh"],
+    );
+    until_shutdown(&mut || home.join("refresh-entered").exists());
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || {
+        let status = e.trk(&e.root, &["server", "status"]);
+        status["shutdown"]["requests"] == 0 && status["shutdown"]["store_jobs"] == 1
+    });
+    assert!(stream.1.0.wait().unwrap().success());
+    assert!(stop.try_wait().unwrap().is_none());
+    let configured = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{configured}\n[user]\nemail = \"new@example.org\"\n"),
+    )
+    .unwrap();
+    let status = e.trk(&e.root, &["server", "status"]);
+    assert_eq!(status["running"], true);
+    assert_eq!(status["origin"], origin);
+    assert_eq!(status["shutdown"]["store_jobs"], 1);
+    assert!(
+        e.fail(&["show", "00001"], "invalid_state")["message"]
+            .as_str()
+            .unwrap()
+            .contains("configured user changed")
+    );
+    let mut force = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || e.trk(&e.root, &["server", "status"])["shutdown"]["force"] == true);
+    assert!(force.try_wait().unwrap().is_none());
+    fs::write(home.join("refresh-released"), "").unwrap();
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running": false})
+    );
+    assert_eq!(
+        data(&force.wait_with_output().unwrap()),
+        json!({"running": false})
+    );
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn shutdown_drains_non_runtime_runs_probes() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    let config = repo.join(".trk/config.toml");
+    let binary = env!("CARGO_BIN_EXE_trk");
+    fs::write(&config, fs::read_to_string(&config).unwrap().replace(
+        "touch probed",
+        &format!("test -f probe-arm || exit 0; touch probe-entered; \
+                 for i in $(seq 300); do if [ -f probe-release ]; then \
+                 '{binary}' --json show 00001 > run-probe.json; exit $?; fi; sleep 0.02; done; exit 1"),
+    )).unwrap();
+    e.create(&repo, ".", "Live run", &["--id", "00001"]);
+    let (mut server, _) = serve(&e);
+    let run = e.trk(&e.root, &["run", "00001"]);
+    fs::write(repo.join("probe-arm"), "").unwrap();
+    let runs = e
+        .cli(&e.root)
+        .args(["runs", "00001"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || repo.join("probe-entered").exists());
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || {
+        let status = e.trk(&e.root, &["server", "status"]);
+        status["shutdown"]["store_jobs"] == 1
+    });
+    assert!(stop.try_wait().unwrap().is_none());
+    fs::write(repo.join("probe-release"), "").unwrap();
+    let status = data(&runs.wait_with_output().unwrap());
+    assert_eq!(status[0]["id"], run["run_id"]);
+    assert_eq!(status[0]["terminal_presence"], true);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn shutdown_drains_admitted_queue_and_worker_start_requests() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    e.create(
+        &repo,
+        ".",
+        "Must not dispatch during drain",
+        &["--id", "00001"],
+    );
+    let (mut server, _) = serve(&e);
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(e.root.join("tracker/queue-control.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let [queue, worker] = [
+        &["queue", "start", "--no-gc"][..],
+        &["worker", "start", "default"],
+    ]
+    .map(|args| {
+        e.cli(&e.root)
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+
+    // Both request executors already belong to this listener and are held
+    // behind the control lock before saving any new automation settings.
+    let pid = server.0.id().to_string();
+    until_shutdown(&mut || {
+        let output = Command::new("ps")
+            .args(["-ax", "-o", "ppid=,command="])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| {
+                line.split_whitespace().next() == Some(pid.as_str())
+                    && line.ends_with(" server request")
+            })
+            .count()
+            == 2
+    });
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || {
+        let status = e.trk(&e.root, &["server", "status"]);
+        status["shutdown"]["store_jobs"] == 2 && status["shutdown"]["force"] == false
+    });
+    assert!(stop.try_wait().unwrap().is_none());
+    // Model a probe that held the observation thread past its heartbeat
+    // expiry, without adding a 30-second wait to the fixture.
+    fs::File::open(e.root.join("tracker/server/workers"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    drop(lock);
+    let queue = data(&queue.wait_with_output().unwrap());
+    let worker = data(&worker.wait_with_output().unwrap());
+    assert_eq!(queue["enabled"], true);
+    assert_eq!(queue["deferred"], true);
+    assert_eq!(worker["workers"][0]["enabled"], true);
+    assert_eq!(worker["deferred"], true);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
+    assert!(server.0.wait().unwrap().success());
+    let status = e.trk(&e.root, &["server", "status"]);
+    assert_eq!(status["running"], false);
+    assert_eq!(status["automation"]["queue"]["enabled"], true);
+    assert_eq!(status["automation"]["workers_enabled"], 1);
+    assert!(!repo.join("launches").exists());
+}
+
+fn until_shutdown(condition: &mut dyn FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
 fn managed_full_preview_reads_committed_state_during_wal_write() {
     let e = writes::setup();
     let (store, run) = writes::managed(&e);
@@ -408,6 +646,277 @@ fn intercept(e: &Fixture) -> (tempfile::TempDir, UnixListener, PathBuf) {
     (alias, listener, original)
 }
 
+fn accept_private(listener: &UnixListener) -> (UnixStream, String, Vec<u8>) {
+    let mut stream = None;
+    until_shutdown(&mut || match listener.accept() {
+        Ok((client, _)) => {
+            stream = Some(client);
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(e) => panic!("{e}"),
+    });
+    read_request(stream.unwrap())
+}
+
+#[test]
+fn worker_start_rechecks_drain_after_saving_intent() {
+    let e = Fixture::new();
+    worker_catalog(&e, &[], 1);
+    let (mut server, _) = serve(&e);
+    let (_alias, listener, original) = intercept(&e);
+    let start = e
+        .cli(&e.root)
+        .args(["worker", "start", "default"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut probe, headers, body) = accept_private(&listener);
+    let hello = forward(&original, &headers, &body);
+    probe.write_all(&hello).unwrap();
+    drop(probe);
+    let (mut session, headers, body) = accept_private(&listener);
+    assert!(headers.starts_with("POST /api/v1/tracking/session "));
+    session
+        .write_all(&forward(&original, &headers, &body))
+        .unwrap();
+    drop(session);
+
+    let (mut command, headers, body) = accept_private(&listener);
+    assert!(headers.starts_with("POST /api/v1/tracking/write "));
+    std::thread::scope(|scope| {
+        let upstream = &original;
+        scope.spawn(move || {
+            command
+                .write_all(&forward(upstream, &headers, &body))
+                .unwrap();
+        });
+        let (mut owner_check, headers, body) = accept_private(&listener);
+        assert!(headers.starts_with("GET /api/v1/server "));
+        let before = forward(&original, &headers, &body);
+        let (_, payload) = std::str::from_utf8(&before)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        let status: Value = serde_json::from_str(payload).unwrap();
+        assert!(status["shutdown"].is_null());
+        let instance = status["instance"].as_str().unwrap();
+        let receipt = forward(
+            &original,
+            &format!(
+                "POST /api/v1/server/stop HTTP/1.0\r\nHost: localhost\r\nIf-Match: \"{instance}\"\r\nContent-Length: 0\r\n\r\n"
+            ),
+            &[],
+        );
+        assert!(receipt.starts_with(b"HTTP/1.0 200 "));
+        // A CLI that passed preflight just before shutdown must still get
+        // the drain hint from the real listener's rejection of its session.
+        let read = e
+            .cli(&e.root)
+            .args(["show", "00001"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut hello, headers, _) = accept_private(&listener);
+        assert!(headers.starts_with("GET /api/v1/server "));
+        hello.write_all(&before).unwrap();
+        drop(hello);
+        let (mut session, headers, body) = accept_private(&listener);
+        assert!(headers.starts_with("POST /api/v1/tracking/session "));
+        session
+            .write_all(&forward(&original, &headers, &body))
+            .unwrap();
+        drop(session);
+        let result = read.wait_with_output().unwrap();
+        let error = &envelope(&result)["error"];
+        assert_eq!(error["code"], "busy");
+        assert!(error["hint"].as_str().unwrap().contains("shutdown"));
+        owner_check.write_all(&before).unwrap();
+        drop(owner_check);
+
+        let (mut final_check, headers, body) = accept_private(&listener);
+        assert!(headers.starts_with("GET /api/v1/server "));
+        final_check
+            .write_all(&forward(&original, &headers, &body))
+            .unwrap();
+        drop(final_check);
+    });
+    let output = data(&start.wait_with_output().unwrap());
+    assert_eq!(output["workers"][0]["enabled"], true);
+    assert_eq!(output["deferred"], true);
+    assert_eq!(output["supervisor_pid"], Value::Null);
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn cold_worker_start_does_not_report_a_retired_listener_pid() {
+    let e = Fixture::new();
+    worker_catalog(&e, &[], 1);
+    let server = e.root.join("tracker/server");
+    fs::create_dir(&server).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+    let start_lock = fs::File::create(server.join("start.lock")).unwrap();
+    fs::set_permissions(server.join("start.lock"), fs::Permissions::from_mode(0o600)).unwrap();
+    start_lock.lock().unwrap();
+
+    let start = e
+        .cli(&e.root)
+        .args(["worker", "start", "default"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let control = e.root.join("tracker/queue-control.lock");
+    until_shutdown(&mut || match fs::File::open(&control) {
+        Ok(file) => match file.try_lock_shared() {
+            Ok(()) => false,
+            Err(fs::TryLockError::WouldBlock) => true,
+            Err(e) => panic!("{e}"),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => panic!("{e}"),
+    });
+    // The cold executor has reserved the dispatch and taken the control lock.
+    // Prevent it from saving intent until its newly started listener retires.
+    let writer = rusqlite::Connection::open(e.root.join("tracker/trk.db")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    start_lock.unlock().unwrap();
+    until_shutdown(&mut || e.trk(&e.root, &["server", "status"])["running"] == true);
+    // Only the cold worker can have started this listener. Its release of
+    // start.lock proves it finished negotiating with that exact instance.
+    until_shutdown(&mut || match start_lock.try_lock() {
+        Ok(()) => true,
+        Err(fs::TryLockError::WouldBlock) => false,
+        Err(e) => panic!("{e}"),
+    });
+    drop(start_lock);
+    assert_eq!(
+        e.trk(&e.root, &["server", "stop"]),
+        json!({"running": false})
+    );
+    let (_replacement, origin) = serve(&e);
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    let receipt = data(&start.wait_with_output().unwrap());
+    assert_eq!(receipt["workers"][0]["enabled"], true);
+    assert_eq!(receipt["deferred"], true);
+    assert_eq!(receipt["supervisor_pid"], Value::Null);
+    let status = e.trk(&e.root, &["server", "status"]);
+    assert_eq!(status["origin"], origin);
+    assert_eq!(status["automation"]["workers_enabled"], 1);
+}
+
+#[test]
+fn private_busy_is_not_always_a_shutdown() {
+    let e = writes::setup();
+    let (_server, _) = serve(&e);
+    let (_alias, listener, original) = intercept(&e);
+    for (header, expected) in [("", false), ("Trk-Draining: 1\r\n", true)] {
+        let child = e
+            .cli(&e.root)
+            .args(["show", "00001"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut probe, headers, body) = accept_private(&listener);
+        probe
+            .write_all(&forward(&original, &headers, &body))
+            .unwrap();
+        drop(probe);
+        let (mut request, headers, _) = accept_private(&listener);
+        assert!(headers.starts_with("POST /api/v1/tracking/session "));
+        write!(request, "HTTP/1.0 503 Service Unavailable\r\n{header}\r\n").unwrap();
+        drop(request);
+        let result = child.wait_with_output().unwrap();
+        let error = &envelope(&result)["error"];
+        assert_eq!(error["code"], "busy");
+        assert_eq!(
+            error["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("shutdown")),
+            expected
+        );
+    }
+}
+
+#[test]
+fn stop_observes_retirement_after_losing_initial_hello() {
+    let e = Fixture::new();
+    let (mut server, _) = serve(&e);
+    let (_alias, listener, _) = intercept(&e);
+    let lock = fs::File::open(e.root.join("tracker/server")).unwrap();
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    lock.try_lock().unwrap();
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (client, headers, _) = accept_private(&listener);
+    assert!(headers.starts_with("GET /api/v1/server "));
+    drop(client);
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        stop.try_wait().unwrap().is_none(),
+        "stop returned before ownership was released"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(lock);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
+}
+
+#[test]
+fn stop_observes_drain_after_receipt_timeout() {
+    let e = Fixture::new();
+    let (mut server, _) = serve(&e);
+    let (_alias, listener, original) = intercept(&e);
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut probe, headers, body) = accept_private(&listener);
+    let hello = forward(&original, &headers, &body);
+    probe.write_all(&hello).unwrap();
+    drop(probe);
+    let (receipt, headers, _) = accept_private(&listener);
+    assert!(headers.starts_with("POST /api/v1/server/stop/force "));
+    // Hold the receipt connection open while the CLI observes the shutdown
+    // state of the same still-owning instance through the status route.
+    let (_, payload) = std::str::from_utf8(&hello)
+        .unwrap()
+        .split_once("\r\n\r\n")
+        .unwrap();
+    let mut status: Value = serde_json::from_str(payload).unwrap();
+    status["shutdown"] =
+        json!({"pid":server.0.id(),"force":true,"requests":0,"jobs":1,"worker":null});
+    let first = Instant::now();
+    while first.elapsed() < Duration::from_secs(5) {
+        let (mut client, headers, _) = accept_private(&listener);
+        assert!(headers.starts_with("GET /api/v1/server "));
+        write!(client, "HTTP/1.0 200 OK\r\n\r\n{status}").unwrap();
+    }
+    assert!(stop.try_wait().unwrap().is_none());
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    drop(receipt);
+    // The last status connection can race the release; closing the proxy
+    // gives it EOF without introducing a replacement instance.
+    drop(listener);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
+}
+
 fn header<'a>(headers: &'a str, prefix: &str) -> Option<&'a str> {
     headers.lines().find_map(|line| line.strip_prefix(prefix))
 }
@@ -493,6 +1002,176 @@ fn runtime_retries_a_lost_send_receipt_without_delivering_twice() {
     let deliveries = fs::read_to_string(repo.join("deliveries")).unwrap();
     assert_eq!(deliveries.matches("Only once").count(), 1, "{deliveries}");
     assert!(deliveries.contains("source=trk-send actor=\"human:fixture@example.com\""));
+}
+
+#[test]
+fn shutdown_keeps_an_admitted_send_and_its_dependent_cli_alive() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 1);
+    let config = repo.join(".trk/config.toml");
+    fs::write(&config, fs::read_to_string(&config).unwrap().replace(
+        r#"echo "$1" >> deliveries"#,
+        &format!(
+            r#"touch send-entered; for i in $(seq 500); do if [ -f send-release ]; then {binary} --json show 00001 > dependent.json && echo "$1" >> deliveries; exit $?; fi; sleep 0.02; done; exit 1"#,
+            binary = env!("CARGO_BIN_EXE_trk"),
+        ),
+    )).unwrap();
+    e.create(&repo, ".", "Durable send", &["--id", "00001"]);
+    let (mut server, _) = serve(&e);
+    let run = e.trk(&e.root, &["run", "00001"]);
+    let send = e
+        .cli(&e.root)
+        .args(["send", "00001", "Exactly one delivery during drain"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || repo.join("send-entered").exists());
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until_shutdown(&mut || {
+        let status = e.trk(&e.root, &["server", "status"]);
+        status["shutdown"]["force"] == true && status["shutdown"]["store_jobs"] == 1
+    });
+    assert!(stop.try_wait().unwrap().is_none());
+    assert!(server.0.try_wait().unwrap().is_none());
+    assert!(!repo.join("deliveries").exists());
+    let unrelated = e
+        .cli(&e.root)
+        .env(
+            "_TRK_SERVER_CONTINUATION",
+            "954c3d56-4e4c-4012-8cd4-87a764f7506e",
+        )
+        .args(["show", "00001"])
+        .output()
+        .unwrap();
+    assert!(!unrelated.status.success());
+    assert_eq!(envelope(&unrelated)["error"]["code"], "busy");
+    fs::write(repo.join("send-release"), "").unwrap();
+    assert_eq!(
+        data(&send.wait_with_output().unwrap())["terminal"],
+        run["terminal"]
+    );
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running": false})
+    );
+    assert!(server.0.wait().unwrap().success());
+    assert!(!e.root.join("tracker/server/api.sock").exists());
+    let dependent: Value =
+        serde_json::from_slice(&fs::read(repo.join("dependent.json")).unwrap()).unwrap();
+    assert_eq!(dependent["data"]["id"], "00001");
+
+    e.trk(&e.root, &["server", "start"]);
+    assert_eq!(
+        e.trk(&e.root, &["show", "00001"])["claim"]["run_id"],
+        run["run_id"]
+    );
+    let deliveries = fs::read_to_string(repo.join("deliveries")).unwrap();
+    assert_eq!(
+        deliveries
+            .matches("Exactly one delivery during drain")
+            .count(),
+        1
+    );
+    e.trk(&e.root, &["server", "stop"]);
+}
+
+#[test]
+fn explicit_start_refuses_a_drain_that_begins_after_its_preflight() {
+    let e = Fixture::new();
+    let (server, _) = serve(&e);
+    let mut draining = local(&e, "server");
+    draining["shutdown"] = json!({
+        "pid": server.0.id(), "force": false, "requests": 1, "jobs": 1, "worker": null,
+    });
+    let (_alias, listener, original) = intercept(&e);
+    let start = e
+        .cli(&e.root)
+        .args(["server", "start"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for (expected, inject_drain) in [
+        ("GET /api/v1/server ", false),
+        ("POST /api/v1/tracking/session ", false),
+        ("POST /api/v1/tracking/read ", false),
+        ("GET /api/v1/server ", true),
+    ] {
+        let mut client = None;
+        until_shutdown(&mut || {
+            if let Ok((stream, _)) = listener.accept() {
+                client = Some(stream);
+            }
+            client.is_some()
+        });
+        let (mut client, headers, body) = read_request(client.unwrap());
+        assert!(headers.starts_with(expected), "{headers}");
+        if inject_drain {
+            // The preflight already succeeded. This is the hello for the
+            // actual startup negotiation, which must refuse the same owner.
+            write!(client, "HTTP/1.0 200 OK\r\n\r\n{draining}").unwrap();
+        } else {
+            client
+                .write_all(&forward(&original, &headers, &body))
+                .unwrap();
+        }
+    }
+    drop(listener);
+    let output = start.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(envelope(&output)["error"]["code"], "busy");
+    fs::rename(&original, original.with_file_name("api.sock")).unwrap();
+}
+
+#[test]
+fn stop_waits_for_owner_release_after_a_lost_stop_acknowledgement() {
+    let e = Fixture::new();
+    let (mut owner, _) = serve(&e);
+    let hello = local(&e, "server");
+    e.trk(&e.root, &["server", "stop"]);
+    assert!(owner.0.wait().unwrap().success());
+    let dir = e.root.join("tracker/server");
+    let lock = fs::File::open(&dir).unwrap();
+    lock.try_lock().unwrap();
+    let alias = tempfile::tempdir_in(".").unwrap();
+    symlink(&dir, alias.path().join("s")).unwrap();
+    let path = alias
+        .path()
+        .strip_prefix(std::env::current_dir().unwrap())
+        .unwrap_or(alias.path())
+        .join("s/api.sock");
+    let listener = UnixListener::bind(path).unwrap();
+    let mut stop = e
+        .cli(&e.root)
+        .args(["server", "stop", "--force"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut client, headers, _) = read_request(listener.accept().unwrap().0);
+    assert!(headers.starts_with("GET /api/v1/server "));
+    write!(client, "HTTP/1.0 200 OK\r\n\r\n{hello}").unwrap();
+    drop(client);
+    let (client, headers, _) = read_request(listener.accept().unwrap().0);
+    assert!(headers.starts_with("POST /api/v1/server/stop/force "));
+    assert_eq!(
+        header(&headers, "If-Match: "),
+        Some(hello["instance"].to_string().as_str())
+    );
+    // Lose the stop receipt and close the listener while ownership is still held.
+    drop(listener);
+    drop(client);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(stop.try_wait().unwrap().is_none());
+    drop(lock);
+    assert_eq!(
+        data(&stop.wait_with_output().unwrap()),
+        json!({"running":false})
+    );
 }
 
 #[test]

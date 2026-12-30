@@ -247,7 +247,11 @@ Keep other clients out until finished. Do not use a direct `cargo install
    owner and, if running, inspects sessions, worker attempts and queue activity
    before stopping **only the server**. It never starts or stops the queue or
    workers, changes their options or rebinds destinations. A stopped server
-   stays stopped even with enabled automation.
+   stays stopped even with enabled automation. If the old binary supports
+   graceful stop, work admitted after the activity check still drains. Watch
+   progress on the terminal; only if you need to interrupt server-owned checks,
+   run the matching binary's `server stop --force` in another terminal with the
+   same `TRK_HOME`. The installer never forces shutdown.
 2. Keep the printed private `~/trk-before-upgrade.*` directory. It contains
    the matching `trk`, original server status (`intent.json`), database backup,
    stopped home archive and checksums. The archive omits only the top-level
@@ -1207,7 +1211,15 @@ resources first; the manual steps below are for other channels and recovery.
    versions without `queue stop` require stopping foreground watchers manually.
    Stop the local server last with its original binary (`trk server stop`,
    then `trk server status --json`, or Ctrl-C for the first dashboard).
-   Do not run ordinary reads in the offline window.
+   With a binary that supports graceful stop, wait for the final stopped
+   receipt. If a server-owned check must be interrupted, use
+   `trk server stop --force` from another terminal. A stopped receipt does
+   not roll back a Git publication that already happened. If the branch moved
+   but the gate did not record its result, resolve that publication with the
+   original version before replacing the binary. Stop preserves saved
+   automation intent, not offline mode: even `show`, `list`, `ready`, `whoami`
+   and dashboard snapshots can start a server again. Do not run ordinary reads
+   in the offline window.
 4. Back up the **entire home** and matching executable or release package.
    Use a new private directory outside the tracker. For example, after shutdown,
    with the old `trk` on `PATH` and `tracker` set to the verified absolute home:

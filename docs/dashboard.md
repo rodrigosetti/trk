@@ -23,7 +23,9 @@ make changes and authorize code execution on the tracker host. With no user
 email configured, access is read-only. To enable writes, set `email` under
 `[user]` in the tracker home's `config.toml` (`~/.trk/config.toml` by default).
 Restart that local server with `trk server stop` followed by `trk dashboard`,
-and pair again. The shell actor does not set the browser identity.
+and pair again. Stop disconnects dashboard streams and waits for work already
+admitted; it does not disable automation or end agent sessions. The shell
+actor does not set the browser identity.
 
 Reloading the same tab keeps the pairing while it’s valid. A new tab, a server
 restart, or 24 hours without interaction requires a new code. Background

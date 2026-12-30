@@ -108,6 +108,18 @@ fn rex_start(
         "TRK_RUN_ID".into(),
         "-u".into(),
         "TRK_AUTHORITY_GENERATION".into(),
+        "-u".into(),
+        crate::server::drain::CONTINUATION_ENV.into(),
+        "-u".into(),
+        crate::server::drain::STOP_ANCESTRY_ENV.into(),
+    ];
+    if let Some(guard) = crate::server::drain::stop_ancestry() {
+        bootstrap.push(format!(
+            "{}={guard}",
+            crate::server::drain::STOP_ANCESTRY_ENV
+        ));
+    }
+    bootstrap.extend([
         format!("TRK_RUN_ID={}", run.id),
         trk_bin(),
         "session".into(),
@@ -117,7 +129,7 @@ fn rex_start(
         "--actor".into(),
         run.actor.clone(),
         "--".into(),
-    ];
+    ]);
     bootstrap.extend_from_slice(input.argv);
     match crate::rex::start(
         env,
@@ -204,7 +216,14 @@ fn send_command(env: &Env, execution: &Execution, command: &Command) -> Result<(
         .stderr(Stdio::piped())
         .process_group(0);
     if let Some(cwd) = command.get_current_dir() {
-        crate::env::clear_git_context(&mut barrier).current_dir(cwd);
+        barrier.current_dir(cwd);
+    }
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            barrier.env(key, value);
+        } else {
+            barrier.env_remove(key);
+        }
     }
     let mut store = env.store()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;

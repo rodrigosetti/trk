@@ -669,10 +669,11 @@ or eligible same-session wakes.
 Starting the queue never enables workers. Starting workers never enables waiting
 checks. Stopping a worker disables new admissions, not existing sessions, waiting
 checks or other workers. Stopping the queue leaves workers enabled and dispatching,
-but stops automatic conditions. Stopping the local server interrupts its waiting
-checks, not an in-flight launch or running session. It does not clear enabled
-intent. Every local server start resumes enabled workers and the enabled
-queue. Even an ordinary issue read or dashboard can start it and trigger
+but stops automatic conditions. `trk server stop` lets admitted checks and launches
+finish without ending running sessions or clearing enabled intent. Use
+`trk server stop --force` to interrupt only server-owned checks. Every local server
+start resumes enabled workers and the enabled queue. Even an ordinary issue read
+or dashboard can start it and trigger
 [automatic merges](waiting-and-queue.md#server-queue-lifecycle).
 
 During upgrade, `conflict` means an older combined supervisor still owns

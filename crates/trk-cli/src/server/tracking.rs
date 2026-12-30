@@ -1,5 +1,6 @@
 //! Tracking uses a separate credential namespace. Neither browser bearers nor
 //! delegated sessions can select CLI attribution or use these private routes.
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -19,6 +20,7 @@ use trk_core::{Code, Error, Result, Store};
 use uuid::Uuid;
 
 use super::auth::Failure;
+use super::drain::Continuation;
 use crate::commands::tracking::execute;
 
 #[derive(Serialize, Deserialize)]
@@ -48,6 +50,14 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
     })
 }
 
+thread_local! {
+    static EXECUTOR_OWNER: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+pub(super) fn executor_owner() -> Option<u32> {
+    EXECUTOR_OWNER.get()
+}
+
 /// Process-local cwd, launcher placement, `SQLite` snapshot locks and signal
 /// handlers must never be installed on the shared HTTP runtime. The bootstrap
 /// process supplies its own host environment; only named placement coordinates
@@ -56,12 +66,15 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
     home: &TrackerHome,
     caller: &Caller,
     request: &Request,
-    owner: Option<u32>,
+    owner: Option<(u32, &Continuation)>,
 ) -> Result<T> {
     let mut command = Command::new(std::env::current_exe()?);
     crate::env::clear_git_context(&mut command);
     for key in super::CALLER_VARS {
         command.env_remove(key);
+    }
+    if let Some((_, continuation)) = owner {
+        continuation.configure(&mut command);
     }
     // A launched session supervisor opens its own store to confirm and
     // renew the claim. It must use the dispatcher's explicit clock, not
@@ -88,7 +101,7 @@ pub(super) fn isolated<T: serde::de::DeserializeOwned>(
     let input = serde_json::to_vec(&(
         super::client::PROTOCOL,
         env!("TRK_VERSION"),
-        owner,
+        owner.map(|(pid, _)| pid),
         caller,
         request,
     ))?;
@@ -154,6 +167,7 @@ pub(crate) fn serve_request() {
             {
                 return Err(super::client::incompatible("executor owner changed"));
             }
+            EXECUTOR_OWNER.set(Some(pid));
         } else if let Some(client) = super::Client::status(&env)? {
             // Another process may have started the listener after discovery.
             return super::client::tracking::send_to(client, &mut { caller }, &request);
@@ -247,6 +261,7 @@ pub(crate) struct Grant {
 
 async fn session(
     State(sessions): State<Sessions>,
+    Extension(drain): Extension<super::Drain>,
     Json(mut caller): Json<Caller>,
 ) -> Result<Json<Grant>, Failure> {
     // The next CLI invocation follows a wake. An already-issued credential
@@ -257,8 +272,10 @@ async fn session(
     if let Some(run) = &mut caller.authority {
         if run.generation.is_none() {
             let id = run.run_id.clone();
+            let job = drain.job();
             run.generation = Some(
                 tokio::task::spawn_blocking(move || {
+                    let _job = job;
                     sessions
                         .authority
                         .lock()
@@ -281,9 +298,15 @@ async fn session(
     }))
 }
 
-async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Failure> {
+async fn call(
+    caller: Caller,
+    request: Request,
+    drain: &super::Drain,
+) -> Result<Json<Reply<Value>>, Failure> {
     // Do not block the shared dashboard cursor on Git, SQLite locks, or a
     // launcher that can itself invoke a tracking command during delivery.
+    let work = drain.job();
+    let drain = drain.clone();
     tokio::task::spawn_blocking(move || {
         let result = if matches!(
             request,
@@ -293,12 +316,22 @@ async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Fa
                     ..
                 }
         ) {
-            crate::env::installed_home()
-                .and_then(|home| isolated(&home, &caller, &request, Some(std::process::id())))
+            let continuation = drain.continuation();
+            crate::env::installed_home().and_then(|home| {
+                isolated(
+                    &home,
+                    &caller,
+                    &request,
+                    Some((std::process::id(), &continuation)),
+                )
+            })
         } else {
-            crate::env::Env::installation(&crate::Global::default())
-                .and_then(|env| execute(env, caller, request, false))
+            work.with_launcher(|| {
+                crate::env::Env::installation(&crate::Global::default())
+                    .and_then(|env| execute(env, caller, request, false))
+            })
         };
+        drop(work);
         Json(reply(result))
     })
     .await
@@ -307,9 +340,10 @@ async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Fa
 
 async fn read(
     Extension(caller): Extension<Caller>,
+    Extension(drain): Extension<super::Drain>,
     Json(request): Json<Read>,
 ) -> Result<Json<Reply<Value>>, Failure> {
-    call(caller, Request::Read(request)).await
+    call(caller, Request::Read(request), &drain).await
 }
 
 #[derive(Deserialize, Serialize)]
@@ -321,6 +355,7 @@ pub(super) struct Write<T = Change> {
 
 async fn write(
     Extension(caller): Extension<Caller>,
+    Extension(drain): Extension<super::Drain>,
     headers: HeaderMap,
     Json(write): Json<Write>,
 ) -> Result<Json<Reply<Value>>, Failure> {
@@ -332,6 +367,7 @@ async fn write(
             change: write.change,
             dry_run: write.dry_run,
         },
+        &drain,
     )
     .await
 }

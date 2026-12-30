@@ -7,6 +7,7 @@ export const routes = {
   trackingWrite: {"method":"POST","path":"/api/v1/tracking/write","transport":"socket","header":["If-Match","Idempotency-Key"],"body":true,"bearer":true},
   serverIdentity: {"method":"GET","path":"/api/v1/server","transport":"socket"},
   stopServer: {"method":"POST","path":"/api/v1/server/stop","transport":"socket","header":["If-Match"]},
+  forceStopServer: {"method":"POST","path":"/api/v1/server/stop/force","transport":"socket","header":["If-Match"]},
   scheduler: {"method":"GET","path":"/api/v1/scheduler","bearer":true},
   automation: {"method":"GET","path":"/api/v1/automation","bearer":true},
   automationLog: {"method":"GET","path":"/api/v1/automation/log","bearer":true},

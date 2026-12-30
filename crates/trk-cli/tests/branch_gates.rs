@@ -897,7 +897,7 @@ send_delay = 0"#
 }
 
 #[test]
-fn server_restart_recovers_publication_without_repeating_verification_or_merge() {
+fn forced_server_restart_recovers_publication_without_repeating_verification_or_merge() {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
@@ -951,7 +951,9 @@ esac
     let published = f.home.path().join("published");
     until(&|| published.exists());
     assert_eq!(f.ok(&["queue", "run", "--no-gc"])["busy"], true);
-    f.ok(&["server", "stop"]);
+    // Interrupt the acknowledgement to exercise journal recovery. A
+    // graceful stop would let the gate finish and leave nothing to recover.
+    f.ok(&["server", "stop", "--force"]);
     let parked = f.ok(&["queue", "list"])["executions"][0].clone();
     assert_eq!(parked["wait_id"], wait);
     assert_eq!(parked["phase"], "reconcile");

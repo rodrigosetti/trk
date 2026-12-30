@@ -23,6 +23,7 @@ mod state;
 pub(crate) mod tracking;
 mod upgrade;
 
+pub(super) use runtime::automation;
 use std::io::Read;
 
 use trk_app::tracking::runtime::{Action, Cleanup, Launch, Query};
@@ -125,8 +126,8 @@ pub(super) fn dispatch(
             cmd: crate::ServerCmd::Logs,
         } => return crate::server::logs(),
         Cmd::Server {
-            cmd: crate::ServerCmd::Stop,
-        } => return crate::server::stop(),
+            cmd: crate::ServerCmd::Stop { force },
+        } => return crate::server::stop(force, r),
         _ => {}
     }
     let readonly = matches!(

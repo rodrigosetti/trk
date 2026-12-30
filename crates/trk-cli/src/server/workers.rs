@@ -37,18 +37,25 @@ impl Health {
 // A locked, atomically published observation, never an election mechanism.
 // A crash leaves an unlocked file; a new owner never adopts its contents.
 pub(crate) fn health(home: &Path) -> Result<Health> {
+    observed_health(home, None)
+}
+
+fn observed_health(home: &Path, draining_owner: Option<i64>) -> Result<Health> {
     let path = home.join(Mode::Local.directory()).join("workers");
     match socket::private_file(&path, false) {
         Ok(file) => match file.try_lock_shared() {
             Err(TryLockError::WouldBlock) => {
                 let modified = file.metadata()?.modified()?;
-                if let Ok(at) = jiff::Timestamp::try_from(modified)
-                    && jiff::Timestamp::now() - at
-                        < jiff::SignedDuration::from_secs(trk_core::ops::CHECK_WATCH_EXPIRY_SECS)
-                {
-                    let mut owner: QueueSupervisor = serde_json::from_reader(file)?;
-                    owner.heartbeat_at = at.to_string();
-                    return Ok(Health::Running(owner));
+                if let Ok(at) = jiff::Timestamp::try_from(modified) {
+                    let fresh = jiff::Timestamp::now() - at
+                        < jiff::SignedDuration::from_secs(trk_core::ops::CHECK_WATCH_EXPIRY_SECS);
+                    if fresh || draining_owner.is_some() {
+                        let mut owner: QueueSupervisor = serde_json::from_reader(file)?;
+                        if fresh || draining_owner == Some(owner.pid) {
+                            owner.heartbeat_at = at.to_string();
+                            return Ok(Health::Running(owner));
+                        }
+                    }
                 }
             }
             Err(TryLockError::Error(e)) => return Err(e.into()),
@@ -65,17 +72,78 @@ pub(crate) fn health(home: &Path) -> Result<Health> {
 }
 
 pub(crate) fn require(home: &Path) -> Result<i64> {
-    match health(home)? {
-        Health::Running(owner) => Ok(owner.pid),
+    Ok(require_observation(home, None)?.pid)
+}
+
+fn require_observation(home: &Path, draining_owner: Option<i64>) -> Result<QueueSupervisor> {
+    match observed_health(home, draining_owner)? {
+        Health::Running(owner) => Ok(owner),
         Health::Conflict => Err(Error::new(Code::Busy, CONFLICT)),
         Health::Down => Err(Error::new(Code::InvalidState, "worker coordinator unavailable")
             .with_hint("Inspect `trk server status` and `trk server logs` before restarting the local server.")),
     }
 }
 
-pub(crate) fn ensure(env: &Env) -> Result<i64> {
-    let _client = Client::ensure(env, Mode::Local)?;
-    require(&env.loc.home.dir)
+pub(crate) fn draining_owner(env: &Env) -> Result<Option<i64>> {
+    let Some(owner) = super::tracking::executor_owner() else {
+        return Ok(None);
+    };
+    Ok(Client::status(env)?
+        .and_then(|client| client.hello.shutdown)
+        .filter(|shutdown| shutdown.pid == owner)
+        .map(|shutdown| i64::from(shutdown.pid)))
+}
+
+pub(crate) struct ListenerInstance(String);
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum ListenerState {
+    Running,
+    Draining,
+    Retired,
+}
+
+impl ListenerInstance {
+    pub(crate) fn state(&self, env: &Env) -> Result<ListenerState> {
+        // Observe only; a replacement can never take over this startup.
+        Ok(match Client::status(env)? {
+            Some(client) if client.hello.instance == self.0 => {
+                if client.hello.shutdown.is_some() {
+                    ListenerState::Draining
+                } else {
+                    ListenerState::Running
+                }
+            }
+            _ => ListenerState::Retired,
+        })
+    }
+}
+
+pub(crate) fn ensure(env: &Env) -> Result<(QueueSupervisor, ListenerInstance)> {
+    let executor = super::tracking::executor_owner();
+    let client = if executor.is_some() {
+        // This child has verified its executor parent. A start that was
+        // admitted there can save intent, but cannot start a replacement.
+        Client::status(env)?.ok_or_else(|| super::client::incompatible("executor owner exited"))?
+    } else {
+        Client::ensure(env, Mode::Local)?
+    };
+    // An admitted probe can stall the heartbeat. During verified drain,
+    // accept a stale observation only from the same still-locked owner.
+    let draining_owner = client
+        .hello
+        .shutdown
+        .filter(|shutdown| Some(shutdown.pid) == executor)
+        .map(|shutdown| i64::from(shutdown.pid));
+    let owner = require_observation(&env.loc.home.dir, draining_owner)?;
+    if executor.is_some_and(|pid| owner.pid != i64::from(pid)) {
+        return Err(super::client::incompatible("executor owner changed"));
+    }
+    Ok((owner, ListenerInstance(client.hello.instance)))
+}
+
+fn next_heartbeat() -> Instant {
+    Instant::now() + Duration::from_secs(trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS)
 }
 
 struct Admission {
@@ -83,6 +151,7 @@ struct Admission {
     actor: String,
     child: Child,
     started_at: jiff::Timestamp,
+    _continuation: super::drain::Continuation,
 }
 
 // Run only nonblocking child observation on the store loop. The short-lived
@@ -123,13 +192,8 @@ impl Coordinator {
                 return Ok(false);
             }
         }
-        if let Some(file) = &self.observation {
-            if Instant::now() < self.heartbeat {
-                return Ok(true);
-            }
-            // Keep one inode for this owner's lifetime; readers never race
-            // partial JSON writes or replacement during a heartbeat.
-            file.set_modified(std::time::SystemTime::now())?;
+        if self.observation.is_some() {
+            self.refresh()?;
         } else {
             let dir = home.join(Mode::Local.directory());
             let file = tempfile::NamedTempFile::new_in(&dir)?;
@@ -144,51 +208,85 @@ impl Coordinator {
                 },
             )?;
             self.observation = Some(file.persist(dir.join("workers")).map_err(|e| e.error)?);
+            self.heartbeat = next_heartbeat();
         }
-        self.heartbeat =
-            Instant::now() + Duration::from_secs(trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS);
         Ok(true)
     }
 
-    pub(super) fn poll(&mut self, env: &Env, store: &Store) -> Result<()> {
-        if Instant::now() < self.next {
+    fn refresh(&mut self) -> Result<()> {
+        if let Some(file) = &self.observation
+            && Instant::now() >= self.heartbeat
+        {
+            // Keep a single locked inode for this owner; don't rewrite JSON.
+            file.set_modified(std::time::SystemTime::now())?;
+            self.heartbeat = next_heartbeat();
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_admission(&self) -> bool {
+        self.admission.is_some()
+    }
+
+    pub(super) fn poll(&mut self, env: &Env, store: &Store, drain: &super::Drain) -> Result<()> {
+        if (!drain.stopping() || self.admission.is_none()) && Instant::now() < self.next {
             return Ok(());
         }
         self.next = Instant::now() + Duration::from_secs(1);
         let home = &env.loc.home;
-        if super::client::identity(&home.db)? != self.database {
+        let database = self.database;
+        let same_database = || super::client::identity(&home.db).is_ok_and(|id| id == database);
+        if let Some(mut current) = self.admission.take() {
+            let exit = match current.child.try_wait() {
+                Ok(Some(exit)) => exit,
+                Ok(None) => {
+                    self.admission = Some(current);
+                    if same_database() {
+                        self.acquire(&home.dir)?;
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.admission = Some(current);
+                    return Err(error.into());
+                }
+            };
+            let settled = (|| {
+                if !exit.success() && same_database() {
+                    // Keep the executor's specific diagnostic. Only synthesize one
+                    // for an interrupted admission that didn't record its own.
+                    let setting = store.read(None, |c| c.worker_setting(&current.name))?;
+                    if !setting.last_failure.is_some_and(|f| {
+                        f.at.parse::<jiff::Timestamp>()
+                            .is_ok_and(|at| at >= current.started_at)
+                    }) {
+                        record_failure(
+                            env,
+                            &current.actor,
+                            &current.name,
+                            format!("worker admission exited unexpectedly: {exit}"),
+                            exit.code(),
+                            exit.signal(),
+                        )?;
+                    }
+                }
+                Ok::<_, Error>(())
+            })();
+            drain.worker_finished();
+            settled?;
+        }
+        if drain.stopping() {
+            if self.observation.is_some() && Instant::now() >= self.heartbeat && same_database() {
+                self.refresh()?;
+            }
+            return Ok(());
+        }
+        if !same_database() {
             self.observation = None;
             return Err(Error::new(Code::InvalidState, "worker database replaced"));
         }
         if !self.acquire(&home.dir)? {
             return Ok(());
-        }
-        if let Some(mut current) = self.admission.take() {
-            let exit = match current.child.try_wait() {
-                Ok(Some(exit)) => exit,
-                result => {
-                    self.admission = Some(current);
-                    return result.map(|_| ()).map_err(Error::from);
-                }
-            };
-            if !exit.success() {
-                // Keep the executor's specific diagnostic. Only synthesize one
-                // for an interrupted admission that didn't record its own.
-                let setting = store.read(None, |c| c.worker_setting(&current.name))?;
-                if !setting.last_failure.is_some_and(|f| {
-                    f.at.parse::<jiff::Timestamp>()
-                        .is_ok_and(|at| at >= current.started_at)
-                }) {
-                    record_failure(
-                        env,
-                        &current.actor,
-                        &current.name,
-                        format!("worker admission exited unexpectedly: {exit}"),
-                        exit.code(),
-                        exit.signal(),
-                    )?;
-                }
-            }
         }
         let workers = store.read(None, |c: &trk_core::Ctx<'_>| c.worker_settings())?;
         let eligible = || workers.iter().filter(|w| w.enabled && !retry_pending(w));
@@ -203,24 +301,33 @@ impl Coordinator {
             .set_by
             .as_deref()
             .ok_or_else(|| Error::new(Code::InvalidState, "enabled worker has no operator"))?;
+        if !drain.admit_worker(&worker.name) {
+            return Ok(());
+        }
         let started_at = jiff::Timestamp::now();
-        match launch(&home.dir, actor, &worker.name) {
+        let continuation = drain.continuation();
+        match launch(&home.dir, actor, &worker.name, &continuation) {
             Ok(child) => {
                 self.admission = Some(Admission {
                     name: worker.name.clone(),
                     actor: actor.into(),
                     child,
                     started_at,
+                    _continuation: continuation,
                 });
             }
-            Err(e) => record_failure(
-                env,
-                actor,
-                &worker.name,
-                format!("could not start worker admission: {e}"),
-                None,
-                None,
-            )?,
+            Err(e) => {
+                let result = record_failure(
+                    env,
+                    actor,
+                    &worker.name,
+                    format!("could not start worker admission: {e}"),
+                    None,
+                    None,
+                );
+                drain.worker_finished();
+                result?;
+            }
         }
         Ok(())
     }
@@ -241,7 +348,12 @@ impl Drop for Coordinator {
     }
 }
 
-fn launch(home: &Path, actor: &str, name: &str) -> std::io::Result<Child> {
+fn launch(
+    home: &Path,
+    actor: &str,
+    name: &str,
+    continuation: &super::drain::Continuation,
+) -> std::io::Result<Child> {
     lifecycle::bound_log(home)?;
     let log = OpenOptions::new()
         .create(true)
@@ -250,6 +362,7 @@ fn launch(home: &Path, actor: &str, name: &str) -> std::io::Result<Child> {
         .open(home.join("queue.log"))?;
     let mut command = Command::new(std::env::current_exe()?);
     crate::env::clear_git_context(&mut command);
+    continuation.configure(&mut command);
     command
         .current_dir(home)
         .process_group(0)

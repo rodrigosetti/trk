@@ -519,7 +519,7 @@ fn start(
     }
     drop(validation);
     let launcher = crate::launcher::selected(&current.schema2, scope.cwd(env))?;
-    let supervisor_pid = workers::ensure(env)?;
+    let (supervisor, listener) = workers::ensure(env)?;
     let mut store = env.store()?;
     scope.register(&mut store, actor)?;
     if let Some(launcher) = launcher.filter(crate::launcher::Launcher::is_rex) {
@@ -556,10 +556,14 @@ fn start(
             .map(|name| c.set_worker_enabled(name, true))
             .collect::<Result<Vec<_>>>()
     })?;
-    Ok(Out::Text(
-        format!("workers enabled: {}", names.join(", ")),
-        json!({"workers": workers, "supervisor_pid": supervisor_pid}),
-    ))
+    let mut text = format!("workers enabled: {}", names.join(", "));
+    let mut data = json!({"workers": workers, "supervisor_pid": supervisor.pid});
+    if listener.state(env)? != workers::ListenerState::Running {
+        text.push_str("; they will resume on the next server start");
+        data["supervisor_pid"] = serde_json::Value::Null;
+        data["deferred"] = json!(true);
+    }
+    Ok(Out::Text(text, data))
 }
 
 fn stop(env: &Env, scope: &Scope, mut names: Vec<String>, all: bool) -> Result<Out> {

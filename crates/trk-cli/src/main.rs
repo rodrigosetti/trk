@@ -722,8 +722,15 @@ enum ServerCmd {
     Run,
     /// Start or reuse the local server; resume enabled workers and queue gates, including merges
     Start,
-    /// Stop the local server without disabling automation or ending sessions
-    Stop,
+    /// Drain the local server without disabling automation or ending sessions
+    #[command(
+        after_help = "While draining, new requests and automatic work are refused. There is no automatic escalation. Use trk server stop --force from another terminal to interrupt server-owned gate checks. A later read or dashboard can restart enabled automation."
+    )]
+    Stop {
+        /// Interrupt server-owned gate checks instead of waiting for their outcomes
+        #[arg(long)]
+        force: bool,
+    },
     /// Inspect availability and automation without starting anything
     Status,
     /// Show recent private lifecycle events, even while stopped

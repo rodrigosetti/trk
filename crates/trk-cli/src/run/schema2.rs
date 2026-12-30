@@ -1,5 +1,7 @@
 //! Compile and execute a schema-2 plan in the issue's selected context.
 
+use std::fmt::Write as _;
+
 use super::{
     ActorId, BTreeMap, ClaimOpts, Code, DirBuilderExt, Duration, Env, Error, Launcher,
     OpenOptionsExt, Out, Path, PathBuf, PermissionsExt, Replacement, Result, RexInput, RunArgs,
@@ -21,6 +23,8 @@ use trk_core::repository::Repository;
 use trk_core::run::RunRecord;
 use trk_core::worker::WorkerAttempt;
 use uuid::Uuid;
+
+use crate::server::drain::{CONTINUATION_ENV, STOP_ANCESTRY_ENV, stop_ancestry};
 
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     let mut evaluated = 0;
@@ -53,11 +57,19 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
 }
 
 fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String {
+    // The host launcher can finish admitted work during a drain; its new
+    // session has independent intake, even before the launcher returns.
     let mut shell = format!(
-        "cd {} && exec env -u TRK_RUN_ID -u TRK_AUTHORITY_GENERATION",
+        "cd {} && exec env -u TRK_RUN_ID -u TRK_AUTHORITY_GENERATION -u {CONTINUATION_ENV} -u {STOP_ANCESTRY_ENV}",
         harness::sh_quote(&plan.workspace.cwd.to_string_lossy())
     );
+    if let Some(guard) = stop_ancestry() {
+        let _ = write!(shell, " {STOP_ANCESTRY_ENV}={guard}");
+    }
     for (key, value) in &plan.execution.env {
+        if matches!(key.as_str(), CONTINUATION_ENV | STOP_ANCESTRY_ENV) {
+            continue;
+        }
         shell.push(' ');
         shell.push_str(key);
         shell.push('=');

@@ -75,15 +75,15 @@ fn cleanup(env: &Env, spec: &Cleanup, dry_run: bool) -> Result<Out> {
     )
 }
 
-fn automation(env: &Env) -> Result<Out> {
+pub(crate) fn automation(env: &Env) -> Result<Value> {
     let store = Store::open_read_only(&env.loc.home.db, env.installation_opts()?)?;
     store.read(None, |c| {
         let queue = c.queue()?;
         let enabled = c.worker_settings()?.iter().filter(|w| w.enabled).count();
-        Ok(Out::Data(json!({
+        Ok(json!({
             "queue": {"enabled": queue.setting.enabled, "status": queue.status},
             "workers_enabled": enabled,
-        })))
+        }))
     })
 }
 
@@ -156,7 +156,7 @@ pub(super) fn query(env: &Env, q: Query, standalone: bool) -> Result<Projection>
             })?;
             Ok(Out::Text(issue.id.clone(), serde_json::to_value(issue)?))
         }
-        Query::Automation {} => automation(env),
+        Query::Automation {} => automation(env).map(Out::Data),
     }?;
     Ok(project(out))
 }

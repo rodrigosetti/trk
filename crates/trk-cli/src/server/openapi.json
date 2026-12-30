@@ -49,7 +49,8 @@
           "properties": {
             "binary": {"type":"string"}, "protocol": {"type":"integer","const":4}, "installation": {"type":"string"}, "storage": {"type":"integer"}, "console": {"type":"integer"},
             "home": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}}, "database": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}},
-            "user": {"type":["string","null"]}, "instance": {"type":"string","format":"uuid"}, "origin": {"type":"string","format":"uri"}
+            "user": {"type":["string","null"]}, "instance": {"type":"string","format":"uuid"}, "origin": {"type":"string","format":"uri"},
+            "shutdown": {"type":"object", "description":"Present while draining","required":["pid","force","requests","jobs","worker"],"properties":{"pid":{"type":"integer"},"force":{"type":"boolean"},"requests":{"type":"integer"},"jobs":{"type":"integer"},"worker":{"type":["string","null"]},"gate_count":{"type":"integer","description":"Total active gates when available"},"gates":{"type":"array","description":"Bounded list of active gate details","items":{"type":"string"}}}}
           }
         }}}}}
       }
@@ -58,7 +59,14 @@
       "post": {
         "operationId": "stopServer", "security": [], "x-transport": "socket", "summary": "Local private socket only. Request graceful shutdown of this instance.",
         "parameters": [{"name":"If-Match","in":"header","required":true,"description":"Quoted instance UUID","schema":{"type":"string"}}],
-        "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "412":{"description":"Missing or different instance"}}
+        "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "409":{"description":"An admitted task cannot wait for its own server to stop"}, "412":{"description":"Missing or different instance"}}
+      }
+    },
+    "/api/v1/server/stop/force": {
+      "post": {
+        "operationId": "forceStopServer", "security": [], "x-transport": "socket", "summary": "Local private socket only. Request shutdown and interrupt this instance's gate checks.",
+        "parameters": [{"name":"If-Match","in":"header","required":true,"description":"Quoted instance UUID","schema":{"type":"string"}}],
+        "responses": {"200": {"description":"Accepted instance, not proof of exit","content":{"application/json":{"schema":{"type":"string","format":"uuid"}}}}, "409":{"description":"An admitted task cannot wait for its own server to stop"}, "412":{"description":"Missing or different instance"}}
       }
     },
     "/api/v1/scheduler": {
