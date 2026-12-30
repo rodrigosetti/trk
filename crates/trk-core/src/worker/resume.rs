@@ -102,12 +102,18 @@ pub fn has_resumptions(conn: &rusqlite::Connection) -> Result<bool> {
 }
 
 impl Ctx<'_> {
-    fn queued(&self, issue: Option<&str>, worker: Option<&str>) -> Result<Vec<Resumption>> {
+    fn queued(
+        &self,
+        issue: Option<&str>,
+        worker: Option<&str>,
+        routable: bool,
+    ) -> Result<Vec<Resumption>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "{PENDING}
-            AND (?1 IS NULL OR i.id=?1) AND (?2 IS NULL OR r.worker=?2) ORDER BY e.seq"
+            AND (?1 IS NULL OR i.id=?1) AND (?2 IS NULL OR r.worker=?2)
+            AND (NOT ?3 OR r.terminal IS c.terminal) ORDER BY e.seq"
         ))?;
-        let mut rows = stmt.query(params![issue, worker])?;
+        let mut rows = stmt.query(params![issue, worker, routable])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
             result.push(Resumption {
@@ -131,20 +137,20 @@ impl Ctx<'_> {
     /// # Errors
     /// Fails if current requests cannot be read or decoded.
     pub fn resumptions(&self) -> Result<Vec<Resumption>> {
-        self.queued(None, None)
+        self.queued(None, None, false)
     }
 
     /// # Errors
     /// Fails if the current wait or request cannot be read.
     pub fn resumption(&self, issue: &str) -> Result<Option<Resumption>> {
-        Ok(self.queued(Some(issue), None)?.pop())
+        Ok(self.queued(Some(issue), None, false)?.pop())
     }
 
     /// # Errors
     /// Fails if this worker's pending requests cannot be read.
     pub fn worker_resumptions(&self, name: &str) -> Result<Vec<String>> {
         Ok(self
-            .queued(None, Some(name))?
+            .queued(None, Some(name), false)?
             .into_iter()
             .map(|r| r.issue)
             .collect())
@@ -161,7 +167,7 @@ impl Ctx<'_> {
     // Selection and fresh-launch headroom must agree about which requests
     // can run. Fenced and backing-off requests stay visible in the journal.
     fn candidates(&self, worker: Option<&str>) -> Result<impl Iterator<Item = Result<Resumption>>> {
-        let mut requests = self.queued(None, worker)?;
+        let mut requests = self.queued(None, worker, true)?;
         requests.retain(|r| {
             r.last_failure
                 .as_ref()
@@ -199,7 +205,7 @@ impl Ctx<'_> {
         for pending in self.candidates(None)? {
             let pending = pending?;
             let run = self.run_record(&pending.run_id)?;
-            if self.resume_blocker(&run, &pending.worker)?.is_none() {
+            if self.resume_blocker(&run, &pending.worker, true)?.is_none() {
                 return Ok(Some(pending));
             }
         }
@@ -219,6 +225,9 @@ impl Ctx<'_> {
         let mut others = BTreeMap::new();
         for pending in self.candidates(self.opts.worker_capacity.is_none().then_some(name))? {
             let pending = pending?;
+            if self.holds_launch_slot(&pending.run_id)? {
+                continue;
+            }
             let local = if pending.worker == name {
                 &mut free
             } else {
@@ -263,19 +272,60 @@ impl Ctx<'_> {
             .is_some_and(|run| self.original_slots(&run).is_err()))
     }
 
-    fn resume_blocker(&self, run: &RunRecord, name: &str) -> Result<Option<&'static str>> {
-        match self.original_slots(run) {
-            Ok(slots) => self.worker_slot_blocker(name, slots),
-            Err(_) => Ok(Some("the original worker policy is unavailable")),
-        }
+    /// The launcher's proposed name is not a delivery or replacement route.
+    /// A gate reserved before the final binding must also reacquire its keys.
+    ///
+    /// # Errors
+    /// Propagates database read failures.
+    pub fn worker_route_pending(&self, claim: &Claim) -> Result<bool> {
+        let Some(run) = &claim.run_id else {
+            return Ok(false);
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND worker IS NOT NULL AND terminal IS NOT ?2)",
+            params![run, claim.terminal], |row| row.get(0),
+        )?)
     }
 
-    pub(crate) fn require_capacity(&self, previous: &Claim) -> Result<Option<String>> {
+    fn holds_launch_slot(&self, run_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_attempt a JOIN run r ON r.id=a.run_id
+             WHERE r.id=?1 AND r.current_claim=a.claim AND r.worker=a.worker
+             AND r.phase='waiting' AND a.phase IN ('reserved','launching'))",
+            [run_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn resume_blocker(
+        &self,
+        run: &RunRecord,
+        name: &str,
+        same_session: bool,
+    ) -> Result<Option<&'static str>> {
+        let Ok(slots) = self.original_slots(run) else {
+            return Ok(Some("the original worker policy is unavailable"));
+        };
+        if same_session && self.holds_launch_slot(&run.id)? {
+            return Ok(None);
+        }
+        self.worker_slot_blocker(name, slots)
+    }
+
+    pub(crate) fn require_capacity(&self, previous: &Claim) -> Result<()> {
+        self.check_capacity(previous, true).map(|_| ())
+    }
+
+    pub(crate) fn require_replacement_capacity(&self, previous: &Claim) -> Result<Option<String>> {
+        self.check_capacity(previous, false)
+    }
+
+    fn check_capacity(&self, previous: &Claim, same_session: bool) -> Result<Option<String>> {
         let Some(run) = self.resume_worker(previous)? else {
             return Ok(None);
         };
         if let Some(name) = &run.worker
-            && let Some(reason) = self.resume_blocker(&run, name)?
+            && let Some(reason) = self.resume_blocker(&run, name, same_session)?
         {
             return Err(Error::new(Code::Busy, reason)
                 .with_issue(previous.issue_id.as_str())
@@ -290,7 +340,9 @@ impl Ctx<'_> {
     pub(crate) fn defer(&self, previous: &Claim, request: &Continuation) -> Result<bool> {
         if let Some(run) = self.resume_worker(previous)?
             && let Some(name) = &run.worker
-            && self.resume_blocker(&run, name)?.is_some()
+            && ((!matches!(request, Continuation::Chat { .. })
+                && run.terminal != previous.terminal)
+                || self.resume_blocker(&run, name, true)?.is_some())
         {
             self.enqueue(previous, request)?;
             return Ok(true);

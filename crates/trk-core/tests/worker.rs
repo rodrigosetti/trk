@@ -323,36 +323,114 @@ fn phases_require_the_exact_actor_and_order_but_allow_a_fast_wait() {
 
 #[test]
 fn chat_restoration_does_not_confirm_a_pending_launch() {
+    for (worker, installation) in [(1usize, None), (2, Some(1)), (2, Some(2))] {
+        let (_dir, mut store) = setup();
+        store.opts.worker_capacity = installation;
+        store.opts.worker_limits = std::sync::Arc::new(worker);
+        let issue = create(&mut store);
+        let attempt = reserve(&mut store, &issue);
+        phase(&mut store, &attempt, "launching");
+        wait(&mut store, &issue, None);
+        if worker == 1 || installation == Some(1) {
+            let replacement = store
+                .write(OTHER, false, |c| {
+                    let previous = c.session_claim(&issue)?.unwrap();
+                    let wait = c.accepted_wait(&issue)?.unwrap();
+                    c.claim_replacing_wait(
+                        &previous,
+                        &wait.wait_id,
+                        c.issue_revision(&issue)?,
+                        "Replace",
+                        ClaimOpts {
+                            on_behalf_of: Some(HUMAN.into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap_err();
+            assert_eq!(replacement.code(), Code::Busy);
+        }
+        let restored = store
+            .write(OWNER, false, |c| c.request_chat_resume(&issue, "Continue"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.authority_generation.unwrap().get(), 2);
+        assert_eq!(attempts(&store)[0].claim, restored.id);
+        wait(&mut store, &issue, None);
+        store
+            .read(None, |c| {
+                assert_eq!(c.worker_attempts("bugs")?[0].phase, "launching");
+                assert_eq!(c.worker_occupied("bugs")?, 1);
+                assert_eq!(c.worker_capacity_remaining()?, installation.map(|n| n - 1));
+                Ok(())
+            })
+            .unwrap();
+        assert!(phase(&mut store, &attempt, "started"));
+        store
+            .read(None, |c| {
+                assert_eq!(c.worker_occupied("bugs")?, 0);
+                assert_eq!(c.worker_capacity_remaining()?, installation);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_late_address_preserves_gate_observation_but_requires_new_delivery_keys() {
     let (_dir, mut store) = setup();
-    store.opts.worker_capacity = Some(2);
-    store.opts.worker_limits = std::sync::Arc::new(2usize);
     let issue = create(&mut store);
     let attempt = reserve(&mut store, &issue);
-    phase(&mut store, &attempt, "launching");
-    wait(&mut store, &issue, None);
-    let restored = store
-        .write(OWNER, false, |c| c.request_chat_resume(&issue, "Continue"))
-        .unwrap()
-        .unwrap();
-    assert_eq!(restored.authority_generation.unwrap().get(), 2);
-    assert_eq!(attempts(&store)[0].claim, restored.id);
-    wait(&mut store, &issue, None);
     store
-        .read(None, |c| {
-            assert_eq!(c.worker_attempts("bugs")?[0].phase, "launching");
-            assert_eq!(c.worker_occupied("bugs")?, 1);
-            assert_eq!(c.worker_capacity_remaining()?, Some(1));
-            Ok(())
+        .write(OWNER, false, |c| c.begin_worker_launch(&attempt.id))
+        .unwrap();
+    wait(&mut store, &issue, Some("review-ready"));
+    let (accepted, gate) = store
+        .write(HUMAN, false, |c| {
+            let accepted = c.accepted_wait(&issue)?.unwrap();
+            let gate =
+                c.reserve_execution(&issue, trk_core::execution::Kind::Gate, Some(&accepted))?;
+            Ok((accepted, gate))
         })
         .unwrap();
-    assert!(phase(&mut store, &attempt, "started"));
     store
-        .read(None, |c| {
-            assert_eq!(c.worker_occupied("bugs")?, 0);
-            assert_eq!(c.worker_capacity_remaining()?, Some(2));
-            Ok(())
+        .write(OWNER, false, |c| {
+            c.finish_worker_launch(&attempt.id, "actual")
         })
         .unwrap();
+    store
+        .write(HUMAN, false, |c| {
+            assert!(gate.current(c)?);
+            assert!(c.worker_route_pending(accepted.original_claim.as_ref().unwrap())?);
+            gate.release(c)?;
+            let bound = c.accepted_wait(&issue)?.unwrap();
+            assert_eq!(bound.wait_id, accepted.wait_id);
+            assert_eq!(bound.revision, accepted.revision);
+            let claim = bound.original_claim.as_ref().unwrap();
+            assert_eq!(claim.terminal.as_deref(), Some("actual"));
+            assert!(!c.worker_route_pending(claim)?);
+            let resumed =
+                c.reserve_execution(&issue, trk_core::execution::Kind::Resume, Some(&bound))?;
+            assert!(resumed.owner.resources.contains("session:actual"));
+            assert!(!resumed.owner.resources.contains("session:worker-terminal"));
+            resumed.release(c)
+        })
+        .unwrap();
+    assert!(
+        store
+            .write(OWNER, false, |c| c
+                .finish_worker_launch(&attempt.id, "wrong"))
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .read(None, |c| c.session_claim(&issue))
+            .unwrap()
+            .unwrap()
+            .terminal
+            .as_deref(),
+        Some("actual")
+    );
 }
 
 #[test]

@@ -1193,6 +1193,15 @@ impl Ctx<'_> {
             .with_issue(&id));
         }
         self.guard_run_claim(&claim)?;
+        self.bind_claim_terminal(&claim, terminal, None)
+    }
+
+    pub(crate) fn bind_claim_terminal(
+        &self,
+        claim: &Claim,
+        terminal: &str,
+        wait_id: Option<&str>,
+    ) -> Result<()> {
         self.check_gc_overlap(None, Some(terminal))?;
         self.conn.execute(
             "UPDATE claim SET terminal = ?2 WHERE id = ?1",
@@ -1204,13 +1213,13 @@ impl Ctx<'_> {
                 params![run_id, terminal],
             )?;
         }
-        self.event(
-            Some(&id),
-            "set",
-            json!({"claim": claim.id, "changes": {
-                "claim.terminal": {"from": claim.terminal, "to": terminal}
-            }}),
-        )?;
+        let mut binding = json!({"claim": claim.id, "changes": {
+            "claim.terminal": {"from": claim.terminal, "to": terminal}
+        }});
+        if let Some(wait_id) = wait_id {
+            binding["launch_wait"] = json!(wait_id);
+        }
+        self.event(Some(&claim.issue_id), "set", binding)?;
         Ok(())
     }
 
@@ -1790,7 +1799,7 @@ impl Ctx<'_> {
             ..*self
         };
         human.ensure_actor(&human.actor_str()?, None)?;
-        let worker = self.require_capacity(previous)?;
+        let worker = self.require_replacement_capacity(previous)?;
         human.reopen(id, None)?;
         let claim = || self.claim_with_lineage(id, opts, None);
         let attempt = if let Some(name) = worker {
@@ -1927,7 +1936,7 @@ impl Ctx<'_> {
                 Error::new(Code::InvalidState, "automatic wake allowance exhausted").with_issue(id),
             );
         }
-        let worker = self.require_capacity(&previous)?;
+        let worker = self.require_replacement_capacity(&previous)?;
         let foreign_slot: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM worker_attempt WHERE issue = ?1
              AND phase <> 'ended' AND (run_id IS NOT ?2 OR worker IS NOT ?3))",

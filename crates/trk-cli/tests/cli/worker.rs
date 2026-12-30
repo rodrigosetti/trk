@@ -618,45 +618,104 @@ fn worker_wait_frees_capacity_and_immediate_wake_reuses_the_same_session() {
 
 #[test]
 fn external_launcher_success_confirms_an_already_waiting_attempt() {
-    let e = Env::new();
-    configure(
-        &e,
-        "[capacity]\nslots=1\n[workers.pool]\nquery='state=open'\nslots=1\n",
-    );
-    let id = e.create(&["Fast wait"]);
-    let entered = e.repo().join("entered");
-    let finish = e.repo().join("finish");
-    launcher_argv(
-        &e,
-        "start",
-        &[
-            "sh",
-            "-ec",
-            "touch \"$1\"; n=0; while [ ! -f \"$2\" ]; do n=$((n+1)); [ \"$n\" -lt 1000 ]; sleep 0.01; done",
-            "launch",
-            entered.to_str().unwrap(),
-            finish.to_str().unwrap(),
-        ],
-    );
-    let mut command = e.std_cmd();
-    command
-        .args(["--json", "worker", "tick", "pool"])
-        .stdout(Stdio::null());
-    let mut runner = CheckRunner::spawn_command(&e, command);
-    check_wait_until("launch entered", || entered.exists());
-    let owner = actor(&e, &id);
-    as_actor(&e, &owner, &["wait", &id, "-r", "Decide"]);
-    let pending = worker_status(&e, "pool");
-    assert_eq!(pending["occupied"], 1);
-    assert_eq!(pending["attempts"][0]["phase"], "launching");
-    std::fs::write(finish, "").unwrap();
-    assert!(runner.wait().success());
-    let confirmed = worker_status(&e, "pool");
-    assert_eq!(confirmed["attempts"][0]["id"], pending["attempts"][0]["id"]);
-    assert_eq!(confirmed["attempts"][0]["phase"], "started");
-    assert_eq!(confirmed["occupied"], 0);
-    assert_eq!(confirmed["available"], 1);
-    assert_eq!(e.ok(&["show", &id])["state"], "waiting");
+    for mode in ["chat", "human", "gate"] {
+        let e = Env::new();
+        configure(
+            &e,
+            "[capacity]\nslots=1\n[workers.pool]\nquery='state=open'\nslots=1\n",
+        );
+        let messages = record_deliveries(&e);
+        let id = e.create(&["Fast wait"]);
+        let gate = e.gate(&id, "echo observed >> observations; exit 1");
+        launcher_argv(
+            &e,
+            "exists",
+            &[
+                "sh",
+                "-c",
+                "test \"$1\" = actual-terminal",
+                "exists",
+                "{name}",
+            ],
+        );
+        let entered = e.repo().join("entered");
+        let finish = e.repo().join("finish");
+        launcher_argv(
+            &e,
+            "start",
+            &[
+                "sh",
+                "-ec",
+                "touch \"$1\"; n=0; while [ ! -f \"$2\" ]; do n=$((n+1)); [ \"$n\" -lt 2000 ]; sleep 0.01; done; echo actual-terminal",
+                "launch",
+                entered.to_str().unwrap(),
+                finish.to_str().unwrap(),
+            ],
+        );
+        let mut command = e.std_cmd();
+        command
+            .args(["--json", "worker", "tick", "pool"])
+            .stdout(Stdio::null());
+        let mut runner = CheckRunner::spawn_command(&e, command);
+        check_wait_until("launch entered", || entered.exists());
+        let owner = actor(&e, &id);
+        if mode == "gate" {
+            e.wait_named(&id, &gate, &[]);
+            let result = e.ok(&["queue", "run", &id, "--no-gc"]);
+            assert_eq!(result["results"][0]["result"], "deferred", "{result}");
+        } else {
+            as_actor(&e, &owner, &["wait", &id, "-r", "Decide"]);
+            if mode == "chat" {
+                as_actor(&e, &owner, &["resume", &id, "--chat-reply", "Continue"]);
+                assert_eq!(e.ok(&["show", &id])["claim"]["authority_generation"], 2);
+                as_actor(&e, &owner, &["wait", &id, "-r", "Another decision"]);
+            } else {
+                let result = e.ok(&["resume", &id, "--start-if-gone", "Continue"]);
+                assert_eq!(result["outcome"], "queued");
+            }
+        }
+        assert!(!messages.exists());
+        let pending = worker_status(&e, "pool");
+        assert_eq!(pending["occupied"], 1);
+        assert_eq!(pending["attempts"][0]["phase"], "launching");
+        std::fs::write(finish, "").unwrap();
+        assert!(runner.wait().success());
+        if mode == "chat" {
+            let confirmed = worker_status(&e, "pool");
+            assert_eq!(confirmed["occupied"], 0);
+            assert_eq!(confirmed["available"], 1);
+            let wait = e.ok(&["show", &id]);
+            assert_eq!(
+                wait["waiting"]["original_claim"]["terminal"],
+                "actual-terminal"
+            );
+            assert_eq!(
+                e.ok(&["resume", &id, "--start-if-gone", "Proceed"])["outcome"],
+                "resumed"
+            );
+        }
+        check_wait_until("delivery to actual terminal", || messages.exists());
+        let confirmed = worker_status(&e, "pool");
+        assert_eq!(confirmed["attempts"][0]["id"], pending["attempts"][0]["id"]);
+        assert_eq!(confirmed["attempts"][0]["phase"], "started");
+        assert_eq!(confirmed["occupied"], 1);
+        let resumed = e.ok(&["show", &id]);
+        assert_eq!(resumed["claim"]["actor"], owner);
+        assert_eq!(resumed["claim"]["terminal"], "actual-terminal");
+        assert_eq!(
+            resumed["claim"]["authority_generation"],
+            if mode == "chat" { 3 } else { 2 }
+        );
+        let sent = std::fs::read_to_string(&messages).unwrap();
+        assert_eq!(sent.lines().next(), Some("actual-terminal"));
+        if mode == "gate" {
+            assert_eq!(
+                std::fs::read_to_string(e.repo().join("observations")).unwrap(),
+                "observed\n"
+            );
+            assert_eq!(resumed["wake_count"], 1);
+        }
+    }
 }
 
 #[test]

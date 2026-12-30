@@ -825,6 +825,12 @@ fn run_gate(
             )),
         };
         None
+    } else if (pass_wake || failed)
+        && let Some(previous) = previous
+        && store.read(None, |c| c.worker_route_pending(previous))?
+    {
+        wake = deferred_wake();
+        None
     } else if pass_wake || failed {
         let recorded = store.read(None, |c| c.session_claim(&i.id))?;
         match crate::run::waiting_session(env, &i.id, previous, recorded.as_ref()) {
@@ -840,7 +846,9 @@ fn run_gate(
     // A terminal probe can outlive a shutdown request. Stop before either
     // restoring authority or handing off to a replacement launcher.
     interrupt.check()?;
-    let replacement = if wake.status == WakeStatus::LauncherUnavailable
+    let replacement = if wake.status == WakeStatus::Deferred {
+        Some(CheckResult::Deferred)
+    } else if wake.status == WakeStatus::LauncherUnavailable
         && let Some(previous) = previous
         && store.read(None, |c| c.worker_policy_unavailable(previous))?
     {
@@ -1033,7 +1041,9 @@ fn finish_gate(
             "Informational update: the named gate passed for {}. The issue is closed; no further action is required.",
             i.id
         );
-        if let Some(claim) = previous {
+        if let Some(claim) = previous
+            && !store.read(None, |c| c.worker_route_pending(claim))?
+        {
             store.read(None, |c| execution.verify(c))?;
             let _ = crate::run::notify_waiting_session(env, execution, claim, &message);
         }

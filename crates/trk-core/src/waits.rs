@@ -246,6 +246,35 @@ impl Ctx<'_> {
     /// # Errors
     /// Fails for an unknown wait, an invalid snapshot or a database read error.
     pub fn wait_record(&self, wait_id: &str) -> Result<AcceptedWait> {
+        let mut wait = self.wait_snapshot(wait_id)?;
+        // Keep the accepted policy immutable. The sole late-bound field
+        // comes from the launcher's binding for this exact wait and claim.
+        if let Some(claim) = &mut wait.original_claim
+            && claim.run_id.is_some()
+            && let Some(terminal) = self
+                .conn
+                .query_row(
+                    "SELECT json_extract(payload, '$.changes.\"claim.terminal\".to')
+                 FROM event WHERE issue_id=?1 AND seq>?2 AND op='set' AND actor=?3
+                 AND json_extract(payload,'$.claim')=?4 AND json_extract(payload,'$.launch_wait')=?5
+                 ORDER BY seq LIMIT 1",
+                    params![
+                        claim.issue_id,
+                        wait.revision,
+                        claim.actor,
+                        claim.id,
+                        wait_id
+                    ],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+        {
+            claim.terminal = Some(terminal);
+        }
+        Ok(wait)
+    }
+
+    pub(crate) fn wait_snapshot(&self, wait_id: &str) -> Result<AcceptedWait> {
         let (snapshot, claim): (String, Option<i64>) = self
             .conn
             .query_row(

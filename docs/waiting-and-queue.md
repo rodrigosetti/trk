@@ -1054,8 +1054,11 @@ to start another session.
 
 After startup is confirmed, a manual wait, timer or other gate frees the worker
 slot and any installation slot without giving up the session. A new claim
-does not confirm an uncertain launch. Gate checks, retries and closing without
-agent work need no worker slot. Manual `trk run` sessions use neither limit.
+does not confirm an uncertain launch. A same-session chat reply can reuse
+the slot already held by that launch. Delivery and replacement decisions wait
+for the launcher's actual address, never the proposed name. A replacement
+requires fresh capacity. Gate checks, retries and closing without agent work
+need no worker slot. Manual `trk run` sessions use neither limit.
 
 When a worker-owned continuation cannot get both slots, human resume and
 `--chat-reply` return `outcome: "queued"` and `delivered: false`. A gate

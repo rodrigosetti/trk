@@ -507,11 +507,20 @@ impl Execution {
     /// Propagates ownership verification, wait lookup and policy encoding errors.
     pub fn current(&self, c: &Ctx<'_>) -> Result<bool> {
         self.verify(c)?;
-        Ok(c.accepted_wait(&self.issue_id)?
-            .as_ref()
-            .map(policy)
-            .transpose()?
-            == self.owner.policy)
+        let wait = c.accepted_wait(&self.issue_id)?;
+        if wait.as_ref().map(policy).transpose()? == self.owner.policy {
+            return Ok(true);
+        }
+        // A gate may already be running when its launcher binds a terminal.
+        // Keep its observation only if its exact, immutable acceptance still
+        // matches. Delivery to the new address needs a fresh reservation.
+        if self.owner.kind == Kind::Gate
+            && let Some(wait) = wait
+            && Some(&wait.wait_id) == self.owner.wait_id.as_ref()
+        {
+            return Ok(Some(policy(&c.wait_snapshot(&wait.wait_id)?)?) == self.owner.policy);
+        }
+        Ok(false)
     }
 
     /// Require both current ownership and an unchanged accepted policy.

@@ -213,7 +213,8 @@ without replacement. This remains human-only; agents must not invoke it.
 Reservations, launches (including uncertain ones), resumptions in progress
 and active runs use worker and installation slots. Manual launches do not.
 Manual and gated waits free both slots after startup is confirmed, but keep
-ownership. Status separates
+ownership. An early same-session chat resume reuses the launch slot. Delivery
+waits for the actual terminal; a replacement needs free capacity. Status separates
 `owned` from `occupied`; check `attempts[].occupies_slot` and `resumptions`
 (queued issue IDs, including pending replacements). Queued requests use no
 slot. `available` and previews account for eligible resumptions before fresh

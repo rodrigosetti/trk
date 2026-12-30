@@ -1175,7 +1175,7 @@ impl Proposal<'_> {
                 return Ok(false);
             }
             if let Some(attempt) = attempt {
-                c.worker_phase(&attempt.id, "launching")
+                c.begin_worker_launch(&attempt.id)
             } else {
                 c.run_phase(&run.id, "launching")
             }
@@ -1268,16 +1268,10 @@ impl Proposal<'_> {
             started.output = output.text;
         }
         store.write(actor, false, |c| {
-            let original = original_admission(c, run)?;
-            if original {
-                c.bind_terminal(id, &started.terminal)?;
-            }
             if let Some(attempt) = attempt {
-                // A fast wait releases the claim before the launcher returns.
-                // Confirm only this immutable attempt; worker_phase verifies
-                // its actor and current run, and ignores retired attempts.
-                c.worker_phase(&attempt.id, "started")?;
-            } else if original {
+                c.finish_worker_launch(&attempt.id, &started.terminal)?;
+            } else if original_admission(c, run)? {
+                c.bind_terminal(id, &started.terminal)?;
                 c.run_phase(&run.id, "started")?;
             }
             Ok(())

@@ -559,6 +559,63 @@ impl Ctx<'_> {
         Ok(attempt)
     }
 
+    /// The generated name is only a proposal until the external launcher
+    /// returns. A harness can confirm its own spawn before that happens.
+    ///
+    /// # Errors
+    /// Refuses a foreign, retired or invalid launch admission.
+    pub fn begin_worker_launch(&self, id: &str) -> Result<bool> {
+        if !self.worker_phase(id, "launching")? {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "UPDATE run SET terminal = NULL WHERE id =
+                (SELECT run_id FROM worker_attempt WHERE id = ?1 AND phase = 'launching')",
+            [id],
+        )?;
+        Ok(true)
+    }
+
+    /// Complete the exact launch even if the session has since waited or
+    /// rotated its claim. Never redirect another run or a different wait.
+    ///
+    /// # Errors
+    /// Rejects a stale owner, changed route or mismatched accepted wait.
+    pub fn finish_worker_launch(&self, id: &str, terminal: &str) -> Result<()> {
+        let attempt = self.worker_attempt(id)?;
+        if attempt.phase == "ended" {
+            return Ok(());
+        }
+        let stale = || Error::new(Code::InvalidState, "worker launch identity changed");
+        let claim = self.session_claim(&attempt.issue)?.ok_or_else(stale)?;
+        if attempt.actor != self.actor_str()?
+            || claim.actor != attempt.actor
+            || claim.id != attempt.claim
+            || claim.run_id.as_deref() != Some(&attempt.run_id)
+            || !self.run_claim_current(&claim)?
+            || self.run_record(&attempt.run_id)?.terminal.is_some()
+        {
+            return Err(stale());
+        }
+        self.guard_run_claim(&claim)?;
+        let wait = if claim.released_at.is_some() {
+            Some(
+                self.accepted_wait(&attempt.issue)?
+                    .filter(|w| {
+                        w.original_claim
+                            .as_ref()
+                            .is_some_and(|c| claim.matches_waiting_session(c))
+                    })
+                    .ok_or_else(stale)?,
+            )
+        } else {
+            None
+        };
+        self.bind_claim_terminal(&claim, terminal, wait.as_ref().map(|w| w.wait_id.as_str()))?;
+        self.worker_phase(id, "started")?;
+        Ok(())
+    }
+
     /// Advance only the owning session's launch phase. A fast session may already have ended.
     ///
     /// # Errors

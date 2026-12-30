@@ -1120,13 +1120,15 @@ pub(crate) fn send_to(env: &Env, id: &str, claim: Claim, l: &Launcher, text: &st
     let actor = env.actor()?;
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     let execution = store.write(actor, false, |c| {
-        if c.session_claim(id)?.is_none_or(|current| {
-            current.id != claim.id
-                || current.run_id != claim.run_id
-                || current.authority_generation != claim.authority_generation
-                || current.terminal != claim.terminal
-                || current.launcher != claim.launcher
-        }) {
+        if c.worker_route_pending(&claim)?
+            || c.session_claim(id)?.is_none_or(|current| {
+                current.id != claim.id
+                    || current.run_id != claim.run_id
+                    || current.authority_generation != claim.authority_generation
+                    || current.terminal != claim.terminal
+                    || current.launcher != claim.launcher
+            })
+        {
             return Err(
                 Error::new(Code::InvalidState, "session changed before delivery").with_issue(id),
             );
@@ -1310,7 +1312,7 @@ pub(crate) fn resume_locked(
         previous,
     } = store.read(None, |c| resume_origin(c, id, expect_wait_id, queued))?;
     let unavailable = || unavailable_session(&id);
-    let defer = |c: &trk_core::Ctx<'_>| -> Result<bool> {
+    let defer = |c: &mut trk_core::Ctx<'_>| -> Result<bool> {
         if queued.is_some() {
             return Ok(c
                 .next_resumption()?
@@ -1322,6 +1324,12 @@ pub(crate) fn resume_locked(
         c.defer_human_resume(&previous, wait_id, message, allow_pass_wake, start_if_gone)
     };
     let queued_receipt = || json!({"issue":id,"outcome":"queued","delivered":false});
+    if store.read(None, |c| c.worker_route_pending(&previous))? {
+        if store.write(&actor, false, defer)? {
+            return Ok(queued_receipt());
+        }
+        return Err(unavailable());
+    }
     let launcher = match session_launcher(env, &previous) {
         Ok(launcher) => launcher.ok_or_else(unavailable)?,
         Err(error) => {
