@@ -159,7 +159,7 @@ impl Drain {
     }
 
     /// The scheduler takes this inside its write transaction and holds it
-    /// through commit. No wait for SQLite's writer lock holds up the stop ack.
+    /// through commit. No wait for `SQLite`'s writer lock holds up the stop ack.
     pub(crate) fn reserve_gate(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.0.gate_reservation.blocking_lock()
     }
