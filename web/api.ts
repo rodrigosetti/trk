@@ -96,8 +96,8 @@ export async function gates(id: string, token: string): Promise<Gates> {
   return response.json();
 }
 
-export function runPreview(token: string, issue: string, destination?: Destination) {
-  return post<RunPreview>('run-preview', token, JSON.stringify({ issue, destination }));
+export function runPreview(token: string, issue: string, destination?: Destination, note?: string) {
+  return post<RunPreview>('run-preview', token, JSON.stringify({ issue, destination, note }));
 }
 
 export async function automation(token: string, signal: AbortSignal): Promise<Automation> {
