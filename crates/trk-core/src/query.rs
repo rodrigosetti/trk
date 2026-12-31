@@ -378,6 +378,18 @@ pub(crate) const BLOCKING_EDGES: &str = "
         ))
     )";
 
+// Graph waits set a due time only for a newly actionable observation. A
+// superseded worker request from this wait must not hide that new observation.
+pub(crate) const CHECKABLE: &str = "i.state = 'waiting' AND EXISTS (
+    SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
+    AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
+    AND json_extract(w.snapshot, '$.kind') = 'gated'
+    AND CASE WHEN json_extract(w.snapshot, '$.handler.kind') = 'blockers_satisfied'
+        THEN i.next_check_at IS NOT NULL
+        ELSE NOT EXISTS (SELECT 1 FROM event e WHERE e.issue_id=i.id AND e.seq>w.revision
+            AND e.op='note' AND json_extract(e.payload,'$.worker_resume.wait_id')=w.wait_id)
+        END)";
+
 pub(crate) fn ready_predicate() -> String {
     format!("i.state = 'open' AND NOT EXISTS (SELECT 1 FROM ({BLOCKING_EDGES}) WHERE dst = i.id)")
 }
@@ -400,9 +412,9 @@ pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
                     ),
                     Flag::Due => {
                         params.push(SqlValue::Text(ctx.now().to_string()));
-                        "(i.state = 'waiting' AND EXISTS (SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id) AND json_extract(w.snapshot, '$.kind') = 'gated'
-                         AND NOT EXISTS (SELECT 1 FROM event e WHERE e.issue_id=i.id AND e.seq>w.revision AND e.op='note' AND json_extract(e.payload,'$.worker_resume.wait_id')=w.wait_id))
-                         AND (i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?))".to_string()
+                        format!(
+                            "({CHECKABLE} AND (i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?))"
+                        )
                     }
                     Flag::StaleLease => {
                         params.push(SqlValue::Text(crate::model::fmt_ts(ctx.now())));

@@ -592,6 +592,9 @@ pub(super) fn observe(
                     return Ok(None);
                 }
                 lock.execution.phase(c, "observed", None)?;
+                if pinned.observes_blockers() {
+                    return c.admit_blocker_result(&issue.id, &record.result_id);
+                }
                 Ok(Some(record))
             });
         }
@@ -612,7 +615,7 @@ pub(super) fn observe(
             )
         });
     }
-    if lock.execution.owner.kind == super::Kind::Resume {
+    if pinned.observes_blockers() || lock.execution.owner.kind == super::Kind::Resume {
         return Ok(None);
     }
     let reservation = store.write(actor, false, |c| {

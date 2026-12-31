@@ -143,6 +143,10 @@ Only a branch workflow needs landing. Work and verify in the recorded issue work
 
 Waiting is not completion. Before submitting gates, timers or continuation options, read [waiting](references/waiting.md). Gate results separate `pending`, `satisfied` and `needs_attention` from completion receipts and delivery; nonzero handler exits (including 75) are runner errors. On a valid failure wake, repair only the reported failure within authority, then end again, normally with the same wait. Release persistent failures with evidence rather than looping or resetting identities/wake budgets.
 
+An edge controls ordinary readiness. If you already started work, discover
+`blockers-satisfied` and follow [waiting](references/waiting.md) to request
+continuation from the live graph rather than polling or releasing for redispatch.
+
 ### Resume boundary
 
 Manual and gated waits free worker and installation slots, not session ownership. A successful human or chat resume with `outcome: "queued"` and `delivered: false`, or a gate wake with `result: "deferred"`, grants **no authority**. Stop; do not replay the request or gate. The server delivers eligible continuations ahead of fresh launches when capacity returns, even after restart or worker pause. Verify the exact restored claim and generation on delivery.

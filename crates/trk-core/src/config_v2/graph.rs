@@ -173,6 +173,7 @@ struct Bundle {
     context: ResourceContext,
     imports: BTreeMap<String, ImportHop>,
     chain: Vec<ImportHop>,
+    prior_gate_policy: Option<Box<BundleId>>,
 }
 
 pub struct ImportGraph<'a> {
@@ -301,6 +302,53 @@ impl<'a> ImportGraph<'a> {
             }
         }
         Ok(graph)
+    }
+
+    /// Keep the validated current import/export namespace, but resolve existing
+    /// standard workflow, landing and gate definitions from the recorded release.
+    /// Only for revalidating a recorded selection, never for a new launch.
+    ///
+    /// # Errors
+    /// Reports a missing or invalid embedded compatibility tree.
+    pub fn use_prior_gate_policy(
+        &mut self,
+        provider: &'a dyn ResourceProvider,
+    ) -> Result<(), GraphError> {
+        let Some(current) = self.provider.bundle("builtin:standard@1") else {
+            return Ok(());
+        };
+        if !self.nodes.contains_key(&current.identity()) {
+            return Ok(());
+        }
+        let prior = provider
+            .bundle(&current.identifier)
+            .ok_or_else(|| GraphError {
+                origin: None,
+                import_chain: Vec::new(),
+                message: "missing prior standard gate policy".into(),
+            })?;
+        let graph = Self::load_root(prior.identity(), None, provider)?;
+        for (id, node) in &mut self.nodes {
+            if let BundleId::Builtin {
+                identifier,
+                manifest,
+                ..
+            } = id
+                && identifier == &current.identifier
+            {
+                let previous = BundleId::Builtin {
+                    identifier: prior.identifier.clone(),
+                    version: prior.version.clone(),
+                    binary: prior.binary.clone(),
+                    manifest: manifest.clone(),
+                };
+                if graph.nodes.contains_key(&previous) {
+                    node.prior_gate_policy = Some(Box::new(previous));
+                }
+            }
+        }
+        self.nodes.extend(graph.nodes);
+        Ok(())
     }
 
     #[must_use]
@@ -538,8 +586,16 @@ impl<'a> ImportGraph<'a> {
                 chain,
             )
         } else if local_exists(&node.manifest, expected, name) {
+            // A new export may be used by an unrelated workflow. Never invent
+            // a historical identity for it or bypass current name resolution.
+            let definition = node.prior_gate_policy.as_deref().filter(|prior| {
+                matches!(
+                    expected,
+                    ResourceKind::Workflow | ResourceKind::Landing | ResourceKind::Gate
+                ) && local_exists(self.manifest(prior), expected, name)
+            });
             Ok(ResourceId {
-                bundle: declaring.clone(),
+                bundle: definition.unwrap_or(declaring).clone(),
                 kind: expected,
                 name: name.into(),
             })
@@ -646,6 +702,7 @@ impl<'a> ImportGraph<'a> {
                 context,
                 imports: BTreeMap::new(),
                 chain: chain.clone(),
+                prior_gate_policy: None,
             },
         );
         active.push(id.clone());

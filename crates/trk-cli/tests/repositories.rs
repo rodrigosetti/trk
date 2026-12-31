@@ -2295,6 +2295,62 @@ trk --json wait "$TRK_ISSUE" --gate local-merged --reason Land >&2
 }
 
 #[test]
+fn blockers_satisfied_uses_cross_repository_edges_and_the_original_launcher() {
+    let e = Fixture::new();
+    managed_fixture(&e, "exit 0");
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    fs::create_dir(web.join(".trk")).unwrap();
+    fs::write(
+        web.join(".trk/config.toml"),
+        r#"schema = 2
+[launcher.profiles.shell]
+start = ["echo", "web-terminal"]
+send = ["sh", "-c", 'echo "$1" >> "$HOME/sent"', "fixture", "{name}"]
+exists = ["true"]
+"#,
+    )
+    .unwrap();
+    let client = e.create(&web, ".", "Client", &[]);
+    let b = client["id"].as_str().unwrap();
+    let run = e.trk(&web, &["run", b]);
+    let backend = e.create(&api, ".", "Backend", &["--blocks", b]);
+    let a = backend["id"].as_str().unwrap();
+    data(
+        &e.cli(&api)
+            .env("TRK_ACTOR", run["actor"].as_str().unwrap())
+            .env("TRK_RUN_ID", run["run_id"].as_str().unwrap())
+            .env("TRK_AUTHORITY_GENERATION", "1")
+            .args([
+                "wait",
+                b,
+                "--gate",
+                "blockers-satisfied",
+                "--reason",
+                "Need API",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        e.trk(&web, &["queue", "run", "--no-gc"])["results"],
+        json!([])
+    );
+    e.trk(&api, &["close", a]);
+    assert_eq!(
+        e.trk(&api, &["queue", "run", "--no-gc"])["results"][0]["result"],
+        "pass_woken"
+    );
+    let resumed = e.trk(&api, &["show", b]);
+    assert_eq!(resumed["claim"]["run_id"], run["run_id"]);
+    assert_eq!(resumed["claim"]["authority_generation"], 2);
+    assert_eq!(
+        fs::read_to_string(e.root.join("home/sent")).unwrap(),
+        "web-terminal\n"
+    );
+}
+
+#[test]
 fn queue_wakes_only_the_recorded_repository_launcher_and_generation() {
     let e = Fixture::new();
     managed_fixture(&e, "exit 0");

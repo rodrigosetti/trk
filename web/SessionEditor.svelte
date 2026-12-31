@@ -21,6 +21,8 @@
   let plan = $state.raw<RunPreview>();
   let profile = $state('');
   let trusted = $state(false);
+  let launchMessage = $state('');
+  const launchNote = $derived(launchMessage.trim() ? launchMessage : undefined);
   const choice = $derived(plan?.profiles.find(item => item.name === profile));
   const reviewed = $derived(plan?.destination && plan.approval);
   let catalog = $state.raw<Gates>();
@@ -54,7 +56,9 @@
       not_permitted: 'This action is not allowed for this session.',
       stale_issue: 'The issue, configuration or destination changed. Review a fresh preview before launching.',
       invalid_state: 'The issue or session is no longer eligible. Inspect the current attempt.',
-      invalid_field: 'Check the destination or gate inputs against the current configuration.',
+      invalid_field: kind === 'launch'
+        ? 'Check the destination and launch message. If the message is too large or contains unsupported characters, shorten or edit it and check again.'
+        : 'Check the gate inputs against the current configuration.',
       config_invalid: 'Check the selected repository, harness and launcher configuration.',
       not_found: 'The requested issue, session or destination was not found.',
       blocked: 'Unfinished blockers prevent this action.',
@@ -128,7 +132,7 @@
     const id = issue.id;
     if (!('current' in action)) {
       if (action.kind === 'wait') return wait(form);
-      return { launch: { issue: id, destination: plan!.destination, approval: plan!.approval } };
+      return { launch: { issue: id, destination: plan!.destination, approval: plan!.approval, note: launchNote } };
     }
     const { run_id, generation, wait_id } = action.current;
     const target = { issue: id, run_id, generation };
@@ -145,7 +149,7 @@
       if (kind === 'launch' && !reviewed) {
         const destination = { profile };
         return void request('Checking destination…', async () => {
-          plan = await runPreview(token, issue.id, destination);
+          plan = await runPreview(token, issue.id, destination, launchNote);
         });
       }
       const body = operation(event.currentTarget);
@@ -218,6 +222,15 @@
           <div class="context">
             Launching claims this issue and trusts executable launcher, verification and gate settings.
             {#if plan.repository} This includes the primary checkout’s <code>.trk/config.toml</code>, even if ignored by Git.{/if}
+          </div>
+          <div>
+            <label>Launch message (optional)
+              <textarea rows="3" bind:value={launchMessage} readonly={!!reviewed} aria-describedby="launch-message-hint"></textarea>
+            </label>
+            <div id="launch-message-hint" class="hint">
+              Appended to the initial prompt for this run only.
+              {#if reviewed}Choose Change destination to edit it.{/if}
+            </div>
           </div>
           {#if reviewed}<label class="check"><input type="checkbox" required bind:checked={trusted} />I trust these settings and this destination.</label>{/if}
         {:else if kind === 'wait' && catalog}

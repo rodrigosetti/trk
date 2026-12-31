@@ -1007,6 +1007,9 @@ impl Ctx<'_> {
         }
         self.save_issue(&issue)?;
         self.event(Some(&id), "set", json!({"changes": changes}))?;
+        if changes.contains_key("blocker_mode") {
+            self.refresh_blockers(&id)?;
+        }
         self.touch_lease(&id)?;
         Ok(changes)
     }
@@ -1368,7 +1371,7 @@ impl Ctx<'_> {
         if let Some(c) = claim {
             self.release(&c, "closed", json!({}))?;
         }
-        Ok(())
+        self.refresh_dependents(&id)
     }
 
     /// End a claim with a manual wait for a human decision.
@@ -1536,7 +1539,13 @@ impl Ctx<'_> {
         issue.state = State::Waiting;
         issue.waiting_reason = reason;
         issue.waiting_on_pass = gate.as_ref().map_or(OnPass::Close, |gate| gate.on_pass);
-        issue.check_interval = gate.as_ref().map(|gate| gate.schedule.interval_seconds);
+        let observes_blockers = gate
+            .as_ref()
+            .is_some_and(crate::waits::GatedWait::observes_blockers);
+        issue.check_interval = gate
+            .as_ref()
+            .filter(|_| !observes_blockers)
+            .map(|gate| gate.schedule.interval_seconds);
         // Manual waits have no execution defaults or due time.
         issue.next_check_at = gate
             .as_ref()
@@ -1573,6 +1582,9 @@ impl Ctx<'_> {
             issue.waiting_reason.clone().unwrap_or_default(),
             payload,
         )?;
+        if observes_blockers {
+            self.refresh_blockers(&id)?;
+        }
         Ok(())
     }
 
@@ -1638,6 +1650,9 @@ impl Ctx<'_> {
         Self::clear_waiting(&mut issue);
         self.save_issue(&issue)?;
         self.event(Some(&id), "reopen", json!({"from": from}))?;
+        if from == State::Closed {
+            self.refresh_dependents(&id)?;
+        }
         Ok(())
     }
 
@@ -2467,14 +2482,9 @@ impl Ctx<'_> {
     pub fn check_queue(&self, all: bool) -> Result<Vec<Issue>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i
-             WHERE i.state = 'waiting' AND EXISTS (
-               SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
-               AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
-               AND json_extract(w.snapshot, '$.kind') = 'gated'
-               AND NOT EXISTS (SELECT 1 FROM event e WHERE e.issue_id=i.id AND e.seq>w.revision
-                 AND e.op='note' AND json_extract(e.payload,'$.worker_resume.wait_id')=w.wait_id))
-               AND (?1 OR i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?2)
-             ORDER BY i.priority, i.next_check_at COLLATE trk_timestamp, i.id"
+             WHERE {} AND (?1 OR i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?2)
+             ORDER BY i.priority, i.next_check_at COLLATE trk_timestamp, i.id",
+            crate::query::CHECKABLE
         ))?;
         let v = st
             .query_map(params![all, self.now.to_string()], row_to_issue)?
@@ -2483,23 +2493,18 @@ impl Ctx<'_> {
     }
 
     /// Time until the earliest named gate, without loading the issue queue.
-    /// Manual waits have no deadline; a missing gate due time is immediately due.
+    /// Manual and parked graph waits have no deadline.
     ///
     /// # Errors
     /// Fails if the next scheduled check cannot be read.
     pub fn check_delay(&self) -> Result<Option<std::time::Duration>> {
         let next: Option<Option<String>> = self
             .conn
-            .prepare_cached(
-                "SELECT i.next_check_at FROM issue i
-                 WHERE i.state = 'waiting' AND EXISTS (
-                   SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
-                   AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
-                   AND json_extract(w.snapshot, '$.kind') = 'gated'
-                   AND NOT EXISTS (SELECT 1 FROM event e WHERE e.issue_id=i.id AND e.seq>w.revision
-                     AND e.op='note' AND json_extract(e.payload,'$.worker_resume.wait_id')=w.wait_id))
+            .prepare_cached(&format!(
+                "SELECT i.next_check_at FROM issue i WHERE {}
                  ORDER BY i.next_check_at COLLATE trk_timestamp LIMIT 1",
-            )?
+                crate::query::CHECKABLE
+            ))?
             .query_row([], |row| row.get(0))
             .optional()?;
         match next {
@@ -2557,7 +2562,7 @@ impl Ctx<'_> {
                current_issue_id = NULL, current_started_at = NULL",
             params![pid, host, now, preserve],
         )?;
-        Ok(())
+        self.recover_blockers()
     }
 
     /// Read a watch's original registration time, including across exec.
@@ -2995,6 +3000,7 @@ impl Ctx<'_> {
         let p = json!({"blocker": blocker, "blocked": dependent});
         self.event(Some(blocker), "dep_add", p.clone())?;
         self.event(Some(dependent), "dep_add", p)?;
+        self.refresh_blockers(dependent)?;
         self.conn.execute(
             "UPDATE issue SET updated_at = ?3 WHERE id IN (?1, ?2)",
             params![blocker, dependent, self.ts()],
@@ -3034,6 +3040,7 @@ impl Ctx<'_> {
         let p = json!({"blocker": blocker, "blocked": dependent});
         self.event(Some(&blocker), "dep_rm", p.clone())?;
         self.event(Some(&dependent), "dep_rm", p)?;
+        self.refresh_blockers(&dependent)?;
         self.conn.execute(
             "UPDATE issue SET updated_at = ?3 WHERE id IN (?1, ?2)",
             params![blocker, dependent, self.ts()],
@@ -3138,7 +3145,7 @@ fn check_link_label(label: Option<&str>) -> Result<Option<String>> {
 }
 
 impl Ctx<'_> {
-    fn current_gate_result(
+    pub(crate) fn current_gate_result(
         &self,
         id: &str,
         result_id: &str,
@@ -3146,20 +3153,33 @@ impl Ctx<'_> {
         let Some(accepted) = self.accepted_wait(id)? else {
             return Ok(None);
         };
-        if !matches!(accepted.payload, crate::waits::WaitPayload::Gated { .. })
-            || self.active_claim(id)?.is_some()
+        let crate::waits::WaitPayload::Gated { gate } = &accepted.payload else {
+            return Ok(None);
+        };
+        let Some(record) = self.latest_gate_result(&accepted.wait_id)? else {
+            return Ok(None);
+        };
+        if self.active_claim(id)?.is_some()
+            || record.result_id != result_id
+            || record.disposition.is_some()
+            || record.accepted.revision != accepted.revision
+            || record.accepted.repository != accepted.repository
         {
             return Ok(None);
         }
-        Ok(self
-            .latest_gate_result(&accepted.wait_id)?
-            .and_then(|record| {
-                (record.result_id == result_id
-                    && record.disposition.is_none()
-                    && record.accepted.revision == accepted.revision
-                    && record.accepted.repository == accepted.repository)
-                    .then_some((accepted, record))
-            }))
+        // Re-read under the same IMMEDIATE transaction that restores the
+        // original claim or reserves a replacement, even after a long deferral.
+        if gate.observes_blockers()
+            && let crate::waits::GateEvidence::Observation { observation } = &record.evidence
+            && self
+                .blocker_observation(id, self.issue(id)?.blocker_mode)?
+                .outcome
+                != observation.outcome
+        {
+            self.refresh_blockers(id)?;
+            return Ok(None);
+        }
+        Ok(Some((accepted, record)))
     }
 
     /// Apply an exact gate result. Completion additionally requires the durable
@@ -3257,6 +3277,7 @@ impl Ctx<'_> {
                         "result_id":result_id, "wait_id":accepted.wait_id,
                     }),
                 )?;
+                self.refresh_dependents(id)?;
                 return Ok(CheckResult::Passed);
             }
         }

@@ -24,6 +24,12 @@ pub struct Preview {
         skip_serializing_if = "Option::is_none"
     )]
     pub destination: Option<Destination>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub note: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -32,4 +38,10 @@ pub struct Launch {
     pub issue: String,
     pub destination: Destination,
     pub approval: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub note: Option<String>,
 }

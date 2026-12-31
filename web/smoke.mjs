@@ -307,7 +307,7 @@ limit = 1
     const next = scoped('Another inland run', 'inland');
     await exerciseRexLaunch(page, url, inland.id, next.id);
     assert.deepEqual(errors, []);
-    console.log(`PASS ${engine.name()} ${browser.version()}: browser previews and launches into a new Rex project session, then reuses it with a distinct issue tab`);
+    console.log(`PASS ${engine.name()} ${browser.version()}: Rex launch review, literal one-time message, lost-receipt retry, and a second launch with no message`);
     break smoke;
   }
   if (navigationOnly) {
@@ -964,23 +964,80 @@ async function exerciseRexLaunch(page, url, first, second) {
   const state = () => JSON.parse(readFileSync(root + '/state'));
   const dialog = page.getByRole('dialog');
   const panel = page.locator('aside .sessions');
+  const open = panel.getByRole('button', { name: 'Preview launch', exact: true });
+  const button = name => dialog.getByRole('button', { name, exact: true });
+  const message = dialog.getByRole('textbox', { name: 'Launch message (optional)' });
+  const trust = dialog.getByLabel('I trust these settings and this destination.');
+  const actions = '**/api/v1/session-actions';
+  const text = '  Inspect {{ issue.title }}\nLiteral {% include "missing.j2" %}  \n';
   const blocks = [];
   for (const [id, decision, previousTabs] of [[first, 'Create', 0], [second, 'Reuse', 1]]) {
     await page.goto(`${url}#issue=${id}`);
-    await panel.getByRole('button', { name: 'Preview launch', exact: true }).click();
+    await open.click();
+    await message.waitFor();
+    assert.equal(await message.inputValue(), '');
+    if (id === first) {
+      await message.fill('Discard this draft');
+      await button('Cancel').click();
+      await dialog.waitFor({ state: 'hidden' });
+      await open.click();
+      await message.waitFor();
+      assert.equal(await message.inputValue(), '');
+      await dialog.getByLabel('Launcher profile').selectOption('tmux');
+      await message.fill("'".repeat(40_000));
+      await button('Check destination').click();
+      await dialog.getByRole('alert').filter({ hasText: 'shorten or edit it' }).waitFor();
+      assert.equal(cli('show', id).state, 'open');
+      await message.fill(text);
+    }
+    const check = async () => {
+      await button('Check destination').click();
+      await dialog.getByText(`${decision} Rex session inland`, { exact: false }).waitFor();
+      assert(await button('Launch session').isDisabled());
+      assert.equal(await message.inputValue(), id === first ? text : '');
+      assert(!(await message.isEditable()));
+    };
     await dialog.getByLabel('Launcher profile').selectOption('rex');
     assert.equal(await dialog.getByLabel(/Rex session ID/).count(), 0);
-    await dialog.getByRole('button', { name: 'Check destination', exact: true }).click();
-    await dialog.getByText(`${decision} Rex session inland`, { exact: false }).waitFor();
+    await check();
     assert.equal(state().windows.length, previousTabs);
     assert.equal(state().sessions.length, previousTabs);
     assert.equal(cli('show', id).state, 'open');
-    await dialog.getByLabel('I trust these settings and this destination.').check();
+    let original;
+    if (id === first) {
+      await trust.check();
+      await button('Change destination').click();
+      assert(await message.isEditable());
+      assert.equal(await message.inputValue(), text);
+      await check();
+      await message.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: target + '/console-launch-message.png' });
+      await page.route(actions, async route => {
+        original = route.request();
+        const response = await route.fetch({ maxRedirects: 0 });
+        assert(response.ok(), `launch HTTP ${response.status()}: ${await response.text()}`);
+        await route.fulfill({ status: 502 });
+      }, { times: 1 });
+    }
+    await trust.check();
+    if (id === first) {
+      await button('Launch session').click();
+      await dialog.getByRole('alert').filter({ hasText: 'Outcome unknown' }).waitFor();
+      assert(await message.isDisabled());
+      assert.equal(await message.inputValue(), text);
+    }
     const [response] = await Promise.all([
-      page.waitForResponse('**/api/v1/session-actions'),
-      dialog.getByRole('button', { name: 'Launch session', exact: true }).click(),
+      page.waitForResponse(actions),
+      button(id === first ? 'Retry same request' : 'Launch session').click(),
     ]);
     assert(response.ok(), `launch HTTP ${response.status()}: ${await response.text()}`);
+    if (id === first) {
+      assert.equal(response.request().headers()['idempotency-key'], original.headers()['idempotency-key']);
+      assert.equal(response.request().postData(), original.postData());
+      assert.equal(response.request().postDataJSON().launch.note, text);
+    } else {
+      assert(!Object.hasOwn(response.request().postDataJSON().launch, 'note'));
+    }
     const { run_id, terminal } = await response.json();
     await panel.getByRole('link', { name: run_id, exact: true }).waitFor();
     blocks.push(terminal);
@@ -992,6 +1049,13 @@ async function exerciseRexLaunch(page, url, first, second) {
     [launched.sessions[0].id, launched.sessions[0].id]);
   assert.deepEqual(launched.windows.map(w => w.block_id), blocks);
   assert.notEqual(...blocks);
+  const [prompt, blank] = launched.windows.map(w => w.payload.layout.block.options.command.at(-1));
+  assert(prompt.endsWith(`\n\n## One-time prompt note\n\n${text}`));
+  assert.equal(prompt.split(text).length - 1, 1);
+  assert(blank.includes('Another inland run'));
+  assert(!blank.includes('One-time prompt note'));
+  assert.equal(launched.terminal_inputs, undefined);
+  assert.deepEqual(cli('show', first).notes, []);
 }
 
 async function exerciseSession(page, id) {

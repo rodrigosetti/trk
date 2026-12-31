@@ -662,7 +662,12 @@ checkout configuration. POST to `/api/v1/session-actions` with a fresh
 {"launch":{"issue":"04kq7","destination":{"profile":"tmux"},"approval":"…"}}
 ```
 
-Review again after a changed issue, configuration, Rex server identity, or
+To append a one-time message to the initial prompt, include the same optional
+`note` string in the destination preview and the `launch` object. The text is
+literal, can contain newlines, and is not an issue note. Omitted or whitespace-only
+text leaves the prompt unchanged.
+
+Review again after a changed message, issue, configuration, Rex server identity, or
 matching session, or after a dashboard server restart. No fallback to another
 profile or the dashboard's terminal. Running
 sessions have independent supervisors. After restarting, pair again and use

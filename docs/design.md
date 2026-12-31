@@ -305,7 +305,10 @@ and launcher destinations retain their scope even when names coincide.
 - A core write runs in one `BEGIN IMMEDIATE` transaction: register the actor,
   process lease expiry, validate permissions/invariants, mutate rows and append
   events, then commit. Failure rolls it back; core dry-run writes also roll back.
-- Gate handlers execute outside database transactions. Queue locking, durable
+- Blocker prerequisites observe the live graph in the same transaction as
+  acceptance or the relevant change. Pending waits have no due time. The queue
+  rechecks the predicate before restoring a claim or reserving a replacement.
+- Executable handlers run outside database transactions. Queue locking, durable
   process-group registration and result recording are separate transactions.
 - Queue admission bounds concurrency and serializes conflicting landings. Timeout and runner
   interruption stop owned process-group members before releasing ownership.

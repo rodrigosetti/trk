@@ -87,6 +87,10 @@ const PENDING: &str = "SELECT e.seq, i.id, w.wait_id, e.actor, r.worker, r.id,
     WHERE i.state='waiting' AND r.worker IS NOT NULL
       AND w.revision=(SELECT max(revision) FROM accepted_wait WHERE issue_id=i.id)
       AND json_extract(e.payload, '$.worker_resume.wait_id')=w.wait_id
+      AND (json_extract(w.snapshot, '$.handler.kind') IS NOT 'blockers_satisfied'
+        OR json_extract(e.payload, '$.worker_resume.request.kind') <> 'gate'
+        OR json_extract(e.payload, '$.worker_resume.request.result_id')=(
+          SELECT result_id FROM gate_result WHERE wait_id=w.wait_id ORDER BY rowid DESC LIMIT 1))
       AND NOT EXISTS (SELECT 1 FROM event newer WHERE newer.issue_id=i.id AND newer.seq>e.seq
         AND newer.op='note' AND json_extract(newer.payload,'$.worker_resume.wait_id')=w.wait_id)";
 

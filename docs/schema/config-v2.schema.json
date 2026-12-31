@@ -1514,6 +1514,19 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "blockers_satisfied"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "executable"
             },
             "argv": {

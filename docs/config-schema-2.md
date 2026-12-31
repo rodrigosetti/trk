@@ -126,8 +126,9 @@ Git and route to `implementer` with the `repository_change` issue-worktree/branc
 workflow. The last four work with or without Git. Research and plan use their
 respective roles with `notes`; ops uses `operator` / `service_operation`.
 These workflows use the primary checkout or isolated session scratch.
-`notes`, `service_operation` and `repository_change` support the `timer`
-prerequisite. The standard configuration workflow has no gates.
+`notes`, `service_operation` and `repository_change` support `timer` and
+[`blockers-satisfied`](waiting-and-queue.md#resume-after-blockers-finish)
+prerequisites. The standard configuration workflow has no gates.
 
 Only branch landing differs: local integrates the current base and verifies the
 combined result in the issue worktree before a serialized, guarded fast-forward;
@@ -194,7 +195,7 @@ root-bundle exports.
 | `harnesses` | `omp`, `claude-code`, `codex`, `opencode`, `pi` |
 | `workflows` | `repository_change`, `notes`, `service_operation`, `project_configuration` |
 | `landings` | `local_merge`, `github_pr` |
-| `gates` | `pr-merged`, `local-merged`, `timer`, `production-check` |
+| `gates` | `pr-merged`, `local-merged`, `timer`, `blockers-satisfied`, `production-check` |
 | `prompts` | `change_contract`, `feature_contract`, `bug_contract`, `refactor_contract`, `optimization_contract`, `performance_contract`, `cleanup_contract`, `research_contract`, `plan_contract`, `ops_contract`, `trk_config_contract`, `review_contract`, `tracker_rules`, `implementer_role`, `researcher_role`, `planner_role`, `operator_role`, `trk_config_role`, `reviewer_role`, `repository_change_workflow`, `notes_workflow`, `service_operation_workflow`, `project_configuration_workflow`, `local_merge_landing`, `github_pr_landing` |
 
 Each type's ordered filing fields are required nonblank **plain text**, not typed
@@ -388,7 +389,11 @@ Unknown/duplicate parameters, wrong types, invalid defaults and violated
 prerequisite permits only `on_pass = wake`; completion requires a receipt contract.
 Deadline schedules name duration/instant parameters constrained to exactly one.
 
-Handlers declare `kind = "executable"`, fixed explicit-path `argv`,
+Use `std.gates.blockers-satisfied` to resume from live dependencies. Its
+`kind = "blockers_satisfied"` observes the graph directly, without an executable,
+parameters, permissions, display fields, interval, timeout or deadline schedule.
+
+Executable handlers declare `kind = "executable"`, fixed explicit-path `argv`,
 `protocol = "gate-v1"` and optional trusted JSON-compatible `context`.
 Origin-relative executables work in file and embedded bundles; accepted artifacts
 are content-pinned. Discovery never materializes artifacts, searches PATH or runs
