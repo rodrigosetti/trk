@@ -5,26 +5,38 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      action:
+        description: 'Validate only, or publish the current Cargo version from main'
+        type: choice
+        required: true
+        default: validate
+        options: [validate, publish]
       tag:
-        description: 'Tag to validate against Cargo (empty means current version); never publishes'
+        description: 'Optional expected vVERSION (must match Cargo; never selects a commit)'
         required: false
         type: string
 
 permissions:
   contents: read
 
+env:
+  RELEASE_ACTION: ${{ inputs.action }}
+  RELEASE_TAG: ${{ inputs.tag }}
+
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ (github.event_name == 'push' || inputs.action == 'publish') && 'release-publication' || format('release-validation-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
   plan:
     runs-on: ubuntu-22.04
     outputs:
-      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.plan.outputs.publish }}
+      commit: ${{ steps.plan.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -42,13 +54,25 @@ jobs:
       - name: Validate tag and prepare release notes
         id: plan
         env:
-          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
-        run: python3 scripts/release.py plan --tag "$RELEASE_TAG"
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release.py plan --workflow
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+      - name: Qualify the exact candidate on Linux
+        run: |
+          cargo test --workspace --locked
+          cargo lint
+          npm --prefix web run smoke -- "$PWD/target/debug/trk"
+          npm --prefix web run smoke -- "$PWD/target/debug/trk" --navigation
+          npm --prefix web run smoke -- "$PWD/target/debug/trk" --rex-launch
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-plan
           path: |
             dist/plan.json
+            dist/CHANGELOG.md
             dist/release-notes.md
           if-no-files-found: error
           retention-days: 7
@@ -68,6 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -121,6 +146,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -143,17 +169,30 @@ jobs:
             dist/*.tar.gz
             dist/SHA256SUMS
             dist/install-release.sh
+            dist/plan.json
+            dist/CHANGELOG.md
             dist/release-notes.md
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: >-
+      needs.plan.outputs.publish == 'true' && github.repository == 'rodrigosetti/trk' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'publish') ||
+       (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted))
     needs: [plan, assemble]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
@@ -161,14 +200,4 @@ jobs:
       - name: Publish only after both native packaged trials and asset uploads
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          cd dist
-          sha256sum --check SHA256SUMS
-          prerelease=()
-          case "$RELEASE_TAG" in v0.*|*-*) prerelease=(--prerelease) ;; esac
-          gh release create "$RELEASE_TAG" --verify-tag --draft "${prerelease[@]}" \
-            --title "trk ${RELEASE_TAG#v}" --notes-file release-notes.md \
-            ./*.tar.gz SHA256SUMS install-release.sh
-          gh release edit "$RELEASE_TAG" --draft=false
+        run: python3 scripts/release.py publish
