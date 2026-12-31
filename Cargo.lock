@@ -2142,7 +2142,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "trk-agent"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "minijinja",
  "serde",
@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "trk-app"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "data-encoding",
  "serde",
@@ -2167,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "trk-cli"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anstream",
  "assert_cmd",
@@ -2203,7 +2203,7 @@ dependencies = [
 
 [[package]]
 name = "trk-core"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "data-encoding",
  "jiff",
