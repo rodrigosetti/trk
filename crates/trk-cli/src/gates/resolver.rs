@@ -88,7 +88,7 @@ fn parse(bytes: &[u8], gate: &DiscoveredGate) -> Result<Resolution> {
             .map_err(|_| malformed())?
             .error());
     }
-    let resolution = Resolution::deserialize(response).map_err(|_| malformed())?;
+    let mut resolution = Resolution::deserialize(response).map_err(|_| malformed())?;
     if !valid(&resolution.source_repository)
         || !valid(&resolution.destination_repository)
         || !valid(&resolution.branch)
@@ -104,17 +104,28 @@ fn parse(bytes: &[u8], gate: &DiscoveredGate) -> Result<Resolution> {
     {
         return Err(malformed());
     }
-    if let Some(target) = &resolution.target
-        && (![&target.id, &target.reference, &target.label, &target.state]
+    if let Some(target) = &mut resolution.target {
+        if ![&target.id, &target.reference, &target.label, &target.state]
             .into_iter()
             .all(|v| valid(v))
-            || target.inputs.keys().any(|key| {
-                !gate.parameters.iter().any(|(name, param)| {
-                    name.as_str() == key && !matches!(param, GateParameter::Script { .. })
-                })
-            }))
-    {
-        return Err(malformed());
+        {
+            return Err(malformed());
+        }
+        // A target binds only a subset of the gate inputs. Canonicalize those
+        // fields before either publishing a binding or comparing a fresh read.
+        for (key, value) in &mut target.inputs {
+            let (_, parameter) = gate
+                .parameters
+                .iter()
+                .find(|(name, _)| name.as_str() == key)
+                .ok_or_else(malformed)?;
+            if matches!(parameter, GateParameter::Script { .. }) {
+                return Err(malformed());
+            }
+            *value = parameter
+                .validate_value(&format!("inputs.{key}"), value.take())
+                .map_err(admission_error)?;
+        }
     }
     Ok(resolution)
 }
@@ -241,6 +252,9 @@ fn resolve(
     request["protocol"] = json!("resolve-v1");
     request["link_hosts"] = json!(gate.display.link_hosts);
     request["context"] = json!(context);
+    if let Some(policy) = &gate.completion_policy {
+        request["completion_policy"] = json!(policy);
+    }
     let timeout = [gate.timeout.as_deref(), Some(&env.user.check.timeout)]
         .into_iter()
         .flatten()
@@ -326,9 +340,41 @@ fn invoke(
         }
         Err(std::io::ErrorKind::TimedOut.into())
     })();
-    if result.is_err() && child.try_wait()?.is_none() {
+    // A descendant may still own stdout after the group leader exits.
+    if result.is_err() {
         let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
         let _ = child.wait();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn timeout_stops_descendant_holding_stdout_after_leader_exit() -> std::io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let dir = tempfile::tempdir()?;
+        let script = r"
+import os, socket, sys, time
+sock = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
+if os.fork() == 0:
+    time.sleep(10)
+os._exit(0)
+";
+        let handler = json!({
+            "cwd":dir.path(),
+            "argv":["python3","-c",script,listener.local_addr()?.port().to_string()]
+        });
+        let result = invoke(&handler, &[], &Value::Null, Duration::from_secs(1));
+        assert!(result.is_err_and(|e| e.kind() == std::io::ErrorKind::TimedOut));
+        let (mut socket, _) = listener.accept()?;
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        assert_eq!(socket.read(&mut [0])?, 0);
+        Ok(())
+    }
 }

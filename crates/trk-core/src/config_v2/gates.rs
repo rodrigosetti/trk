@@ -303,11 +303,11 @@ impl GateParameter {
         Ok(())
     }
 
-    pub(super) fn validate_value(
-        &self,
-        field: &str,
-        value: Value,
-    ) -> Result<Value, GateValidationError> {
+    /// Validate one input and return the same representation used in accepted waits.
+    ///
+    /// # Errors
+    /// Rejects values outside the parameter's declared type or bounds.
+    pub fn validate_value(&self, field: &str, value: Value) -> Result<Value, GateValidationError> {
         let wrong_type = || invalid(field, format!("expected {} input", self.type_name()));
         match self {
             Self::Integer { min, max, .. } => {

@@ -174,16 +174,27 @@ pub(super) fn inspect(primary: &Path, current: &Path, id: &str) -> Result<Value>
     )
 }
 
-fn require_checkout(path: &Path) -> Result<()> {
-    // A registered worktree can be left by an interrupted checkout. Status
-    // alone also misses paths marked skip-worktree or assume-unchanged.
+fn require_index(path: &Path) -> Result<()> {
+    // A registered worktree can be left by an interrupted checkout.
     let index = output(
         git(path).args(["rev-parse", "--path-format=absolute", "--git-path", "index"]),
         "cannot locate workspace index",
     )?;
     let index = OsStr::from_bytes(index.strip_suffix(b"\n").unwrap_or(&index));
-    if fs::symlink_metadata(index).is_ok_and(|meta| meta.is_file())
-        && clean(path)?
+    if fs::symlink_metadata(index).is_ok_and(|meta| meta.is_file()) {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::InvalidState,
+        format!("incomplete adoption workspace at {}", path.display()),
+    )
+    .with_detail("path", json!(path)))
+}
+
+fn require_checkout(path: &Path) -> Result<()> {
+    require_index(path)?;
+    // Status alone misses paths marked skip-worktree or assume-unchanged.
+    if clean(path)?
         && output(
             git(path).args(["ls-files", "-v", "-z"]),
             "cannot inspect workspace index",
@@ -275,6 +286,30 @@ fn source(primary: &Path, branch: &str, target_head: Option<&str>) -> Result<Pla
         head: head.into(),
         action: FETCH.into(),
     })
+}
+
+/// A replacement continues the original session's local work. No fetch,
+/// checkout creation or reconciliation with the remote head is permitted.
+pub(super) fn resume(
+    primary: &Path,
+    target: &Path,
+    branch: &str,
+    id: &str,
+    delivered_head: Option<&str>,
+) -> Result<String> {
+    if !workspace_exists(primary, target)? {
+        return Err(Error::new(
+            Code::InvalidState,
+            "adopted workspace is missing",
+        ));
+    }
+    verify_linked_worktree(primary, target, id, branch)?;
+    require_index(target)?;
+    let head = source(primary, branch, None)?.head;
+    if let Some(accepted) = delivered_head {
+        check_head(branch, &head, accepted)?;
+    }
+    Ok(head)
 }
 
 pub(super) fn plan(

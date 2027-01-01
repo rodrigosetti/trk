@@ -589,7 +589,13 @@ fn execute(
             Some(Replacement::Queue(_, context)) => *context,
             _ => None,
         };
-        crate::adopt::validate_launch(env, &issue, binding, delivered)?;
+        crate::adopt::validate_launch(
+            env,
+            &issue,
+            binding,
+            proposal.admission.replacement.is_some(),
+            delivered,
+        )?;
     }
     let (mut identity, reuse_worktree, reuse) = proposal.workspace(&prepared)?;
     if let Some(preview) = proposal.preflight(&mut prepared, &mut identity, reuse)? {

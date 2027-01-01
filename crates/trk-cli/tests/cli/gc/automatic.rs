@@ -444,25 +444,76 @@ fn check_gc_finishes_owned_cleanup_without_collecting_adopted_git_resources() {
     fixture.claim(&id, Some(&old), "term-history", &fixture.host);
     fixture.e.ok(&["release", &id, "--force"]);
 
+    // Record a real run on the clean, merged checkout before its adoption
+    // is interrupted. Without the intent, GC could collect both resources.
+    let pending = "feature/pending";
+    let prepared = fixture.worktree_at(pending, &outside.join("pending"));
+    fixture.claim(&id, Some(&prepared), "term-decoy", &fixture.host);
+    fixture.e.ok(&["release", &id, "--force"]);
+
     let repo = fixture.e.repo();
-    let branch = "feature/existing";
-    fixture.git_at(&repo, &["branch", branch]);
-    let head = fixture.git_at(&repo, &["rev-parse", branch]);
-    let adopted = fixture
-        .e
-        .ok(&["adopt", &id, "--branch", branch, "--base", "main"]);
-    let path = Path::new(adopted["binding"]["worktree"].as_str().unwrap());
-    fixture.claim(&id, Some(path), "term-target", &fixture.host);
+    let head = fixture.git_at(&repo, &["rev-parse", "main"]);
+    let adopt = |branch: &str| {
+        fixture.git_at(&repo, &["branch", branch]);
+        let adopted = fixture
+            .e
+            .ok(&["adopt", &id, "--branch", branch, "--base", "main"]);
+        PathBuf::from(adopted["binding"]["worktree"].as_str().unwrap())
+    };
+    let earlier = "feature/earlier";
+    let superseded = adopt(earlier);
+    fixture.claim(&id, Some(&superseded), "term-active", &fixture.host);
+    fixture.e.ok(&["release", &id, "--force"]);
+
+    let current = "feature/existing";
+    let published = adopt(current);
+    fixture
+        .store_at("2026-11-20T10:00:00Z")
+        .write("human:alice@example.com", false, |context| {
+            let mut next = context.work_binding(&id)?.unwrap();
+            next.previous_revision = Some(next.revision);
+            next.revision += 1;
+            pending.clone_into(&mut next.branch);
+            prepared.to_str().unwrap().clone_into(&mut next.worktree);
+            next.worktree_identity.clear();
+            context.begin_adoption(&id, context.adoption_revision(&id)?, &next)
+        })
+        .unwrap();
+    fixture.claim(&id, Some(&published), "term-target", &fixture.host);
     fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
 
-    let first = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
-    let issue = gc_issue(&first["gc"], &id);
-    gc_status(issue, "session_dir", "removed");
-    assert!(!old.exists());
-    assert!(!fixture.branch_exists(&id));
-    let current = fixture.git_at(path, &["branch", "--show-current"]);
-    assert_eq!(current.trim(), branch);
-    assert_eq!(fixture.git_at(&repo, &["rev-parse", branch]), head);
+    for dry_run in [true, false] {
+        let args: &[&str] = if dry_run {
+            &["queue", "run", "--dry-run"]
+        } else {
+            &["queue", "run"]
+        };
+        let result = check_gc_at(&fixture, "2026-11-20T12:00:00Z", args);
+        assert_eq!(result["gc"]["dry_run"], dry_run);
+        let issue = gc_issue(&result["gc"], &id);
+        gc_status(issue, "session_dir", "removed");
+        // Only the original, unbound pair may appear in either removal plan.
+        for (resource, key, expected) in [
+            ("worktree", "path", json!(old)),
+            ("branch", "branch", json!(format!("trk/{id}"))),
+        ] {
+            gc_status(issue, resource, "removed");
+            let items = issue[resource]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "{issue:#}");
+            assert_eq!(items[0][key], expected, "{issue:#}");
+        }
+        assert_eq!(old.exists(), dry_run);
+        assert_eq!(fixture.branch_exists(&id), dry_run);
+        for (branch, path) in [
+            (earlier, &superseded),
+            (current, &published),
+            (pending, &prepared),
+        ] {
+            let checked_out = fixture.git_at(path, &["branch", "--show-current"]);
+            assert_eq!(checked_out.trim(), branch);
+            assert_eq!(fixture.git_at(&repo, &["rev-parse", branch]), head);
+        }
+    }
 
     let marked: i64 = fixture
         .store_at("2026-11-20T12:00:01Z")
@@ -475,7 +526,7 @@ fn check_gc_finishes_owned_cleanup_without_collecting_adopted_git_resources() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(marked, 2, "{issue:#}");
+    assert_eq!(marked, 4);
     let second = check_gc_at(&fixture, "2026-11-20T12:00:02Z", &["queue", "run"]);
     assert!(second.get("gc").is_none(), "{second:#}");
 }

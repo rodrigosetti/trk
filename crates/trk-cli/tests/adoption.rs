@@ -300,8 +300,7 @@ fn preview_adopt_launch_and_observe_exact_pr_without_rewriting_the_old_run() {
     );
 }
 
-#[test]
-fn delivered_target_allows_only_the_receipted_replacement_on_the_accepted_checkout() {
+fn gone_session() -> Fixture {
     let f = Fixture::new("github");
     let path = f.dir.path().join("tracker/config.toml");
     let mut config = fs::read_to_string(&path).unwrap();
@@ -318,6 +317,93 @@ send = ["/usr/bin/true"]
 "#,
     );
     fs::write(path, config).unwrap();
+    f
+}
+
+#[test]
+fn unsupported_provider_policy_refuses_before_lookup_or_claim_release() {
+    let f = Fixture::new("github");
+    let path = f.dir.path().join("tracker/config.toml");
+    let mut config = fs::read_to_string(&path).unwrap();
+    config.push_str(
+        r#"
+[gates.invalid]
+extends = "std.gates.pr-merged"
+completion_policy = "strict_ancestry_typo"
+[landings.invalid]
+extends = "std.landings.github_pr"
+gate = "gates.invalid"
+[bindings.landing]
+"std.workflows.repository_change" = "landings.invalid"
+"#,
+    );
+    fs::write(path, config).unwrap();
+    assert_eq!(f.refuse(&f.adopt())["reason"], "PR_POLICY");
+    let run = f.ok(&["run", &f.id, "--print", "--full"]);
+    let mut wait = vec![
+        "wait", &f.id, "--gate", "invalid", "--reason", "observe", "--param", "pr=42",
+    ];
+    for dry in [false, true] {
+        if dry {
+            wait.push("--dry-run");
+        }
+        let refused = f.session(&run, &wait, false);
+        assert_eq!(refused["reason"], "PR_POLICY", "{refused}");
+        assert_eq!(f.show()["claim"]["run_id"], run["run_id"]);
+    }
+    assert!(!f.dir.path().join("reads").exists());
+}
+
+#[test]
+fn prerequisite_replacement_keeps_dirty_unpushed_work_even_if_the_remote_advanced() {
+    let f = gone_session();
+    let binding = f.ok(&f.adopt())["binding"].clone();
+    let launch = f.ok(&["run", &f.id, "--full"]);
+    let path = binding["worktree"].as_str().unwrap();
+    f.git(&["-C", path, "commit", "--allow-empty", "-m", "unpublished"]);
+    let head = f.git(&["-C", path, "rev-parse", "HEAD"]);
+    let file = Path::new(path).join("base");
+    fs::write(&file, "staged").unwrap();
+    f.git(&["-C", path, "add", "base"]);
+    fs::write(&file, "unstaged").unwrap();
+    f.session(
+        &launch["plan"],
+        &[
+            "wait",
+            &f.id,
+            "--gate",
+            "timer",
+            "--param",
+            r#"after="1s""#,
+            "--reason",
+            "continue",
+        ],
+        true,
+    );
+    let mut advanced = f.pr.clone();
+    advanced["headRefOid"] = json!("c".repeat(40));
+    f.snapshot(&advanced);
+    let observed = response(
+        f.command(&["queue", "run", &f.id, "--no-gc"])
+            .env("TRK_NOW", "2090-01-01T00:00:00Z"),
+        true,
+    );
+    assert_eq!(
+        observed["results"][0]["result"], "pass_replaced",
+        "{observed}"
+    );
+    let issue = f.show();
+    assert_eq!(issue["claim"]["worktree"], path);
+    assert_eq!(issue["work_binding"], binding);
+    assert_ne!(issue["claim"]["run_id"], launch["run_id"]);
+    assert_eq!(f.git(&["-C", path, "rev-parse", "HEAD"]), head);
+    assert_eq!(f.git(&["-C", path, "show", ":base"]), "staged");
+    assert_eq!(fs::read_to_string(file).unwrap(), "unstaged");
+}
+
+#[test]
+fn delivered_target_allows_only_the_receipted_replacement_on_the_accepted_checkout() {
+    let f = gone_session();
     let binding = f.ok(&f.adopt())["binding"].clone();
     let mut merged = f.pr.clone();
     merged["state"] = json!("MERGED");
@@ -380,6 +466,7 @@ description = "Observe ticket"
 completion_policy = "ticket_status"
 permissions = ["tickets:read"]
 parameters.ticket = { type = "string", required = true, description = "Ticket key" }
+parameters.since = { type = "instant", required = true, description = "Ticket creation time" }
 display = { fields = [], link_hosts = [] }
 receipt = { bindings = ["wait_id","revision","repository","base","head"], evidence = { shipped = "string" }, attestations = ["tickets:read"] }
 [gates.ship.handler]
@@ -398,6 +485,8 @@ r = json.load(sys.stdin)
 if sys.argv[1:] == ['inspect']:
     assert not any(k.startswith('TRK_') for k in os.environ)
     assert r['protocol'] == 'resolve-v1' and r['reference'] == 'ticket:tea'
+    assert r['completion_policy'] == 'ticket_status'
+    updated = p('updated').exists()
     if p('response').exists():
         print(p('response').read_text())
         sys.exit()
@@ -405,11 +494,12 @@ if sys.argv[1:] == ['inspect']:
     print(json.dumps(dict(protocol='resolve-v1', branch='feature/existing', base='main',
         source_repository='team/service', destination_repository='team/service',
         provider={'space':'tea'}, head_oid=head, target=dict(id='ref-7', reference='ticket:tea',
-        label='Ticket A', state='reviewing', inputs={'ticket':'A'}))))
+        label='Renamed' if updated else 'Ticket A', state='ready' if updated else 'reviewing',
+        inputs={'ticket':'A', 'since':'2027-01-01T01:00:00+01:00'}))))
 else:
     c, ex = r['context'], r['execution']
     assert c['target']['id'] == 'ref-7' and c['provider'] == {'space':'tea'}
-    assert r['inputs'] == {'ticket':'A'} and c['completion_policy'] == 'ticket_status'
+    assert r['inputs'] == {'ticket':'A', 'since':'2027-01-01T00:00:00Z'} and c['completion_policy'] == 'ticket_status'
     if sys.argv[1:] == ['observe']:
         b = dict(wait_id=ex['wait_id'], revision=ex['revision'], repository=c['repository'], base=c['base'], head=c['head'])
         print(json.dumps(dict(bindings=b, evidence={'shipped':'A'})))
@@ -431,7 +521,13 @@ else:
     assert!(f.show().get("work_binding").is_none());
     fs::remove_file(&reply).unwrap();
     let binding = f.ok(&adopt)["binding"].clone();
-    assert_eq!(binding["target"]["inputs"], json!({"ticket":"A"}));
+    assert_eq!(
+        binding["target"]["inputs"],
+        json!({"ticket":"A","since":"2027-01-01T00:00:00Z"})
+    );
+    fs::write(root.join("updated"), "").unwrap();
+    assert_eq!(f.ok(&adopt)["action"], "unchanged");
+    assert_eq!(f.show()["work_binding"], binding);
     script(&executable, &format!("{body}\n# new policy\n"));
     f.refuse(&["run", &f.id, "--dry-run"]);
     script(&executable, body);
@@ -456,7 +552,12 @@ else:
     assert_eq!(f.show()["state"], "claimed");
     let accepted = f.session(&run, &wait, true);
     assert_eq!(accepted["waiting"]["inputs"]["ticket"], "A");
-    assert_eq!(accepted["waiting"]["context"]["target"], binding["target"]);
+    assert_eq!(accepted["waiting"]["inputs"], binding["target"]["inputs"]);
+    let target = &accepted["waiting"]["context"]["target"];
+    assert_eq!(target["inputs"], binding["target"]["inputs"]);
+    assert_eq!(target["id"], "ref-7");
+    assert_eq!(target["label"], "Renamed");
+    assert_eq!(target["state"], "ready");
     let observed = f.ok(&["queue", "run", &f.id, "--no-gc"]);
     assert_eq!(observed["results"][0]["result"], "passed", "{observed}");
     assert_eq!(f.show()["state"], "closed");

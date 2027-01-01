@@ -200,6 +200,16 @@ class PrIdentityTests(PrGateFixture):
         with mock.patch.object(module, "read_client", side_effect=read):
             return module.resolve(value)
 
+    def test_unsupported_completion_policy_refuses_before_lookup(self):
+        for module in self.modules:
+            for operation in ("adopt", "admit"):
+                value = dict(self.adoption(), operation=operation, branch=HEAD_BRANCH,
+                             inputs={"pr": 42}, completion_policy="strict_ancestry_typo")
+                with self.subTest(bundle=module.__file__, operation=operation), self.assertRaises(module.Refusal) as refusal:
+                    self.resolve(module, value, None)
+                self.assertEqual(refusal.exception.reason, "PR_POLICY")
+                self.assertIn("completion policy", str(refusal.exception))
+
     def test_origin_ambiguity_and_untrusted_references_fail_before_lookup(self):
         for module in self.modules:
             for role in ("fetch", "push"):

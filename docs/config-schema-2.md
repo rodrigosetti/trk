@@ -441,7 +441,9 @@ wakes and repair attempts do not receive this exception.
 The handler reads one JSON object from stdin with `protocol: "resolve-v1"`,
 `operation`, `issue`, `primary_worktree`, `worktree`, `branch`, `base`,
 `head_oid`, `reference`, `work_binding`, `inputs`, trusted handler `context`
-and allowed `link_hosts`. Absent identities are null. Return one object on stdout:
+and allowed `link_hosts`. When declared, `completion_policy` is supplied as a
+top-level name. Reject unsupported policies before accepting a wait. Absent
+identities are null. Return one object on stdout:
 
 ```json
 {
@@ -458,7 +460,9 @@ and allowed `link_hosts`. Absent identities are null. Return one object on stdou
 
 For branch-only adoption return null `target` and `head_oid`; trk reads
 the selected repository’s branch itself. Target inputs must match declared
-parameter types and become defaults only for this completion gate. A returned
+parameter types and become defaults only for this completion gate. The same
+validation as wait submission applies, including UTC normalization for instant
+inputs. Labels and observed state are not part of target identity. A returned
 `link_host` may narrow the configured allowlist. `provider`, `target`,
 `source_repository` and `destination_repository` are pinned in accepted context.
 For a refusal return `{"protocol":"resolve-v1","error":{"reason":"NOT_OPEN",

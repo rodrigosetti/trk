@@ -251,6 +251,48 @@ print(json.dumps({'data': s}))
         .unwrap();
         std::fs::set_permissions(gh, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+    // File origins include the canonical fixture path. Resolve the launch
+    // directly against 3.3.0, independently of the CLI's compatibility overlay.
+    fn record_330_launch(&self, gate: &str) -> String {
+        use trk_core::config_v2::catalog::Catalog;
+        use trk_core::config_v2::gate_discovery::{GateWorkspace, discover};
+        use trk_core::config_v2::graph::ImportGraph;
+        use trk_core::config_v2::resources::Standard330Resources;
+
+        let config = self.dir.path().join(".trk/config.toml");
+        let graph = ImportGraph::load(&config, &Standard330Resources).unwrap();
+        let catalog = Catalog::resolve(None, &graph).unwrap();
+        let (active, _) = catalog.select_type(Some("change")).unwrap();
+        let workflow = &active.route.value.workflow;
+        let landing = &catalog.bindings[&workflow.identity].value.landing;
+        let kind = &catalog.resources.landings[&landing.identity].kind;
+        let workspace = GateWorkspace {
+            issue_worktree: true,
+            branch: Some(format!("trk/{}", self.id)),
+            base: Some("main".into()),
+            repository: Some(self.dir.path().join(".git").to_string_lossy().into_owned()),
+        };
+        let gates = discover(&catalog, &self.id, workflow, Some(landing), &workspace).unwrap();
+        let plan = json!({
+            "workflow": {"reference": workflow},
+            "landing": {"reference": landing},
+            "workspace": {"kind": "issue_worktree", "deliverable": "branch"},
+            "landing_kind": kind.as_ref().unwrap().value,
+            "gates": gates,
+        });
+        self.store()
+            .write(ACTOR, false, |c| {
+                let claim = c.active_claim(&self.id)?.unwrap();
+                c.event(
+                    Some(&self.id),
+                    "set",
+                    json!({"claim": claim.id, "launch_plan": plan}),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        gates.select(gate).unwrap().definition_fingerprint.clone()
+    }
     fn accept_github(&self) -> Value {
         self.ok(&[
             "wait",
@@ -471,6 +513,98 @@ fn retained_standard_330_launch_accepts_and_executes_its_original_policy() {
     assert_eq!(f.accept()["waiting"]["definition_fingerprint"], local);
     assert_eq!(f.run()["result"], "passed");
     assert_eq!(f.ok(&["show", &f.id])["state"], "closed");
+}
+
+#[test]
+fn retained_standard_330_custom_read_gate_accepts_its_pinned_wait() {
+    let f = Fixture::new("local", "");
+    let path = f.dir.path().join(".trk/config.toml");
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    config.push_str(
+        r#"
+[bindings.landing]
+"std.workflows.repository_change" = "landings.review"
+[landings.review]
+kind = "external_review"
+description = "Review a tracked change"
+gate = "gates.ship"
+[gates.ship]
+purpose = "completion"
+description = "Observe ticket"
+permissions = ["tickets:read"]
+parameters.ticket = { type = "string", required = true, description = "Ticket key" }
+display = { fields = [], link_hosts = [] }
+receipt = { bindings = ["wait_id","revision","repository","base","head"], evidence = { shipped = "string" }, attestations = ["tickets:read"] }
+[gates.ship.handler]
+kind = "executable"
+protocol = "gate-v1"
+argv = ["./tickets"]
+brokers."tickets:read".argv = ["./tickets", "observe"]
+"#,
+    );
+    std::fs::write(path, config).unwrap();
+    let executable = f.dir.path().join(".trk/tickets");
+    std::fs::write(
+        &executable,
+        r"#!/usr/bin/env python3
+import json, sys
+r = json.load(sys.stdin)
+assert r['inputs'] == {'ticket': 'A'}
+c, ex = r['context'], r['execution']
+if sys.argv[1:] == ['observe']:
+    bindings = dict(wait_id=ex['wait_id'], revision=ex['revision'], repository=c['repository'], base=c['base'], head=c['head'])
+    print(json.dumps(dict(bindings=bindings, evidence={'shipped':'A'})))
+else:
+    proof = ex['capabilities']['tickets:read']
+    receipt = dict(bindings=proof['bindings'], attestations=[proof['reference']], evidence={'shipped':dict(type='string', value='A')})
+    print(json.dumps(dict(protocol='gate-v1', outcome='satisfied', summary='Ticket shipped', facts={}, receipt=receipt)))
+",
+    )
+    .unwrap();
+    std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let pin = f.record_330_launch("ship");
+    let accepted = f.ok(&[
+        "wait",
+        &f.id,
+        "--gate",
+        "ship",
+        "--param",
+        r#"ticket="A""#,
+        "--reason",
+        "Observe ticket",
+    ]);
+    assert_eq!(accepted["waiting"]["definition_fingerprint"], pin);
+    let result = f.run();
+    assert_eq!(result["result"], "passed", "{result:#}");
+    assert_eq!(f.ok(&["show", &f.id])["state"], "closed");
+}
+
+#[test]
+fn retained_standard_330_gate_cannot_bypass_a_new_or_inherited_resolver() {
+    for gate in ["pr-merged", "enterprise"] {
+        let f = Fixture::new("github", "");
+        if gate == "enterprise" {
+            f.configure_github_host("git.example.test");
+        }
+        f.record_330_launch(gate);
+        let output = f
+            .command()
+            .args([
+                "--json", "wait", &f.id, "--gate", gate, "--param", "pr=42", "--reason", "land",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{gate}");
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no current read-only resolver"),
+            "{gate}: {response}"
+        );
+        assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+    }
 }
 
 #[test]

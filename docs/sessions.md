@@ -218,6 +218,12 @@ gate. Old tests, PR links, waits and receipts remain history. A new launch
 will refuse a missing or replaced checkout, policy drift or an incompatible PR;
 it will not silently fall back to `trk/04kq7` or open a replacement PR.
 
+A replacement session following a prerequisite wait may continue local edits
+and unpublished commits in the same registered checkout, even if the remote
+head moved. This does not relax admission checks for a new adoption or grant
+delivery credit. A successful completion wake still requires the accepted
+local commit.
+
 ### Workspaces and configuration targets
 
 The agent for a run is `--agent` (a one-off override), else the catalog route's agent.

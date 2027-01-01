@@ -257,12 +257,19 @@ fn same_target(a: &WorkBinding, b: &WorkBinding) -> bool {
         && same_target_identity(a, b)
 }
 
+#[derive(Clone, Copy)]
+enum CheckoutCheck<'a> {
+    Prepare,
+    Resume,
+    Delivered(&'a str),
+}
+
 fn verify_checkout(
     env: &Env,
     issue: &Value,
     repo: &Repository,
     binding: &WorkBinding,
-    delivered_head: Option<&str>,
+    check: CheckoutCheck<'_>,
 ) -> Result<String> {
     let id = issue["id"]
         .as_str()
@@ -294,7 +301,7 @@ fn verify_checkout(
         source,
         path,
         Some(binding),
-        delivered_head.is_some(),
+        matches!(check, CheckoutCheck::Delivered(_)),
     )?;
     if !same_target(binding, &observed) {
         return Err(refusal(
@@ -302,47 +309,61 @@ fn verify_checkout(
             "workflow, resolver, origin or delivery target changed",
         ));
     }
-    let plan = workspace::plan(
-        Path::new(&repo.checkout.primary_root),
-        path,
-        &binding.branch,
-        delivered_head.or_else(|| {
-            observed
-                .target
-                .as_ref()
-                .map(|_| observed.observed_head.as_str())
-        }),
-        true,
-        id,
-    )?;
-    if plan.action != "reuse" || file_identity(path)? != identity {
+    let primary = Path::new(&repo.checkout.primary_root);
+    let head = match check {
+        CheckoutCheck::Prepare => {
+            let plan = workspace::plan(
+                primary,
+                path,
+                &binding.branch,
+                observed
+                    .target
+                    .as_ref()
+                    .map(|_| observed.observed_head.as_str()),
+                true,
+                id,
+            )?;
+            if plan.action != "reuse" {
+                return Err(refusal("WORKTREE_CHANGED", "prepared worktree is missing"));
+            }
+            plan.head
+        }
+        CheckoutCheck::Resume => workspace::resume(primary, path, &binding.branch, id, None)?,
+        CheckoutCheck::Delivered(accepted) => {
+            workspace::resume(primary, path, &binding.branch, id, Some(accepted))?
+        }
+    };
+    if file_identity(path)? != identity {
         return Err(refusal(
             "WORKTREE_CHANGED",
             "prepared worktree is no longer usable",
         ));
     }
-    Ok(plan.head)
+    Ok(head)
 }
 
 pub(crate) fn validate_launch(
     env: &Env,
     issue: &Value,
     binding: &WorkBinding,
+    replacement: bool,
     delivered: Option<&Value>,
 ) -> Result<()> {
     let repo: Repository = serde_json::from_value(issue["repository"].clone())?;
     // A receipt may allow a later provider head. Preserve the accepted local
     // revision, not an arbitrary checkout or the original adoption-time head.
-    let head = if let Some(context) = delivered {
+    let check = if let Some(context) = delivered {
         let changed = || refusal("BINDING_CHANGED", "delivery does not identify this binding");
         if context["work_binding"] != issue["work_binding"] {
             return Err(changed());
         }
-        Some(context["head_oid"].as_str().ok_or_else(changed)?)
+        CheckoutCheck::Delivered(context["head_oid"].as_str().ok_or_else(changed)?)
+    } else if replacement {
+        CheckoutCheck::Resume
     } else {
-        None
+        CheckoutCheck::Prepare
     };
-    verify_checkout(env, issue, &repo, binding, head).map(drop)
+    verify_checkout(env, issue, &repo, binding, check).map(drop)
 }
 
 fn apply_lock(env: &Env) -> Result<File> {
@@ -568,7 +589,9 @@ fn adopt(
         ));
     }
     let verify = |binding: &WorkBinding| -> Result<()> {
-        if verify_checkout(&env.reload()?, issue, repo, binding, None)? != plan.head {
+        if verify_checkout(&env.reload()?, issue, repo, binding, CheckoutCheck::Prepare)?
+            != plan.head
+        {
             return Err(refusal(
                 "HEAD_CHANGED",
                 "source head changed during adoption",

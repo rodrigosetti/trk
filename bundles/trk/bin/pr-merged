@@ -293,6 +293,9 @@ def bound_pr(binding, result):
     return {"id": target["id"], "number": target["inputs"]["pr"], "url": target["reference"]}
 
 
+COMPLETION_POLICIES = ("pr_level", "strict_ancestry")
+
+
 def resolve(request):
     if (not isinstance(request, dict) or request.get("protocol") != "resolve-v1"
             or request.get("operation") not in ("adopt", "admit")
@@ -304,6 +307,8 @@ def resolve(request):
             or not all(isinstance(request.get(k), str) and request[k]
                        for k in ("primary_worktree", "worktree", "issue", "base"))):
         raise Refusal("PR_POLICY", "Invalid GitHub resolution request")
+    if request.get("completion_policy", "strict_ancestry") not in COMPLETION_POLICIES:
+        raise Refusal("PR_POLICY", "Unsupported GitHub completion policy; use pr_level or strict_ancestry")
     adopting = request["operation"] == "adopt"
     remotes, provider = origins(request)
     host, source, destination = provider["host"], provider["head_repository"], provider["repository"]
@@ -409,7 +414,7 @@ def validate(request):
             raise ObservationError("Missing trusted " + key)
     if not isinstance(context.get("head_oid"), str) or not OID.fullmatch(context["head_oid"]):
         raise ObservationError("Missing accepted commit identity")
-    if context.get("completion_policy", "strict_ancestry") not in ("pr_level", "strict_ancestry"):
+    if context.get("completion_policy", "strict_ancestry") not in COMPLETION_POLICIES:
         raise ObservationError("Invalid trusted completion policy")
     display_fields = context.get("display_fields", FIELDS)
     if not isinstance(display_fields, dict) or any(key not in FIELDS or kind != FIELDS[key] for key, kind in display_fields.items()):

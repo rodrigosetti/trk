@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use trk_app::tracking::lifecycle::{Gate, GateOrigin, Read as LifecycleRead, ScriptInput};
+use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::gate_discovery::{self, DiscoveredGate, GateDiscovery, GateWorkspace};
 use trk_core::config_v2::gates::{
     GateFirstCheck, GateHandler, GateOnPass, GateParameter, MAX_SCRIPT_BYTES, ScriptSubmission,
@@ -118,7 +119,7 @@ pub(crate) fn for_issue_from_store(
     store: &trk_core::Store,
 ) -> Result<GateDiscovery> {
     let origin = Origin::read(env, id, store)?;
-    let selected = origin.environment(env)?;
+    let (selected, _) = origin.environment(env)?;
     let env = selected.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     discover_origin(env, &origin, workflow)
@@ -199,17 +200,19 @@ impl Origin {
             .map_or(&Value::Null, |plan| &plan["work_binding"])
     }
 
-    fn environment(&self, env: &Env) -> Result<Option<Env>> {
-        let mut selected = env.for_issue(&self.issue)?;
-        if let Some(provider) = self.plan.as_ref().and_then(prior_policy) {
-            let mut prior = match selected {
-                Some(env) => env,
-                None => env.reload()?,
-            };
-            resolve_prior_catalog(&mut prior, provider)?;
-            selected = Some(prior);
-        }
-        Ok(selected)
+    // When replaying a launch, keep the issue's current catalog for admission
+    // checks only. The recorded policy still supplies every execution pin.
+    fn environment(&self, env: &Env) -> Result<(Option<Env>, Option<Catalog>)> {
+        let selected = env.for_issue(&self.issue)?;
+        let Some(provider) = self.plan.as_ref().and_then(prior_policy) else {
+            return Ok((selected, None));
+        };
+        let mut prior = match selected {
+            Some(env) => env,
+            None => env.reload()?,
+        };
+        let current = resolve_prior_catalog(&mut prior, provider)?;
+        Ok((Some(prior), Some(current)))
     }
 
     fn workflow<'a>(
@@ -266,14 +269,16 @@ fn prior_policy(plan: &Value) -> Option<&'static dyn ResourceProvider> {
 
 // Reuse the validated installation and repository graphs, including unrelated
 // current exports. Never execute recorded TOML or drop gates from a selection.
-fn resolve_prior_catalog(env: &mut Env, provider: &'static dyn ResourceProvider) -> Result<()> {
-    use trk_core::config_v2::catalog::Catalog;
+fn resolve_prior_catalog(
+    env: &mut Env,
+    provider: &'static dyn ResourceProvider,
+) -> Result<Catalog> {
     let schema = &mut env.schema2;
     schema
         .project
         .use_prior_gate_policy(provider)
         .map_err(invalid)?;
-    schema.catalog = match &mut schema.user {
+    let prior = match &mut schema.user {
         Some(user) => {
             user.use_prior_gate_policy(provider).map_err(invalid)?;
             Catalog::for_repository(user, &schema.project)
@@ -281,7 +286,28 @@ fn resolve_prior_catalog(env: &mut Env, provider: &'static dyn ResourceProvider)
         None => Catalog::resolve(None, &schema.project),
     }
     .map_err(invalid)?;
-    Ok(())
+    Ok(std::mem::replace(&mut schema.catalog, prior))
+}
+
+// The compatibility overlay preserves qualified exports. Check the current
+// effective handler for that export, including inheritance, not its permissions.
+fn requires_resolver(current: Option<&Catalog>, selected: &DiscoveredGate) -> Result<bool> {
+    let Some(current) = current else {
+        return Ok(false);
+    };
+    let handler = current
+        .gate_references
+        .get(&selected.reference)
+        .and_then(|gate| current.resources.gates.get(&gate.identity))
+        .and_then(|gate| gate.handler.as_ref())
+        .ok_or_else(|| admission_error("recorded landing has no current gate handler"))?;
+    Ok(matches!(
+        handler.value,
+        GateHandler::Executable {
+            resolver: Some(_),
+            ..
+        }
+    ))
 }
 
 fn recorded_workflow<'a>(
@@ -454,7 +480,7 @@ pub(crate) fn gate_origin(
     name: &str,
 ) -> Result<GateOrigin> {
     let origin = Origin::read(env, id, store)?;
-    let selected = origin.environment(env)?;
+    let (selected, _) = origin.environment(env)?;
     let env = selected.as_ref().unwrap_or(env);
     let discovery = discover_origin(env, &origin, origin.workflow(env)?)?;
     let gate = discovery.select(name).map_err(admission_error)?;
@@ -562,7 +588,7 @@ pub(crate) fn accept(
     {
         return Err(origin_changed(id));
     }
-    let selected_env = origin.environment(env)?;
+    let (selected_env, current) = origin.environment(env)?;
     let env = selected_env.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     let discovery = discover_origin(env, &origin, workflow)?;
@@ -679,11 +705,7 @@ pub(crate) fn accept(
         }
     } else if selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion
         && (origin.binding()["resolver_digest"].is_string()
-            || prior_policy(plan.as_ref().unwrap_or(&Value::Null)).is_some()
-                && selected
-                    .permissions
-                    .iter()
-                    .any(|permission| permission.ends_with(":read")))
+            || requires_resolver(current.as_ref(), selected)?)
     {
         return Err(admission_error(
             "The recorded landing has no current read-only resolver; start a new run to select current policy.",
