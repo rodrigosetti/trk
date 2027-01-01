@@ -360,6 +360,140 @@ gate = "gates.invalid"
 }
 
 #[test]
+fn adopted_launch_preserves_tracked_ignored_and_symlink_adapter_paths() {
+    let f = Fixture::new("local");
+    let binding = f.ok(&f.branch(BRANCH));
+    let path = Path::new(binding["binding"]["worktree"].as_str().unwrap());
+    fs::write(f.repo.join(".git/info/exclude"), "/private\n/link\n").unwrap();
+    fs::write(path.join("private"), "operator data").unwrap();
+    std::os::unix::fs::symlink("private", path.join("link")).unwrap();
+    let config = f.dir.path().join("tracker/config.toml");
+    let original = fs::read_to_string(&config).unwrap();
+    for file in ["base", "private", "link", "generated"] {
+        fs::write(&config, format!("{original}\n[harnesses.custom]\nextends = 'std.harnesses.omp'\nfiles = {{ '{file}' = 'adapter' }}\n")).unwrap();
+        let run = ["run", &f.id, "--harness", "harnesses.custom", "--print"];
+        if file == "generated" {
+            f.ok(&run);
+            assert_eq!(fs::read_to_string(path.join(file)).unwrap(), "adapter");
+            break;
+        }
+        for mode in ["--dry-run", "--print"] {
+            let refusal = f.refuse(&["run", &f.id, "--harness", "harnesses.custom", mode]);
+            assert_eq!(refusal["path"], json!(path.join(file)), "{refusal}");
+        }
+        let issue = f.show();
+        assert_eq!(issue["state"], "open");
+        assert_eq!(issue["claims"], json!([]));
+        assert_eq!(issue["runs"], json!([]));
+    }
+    assert_eq!(fs::read_to_string(path.join("base")).unwrap(), "initial");
+    assert_eq!(
+        fs::read_to_string(path.join("private")).unwrap(),
+        "operator data"
+    );
+    assert_eq!(
+        fs::read_link(path.join("link")).unwrap(),
+        Path::new("private")
+    );
+}
+
+// Advance the checkout just after Git reports the validated branch tip.
+// No tracker revision, path or directory identity changes.
+fn advance_after_validation(f: &Fixture, path: &str) {
+    fs::write(f.dir.path().join("bin/advance"), path).unwrap();
+    script(
+        &f.dir.path().join("bin/git"),
+        r#"#!/bin/sh
+set -eu
+marker=$(dirname "$0")/advance
+case "$*" in
+    *"for-each-ref "*" refs/heads/feature/existing")
+        if [ -f "$marker" ]; then
+            /usr/bin/git "$@"
+            path=$(cat "$marker")
+            rm "$marker"
+            /usr/bin/git -C "$path" commit --allow-empty -q -m advanced
+            exit 0
+        fi ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+    );
+}
+
+#[test]
+fn manual_worker_and_replacement_reservations_refuse_late_adopted_commits() {
+    for mode in ["manual", "worker", "replacement"] {
+        let f = gone_session("local");
+        let config = f.dir.path().join("tracker/config.toml");
+        let original = fs::read_to_string(&config).unwrap();
+        fs::write(
+            config,
+            format!("{original}\n[workers.test]\nquery = 'state=open'\nslots = 1\n"),
+        )
+        .unwrap();
+        let binding = f.ok(&f.branch(BRANCH))["binding"].clone();
+        let path = binding["worktree"].as_str().unwrap();
+        let original = if mode == "replacement" {
+            let launch = f.ok(&["run", &f.id, "--full"]);
+            f.session(
+                &launch["plan"],
+                &[
+                    "wait",
+                    &f.id,
+                    "--gate",
+                    "timer",
+                    "--param",
+                    r#"after="1s""#,
+                    "--reason",
+                    "continue",
+                ],
+                true,
+            );
+            Some(launch["run_id"].clone())
+        } else {
+            None
+        };
+        advance_after_validation(&f, path);
+        match mode {
+            "manual" => {
+                let error = f.refuse(&["run", &f.id, "--print"]);
+                assert_eq!(error["target_head"], binding["observed_head"], "{error}");
+            }
+            "worker" => {
+                let tick = f.ok(&["worker", "tick", "test"]);
+                assert_eq!(tick["results"][0]["status"], "skipped", "{tick}");
+                assert_eq!(tick["occupied_after"], 0);
+            }
+            _ => {
+                response(
+                    f.command(&["queue", "run", &f.id, "--no-gc"])
+                        .env("TRK_NOW", "2090-01-01T00:00:00Z"),
+                    true,
+                );
+            }
+        }
+        assert_eq!(
+            f.git(&["-C", path, "rev-parse", "HEAD^"]),
+            binding["observed_head"],
+            "{mode}"
+        );
+        let issue = f.show();
+        assert_eq!(issue["state"], "open", "{mode}");
+        assert!(issue["claim"].is_null());
+        if let Some(id) = original {
+            // A failed continuation ends the waiting run and reopens the
+            // issue, without reserving a replacement.
+            assert_eq!(issue["runs"].as_array().unwrap().len(), 1);
+            assert_eq!(issue["runs"][0]["id"], id);
+            assert_eq!(issue["runs"][0]["outcome"], "reopened");
+        } else {
+            assert_eq!(issue["runs"], json!([]), "{mode}");
+        }
+    }
+}
+
+#[test]
 fn prerequisite_replacement_keeps_dirty_unpushed_work_even_if_the_remote_advanced() {
     let f = gone_session("github");
     let binding = f.ok(&f.adopt())["binding"].clone();
@@ -489,6 +623,7 @@ import json, os, pathlib, subprocess, sys
 p = pathlib.Path
 r = json.load(sys.stdin)
 provider = {'space':'tea', 'nested':[{'\x1b[31mzone\x1b[0m':'west\u202e\x1b]0;spoof\x07'}]}
+if p('metadata-size').exists(): provider['data'] = 'x' * int(p('metadata-size').read_text())
 if sys.argv[1:] == ['inspect']:
     assert not any(k.startswith('TRK_') for k in os.environ)
     assert r['protocol'] == 'resolve-v1' and r['reference'] == 'ticket:tea'
@@ -528,6 +663,22 @@ else:
     );
     assert!(f.show().get("work_binding").is_none());
     fs::remove_file(&reply).unwrap();
+    // The response fits resolve-v1, but both the binding and the resolved
+    // identity must fit together in a completion request.
+    let before = f.git(&["worktree", "list", "--porcelain"]);
+    fs::write(root.join("metadata-size"), "40960").unwrap();
+    for preview in [true, false] {
+        let mut command = f.command(&adopt);
+        if preview {
+            command.arg("--dry-run");
+        }
+        let error = response(&mut command, false);
+        assert_eq!(error["reason"], "INCOMPATIBLE_POLICY", "{error}");
+        assert!(error["message"].as_str().unwrap().contains("64 KiB"));
+        assert!(f.show().get("work_binding").is_none());
+        assert_eq!(f.git(&["worktree", "list", "--porcelain"]), before);
+    }
+    fs::write(root.join("metadata-size"), "16384").unwrap();
     let binding = f.ok(&adopt)["binding"].clone();
     assert_eq!(binding["source_repository"], "team/service");
     assert_eq!(binding["destination_repository"], "team/delivery");

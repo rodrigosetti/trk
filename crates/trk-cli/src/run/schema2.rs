@@ -201,6 +201,30 @@ fn check_session_root(session_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn adapter_collision(path: &Path) -> Error {
+    Error::new(
+        Code::InvalidState,
+        format!("refusing to overwrite an existing adapter path for adopted work: {}", path.display()),
+    )
+    .with_detail("path", json!(path))
+    .with_hint("preserve the existing file and configure the harness to generate files under {{ session_dir }}")
+}
+
+fn check_adapter_paths(plan: &RunPlan, session: &Path) -> Result<()> {
+    for path in plan.execution.files.keys().map(Path::new) {
+        // The per-run session directory is created exclusively at launch.
+        if path.starts_with(session) {
+            continue;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err(adapter_collision(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 fn write_files(
     plan: &RunPlan,
     paths: &trk_core::context::RunPaths<'_>,
@@ -225,6 +249,7 @@ fn write_files(
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&paths.session_dir)?;
+    let adopted = plan.issue.get("work_binding").is_some();
     for (path, content) in &plan.execution.files {
         let path = Path::new(path);
         if let Some(parent) = path.parent() {
@@ -236,11 +261,22 @@ fn write_files(
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
+            // A file (including a symlink) can appear after preflight.
+            .create_new(adopted)
             .truncate(false)
             .mode(0o600)
-            .open(path)?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        file.set_len(0)?;
+            .open(path)
+            .map_err(|error| {
+                if adopted && error.kind() == std::io::ErrorKind::AlreadyExists {
+                    adapter_collision(path)
+                } else {
+                    Error::from(error)
+                }
+            })?;
+        if !adopted {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.set_len(0)?;
+        }
         file.write_all(content.as_bytes())?;
         if checkout.is_some()
             && plan.workspace.cwd != paths.session_dir
@@ -638,20 +674,30 @@ fn execute(
         binary: PathBuf::from(trk_bin()),
     };
     let mut prepared = proposal.compile(read_store, &mut issue, &epics)?;
-    if let Some(binding) = &proposal.binding
-        && approved.is_none()
-    {
+    let validated_head;
+    let adopted = if let Some((_, resolved)) = approved {
+        resolved
+            .adopted
+            .as_ref()
+            .map(|(binding, head)| (binding, head.as_str()))
+    } else if let Some(binding) = &proposal.binding {
         let delivered = match &proposal.admission.replacement {
             Some(Replacement::Queue(_, delivery)) => *delivery,
             _ => None,
         };
-        crate::adopt::validate_launch(
+        validated_head = crate::adopt::validate_launch(
             env,
             &issue,
             binding,
             proposal.admission.replacement.is_some(),
             delivered,
         )?;
+        Some((binding, validated_head.as_str()))
+    } else {
+        None
+    };
+    if adopted.is_some() {
+        check_adapter_paths(&prepared.plan, &proposal.paths.session_dir)?;
     }
     let (mut identity, reuse_worktree, reuse) = proposal.workspace(&prepared)?;
     if let Some(preview) = proposal.preflight(&mut prepared, &mut identity, reuse)? {
@@ -662,6 +708,7 @@ fn execute(
         prepared,
         identity,
         reuse_worktree,
+        adopted,
         issue["title"].as_str().unwrap_or_default(),
     )
 }
@@ -1193,6 +1240,7 @@ impl Proposal<'_> {
         prepared: Prepared,
         mut identity: Value,
         reuse_worktree: bool,
+        adopted: Option<(&WorkBinding, &str)>,
         title: &str,
     ) -> Result<Out> {
         let (env, args, id) = (self.env, self.args, self.id);
@@ -1213,6 +1261,23 @@ impl Proposal<'_> {
             // Both reservation and the irreversible launching boundary must
             // survive power loss before an external launcher can observe the run.
             store.conn().pragma_update(None, "synchronous", "FULL")?;
+        }
+        if let Some((binding, head)) = adopted {
+            crate::adopt::recheck_launch(
+                env,
+                self.repository.as_ref().ok_or_else(stale_preview)?,
+                &plan.gates,
+                binding,
+                head,
+                self.admission.replacement.is_some(),
+            )
+            .map_err(|error| {
+                if self.admission.browser.is_some() {
+                    stale_preview().with_issue(id)
+                } else {
+                    error.with_issue(id)
+                }
+            })?;
         }
         let (run, attempt) = self.reserve(
             &mut store,
@@ -1317,18 +1382,6 @@ impl Proposal<'_> {
             force: false,
             on_behalf_of: Some(sponsor.to_owned()),
         };
-        if let Some((_, launch)) = self.admission.browser.and_then(|browser| browser.approval)
-            && let Some((binding, head)) = &launch.adopted
-        {
-            crate::adopt::recheck_launch(
-                self.env,
-                self.repository.as_ref().ok_or_else(stale_preview)?,
-                &plan.gates,
-                binding,
-                head,
-            )
-            .map_err(|_| stale_preview().with_issue(id))?;
-        }
         let mut attempt = None;
         let run = store.write(actor, false, |c| {
             crate::query::revalidate(c, id, selection_query)?;

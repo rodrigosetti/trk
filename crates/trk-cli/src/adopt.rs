@@ -78,7 +78,7 @@ fn resolve(
     worktree: &Path,
     expected: Option<&WorkBinding>,
     delivered: bool,
-) -> Result<WorkBinding> {
+) -> Result<(WorkBinding, gate_discovery::GateDiscovery)> {
     let catalog = &env.schema2.catalog;
     let (active, _) = catalog
         .select_type(issue["type"].as_str())
@@ -188,16 +188,17 @@ fn resolve(
         ));
     }
     let previous_revision = issue["work_binding"]["revision"].as_i64();
-    Ok(WorkBinding {
+    let binding = WorkBinding {
         revision: previous_revision.unwrap_or_default() + 1,
         previous_revision,
         actor: String::new(),
         at: String::new(),
         repository_id: repo.id.clone(),
         git_identity: repo.checkout.git_identity.clone(),
-        workflow: discovery.workflow,
+        workflow: discovery.workflow.clone(),
         landing: discovery
             .landing
+            .clone()
             .ok_or_else(|| policy_error("missing landing"))?,
         policy,
         resolver_digest: resolved.digest,
@@ -210,7 +211,8 @@ fn resolve(
         target: resolved.target,
         worktree: String::new(),
         worktree_identity: String::new(),
-    })
+    };
+    Ok((binding, discovery))
 }
 
 fn target_path(default: &Path, branch: &str, replacement: Option<i64>) -> Result<PathBuf> {
@@ -288,7 +290,7 @@ fn verify_checkout(
         .map_or(Source::Branch(&binding.branch, &binding.base), |target| {
             Source::Reference(&target.reference)
         });
-    let observed = resolve(
+    let (observed, _) = resolve(
         env,
         issue,
         repo,
@@ -360,14 +362,15 @@ pub(crate) fn validate_launch(
     verify_checkout(env, issue, &repo, binding, check)
 }
 
-/// The browser reader must not call the provider. Verify the local inputs
-/// to the completed resolution after launcher probes and before claiming.
+/// Check the local inputs to the completed resolution immediately before
+/// reservation. Do not repeat provider calls or discard unfinished local work.
 pub(crate) fn recheck_launch(
     env: &Env,
     repo: &Repository,
     discovery: &gate_discovery::GateDiscovery,
     binding: &WorkBinding,
     head: &str,
+    replacement: bool,
 ) -> Result<()> {
     let path = Path::new(&binding.worktree);
     let gate = discovery
@@ -386,7 +389,7 @@ pub(crate) fn recheck_launch(
         &binding.branch,
         &discovery.issue,
         Some(head),
-        true,
+        !replacement,
     )?;
     gates::resolver::recheck_pin(env, gate, binding.resolver_digest.as_deref())
 }
@@ -574,7 +577,7 @@ fn adopt(
         .ok_or_else(|| bad_args("missing issue ID"))?;
     let primary = Path::new(&repo.checkout.primary_root);
     let dry_run = args.dry_run;
-    let mut binding = resolve(env, issue, repo, source, primary, None, false)?;
+    let (mut binding, discovery) = resolve(env, issue, repo, source, primary, None, false)?;
     let (published, preparation) = store.read(env.actor.as_deref(), |c| {
         c.adoption_workspace(id, &repo.id, &binding.branch)
     })?;
@@ -613,6 +616,8 @@ fn adopt(
             "published checkout changed during inspection",
         ));
     }
+    gates::check_adoption_size(env, &issue["repository"], &discovery, &binding)
+        .map_err(policy_error)?;
     let verify = |binding: &WorkBinding| -> Result<()> {
         if verify_checkout(&env.reload()?, issue, repo, binding, CheckoutCheck::Prepare)?
             != plan.head

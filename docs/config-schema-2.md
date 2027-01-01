@@ -467,6 +467,9 @@ validation as wait submission applies, including UTC normalization for instant
 inputs. Labels and observed state are not part of target identity. A returned
 `link_host` may narrow the configured allowlist. `provider`, `target`,
 `source_repository` and `destination_repository` are pinned in accepted context.
+Keep resolver metadata compact. Adoption checks that the binding, resolved
+identity, trusted context and default inputs fit the 64 KiB wait budget before
+preparing a checkout. Wait submission checks again with the actual inputs.
 The resolver must authorize the source/destination pair against the selected
 repository and policy. The identities may differ, for example for separate
 build and delivery repositories. The standard GitHub resolver rejects forks.
@@ -673,6 +676,11 @@ The latter carries `TRK_HOME`, `TRK_ACTOR`, `TRK_RUN_ID`, `TRK_ISSUE` and
 `TRK_AGENT` for the managed session. Use `{{ trk_env.TRK_HOME }}` for the
 absolute installation path; do not derive it from `cwd`, pin a claim generation
 or assume the fragment's `issue` object exists in adapter argv.
+
+Use `{{ session_dir }}` for generated adapter files. Relative paths are written
+under `cwd`. On adopted work, launch refuses to overwrite an existing file,
+including a tracked file, ignored file or symlink. A replacement session also
+needs fresh output paths.
 
 Bundles and custom prompts are **trusted executable configuration**, not
 sandboxed plugins. Commands, generated files, integrations and agent instructions

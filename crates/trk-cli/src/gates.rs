@@ -877,15 +877,70 @@ fn gate_context(
         )
         .map_err(admission_error)?;
         let head_oid = completion_head(origin, recorded)?;
-        branch_context.insert(
-            "worktree_identity".into(),
-            json!(trk_core::repository::file_identity(recorded)?),
+        branch_context = completion_fields(
+            env,
+            &std::fs::canonicalize(recorded)?,
+            &trk_core::repository::file_identity(recorded)?,
+            workspace.branch.as_deref(),
+            &head_oid,
         );
-        branch_context.insert("worktree".into(), json!(std::fs::canonicalize(recorded)?));
-        branch_context.insert("head".into(), json!(workspace.branch));
-        branch_context.insert("head_oid".into(), Value::String(head_oid));
-        branch_context.insert("verify".into(), json!(env.user.run.verify));
     }
+    let scope = GateScope {
+        repository,
+        cwd: plan
+            .as_ref()
+            .and_then(|plan| plan["workspace"]["cwd"].as_str())
+            .map(Path::new)
+            .or(worktree),
+        worktree: worktree.filter(|path| path.is_dir()),
+        branch: workspace.branch.as_deref(),
+        base: workspace.base.as_deref(),
+        run_id: claim.as_ref().and_then(|claim| claim.run_id.as_deref()),
+        deadline,
+    };
+    assemble_context(
+        discovery,
+        selected,
+        &scope,
+        branch_context,
+        origin.binding(),
+    )
+}
+
+fn completion_fields(
+    env: &Env,
+    worktree: &Path,
+    identity: &str,
+    branch: Option<&str>,
+    head: &str,
+) -> serde_json::Map<String, Value> {
+    serde_json::Map::from_iter([
+        ("worktree_identity".into(), json!(identity)),
+        ("worktree".into(), json!(worktree)),
+        ("head".into(), json!(branch)),
+        ("head_oid".into(), json!(head)),
+        ("verify".into(), json!(env.user.run.verify)),
+    ])
+}
+
+struct GateScope<'a> {
+    repository: &'a Value,
+    cwd: Option<&'a Path>,
+    worktree: Option<&'a Path>,
+    branch: Option<&'a str>,
+    base: Option<&'a str>,
+    run_id: Option<&'a str>,
+    deadline: Option<jiff::Timestamp>,
+}
+
+fn assemble_context(
+    discovery: &GateDiscovery,
+    selected: &DiscoveredGate,
+    scope: &GateScope<'_>,
+    branch_context: serde_json::Map<String, Value>,
+    binding: &Value,
+) -> Result<Value> {
+    let repository = scope.repository;
     let mut context: serde_json::Map<_, _> = match &selected.handler {
         GateHandler::Executable { context, .. } => context
             .iter()
@@ -898,23 +953,20 @@ fn gate_context(
         "landing": discovery.landing, "repository": repository["git_common_dir"],
         "repository_id": repository["id"], "git_identity": repository["git_identity"],
         "primary_worktree": repository["primary_root"],
-        "workspace": plan.as_ref().and_then(|plan| plan["workspace"]["cwd"].as_str())
-            .map(Path::new).or(worktree),
-        "worktree": worktree.filter(|path| path.is_dir()),
-        "branch": workspace.branch, "base": workspace.base,
-        "run_id": claim.as_ref().and_then(|claim| claim.run_id.as_deref()),
+        "workspace": scope.cwd, "worktree": scope.worktree,
+        "branch": scope.branch, "base": scope.base,
+        "run_id": scope.run_id,
         "definition_fingerprint": selected.definition_fingerprint,
-        "deadline": deadline.map(|deadline| deadline.to_string()),
+        "deadline": scope.deadline.map(|deadline| deadline.to_string()),
     }) else {
         return Err(Error::new(Code::Internal, "invalid trusted gate context"));
     };
     context.extend(trusted);
     context.extend(branch_context);
     context.remove("work_binding");
-    let binding = origin.binding();
     if !binding.is_null() {
-        if completion {
-            check_binding(id, binding, &context)?;
+        if selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion {
+            check_binding(&discovery.issue, binding, &context)?;
         }
         context.insert("work_binding".into(), binding.clone());
     }
@@ -933,6 +985,60 @@ fn gate_context(
         context.insert("execution".into(), serde_json::to_value(execution)?);
     }
     Ok(Value::Object(context))
+}
+
+/// Size the known completion request before reserving a checkout. The frozen
+/// binding and the resolver's top-level fields both travel to the handler.
+pub(crate) fn check_adoption_size(
+    env: &Env,
+    repository: &Value,
+    discovery: &GateDiscovery,
+    binding: &trk_core::adoption::WorkBinding,
+) -> Result<()> {
+    let gate = discovery
+        .gates
+        .last()
+        .ok_or_else(|| admission_error("missing completion gate"))?;
+    let path = Path::new(&binding.worktree);
+    let scope = GateScope {
+        repository,
+        cwd: Some(path),
+        worktree: Some(path),
+        branch: Some(&binding.branch),
+        base: Some(&binding.base),
+        run_id: None,
+        deadline: None,
+    };
+    let fields = completion_fields(
+        env,
+        path,
+        &binding.worktree_identity,
+        scope.branch,
+        &binding.observed_head,
+    );
+    let mut snapshot = json!(binding);
+    snapshot["actor"] = json!(env.actor.as_deref().unwrap_or_default());
+    let mut context = assemble_context(discovery, gate, &scope, fields, &snapshot)?;
+    if resolver::enabled(gate) {
+        for key in [
+            "provider",
+            "target",
+            "source_repository",
+            "destination_repository",
+        ] {
+            context[key] = snapshot[key].take();
+        }
+    }
+    // Discovery already includes validated target defaults. Additional
+    // caller-supplied values are checked at actual submission.
+    let inputs = gate
+        .parameters
+        .iter()
+        .filter_map(|(name, param)| param.default_value().map(|value| (name.as_str(), value)))
+        .collect::<BTreeMap<_, _>>();
+    // Leave room for the run UUID, publication time, optional deadline
+    // and two copies of a not-yet-created checkout's dev:ino:birth identity.
+    serde_json::to_writer(RequestBytes(256), &(&inputs, &context)).map_err(admission_error)
 }
 
 fn check_binding(
