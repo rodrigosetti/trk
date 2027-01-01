@@ -123,14 +123,27 @@ async fn preview(
     Extension(session): Extension<Arc<Session>>,
     Json(request): Json<RunPreview>,
 ) -> Result<Json<Value>, Failure> {
+    let (session, preview) = service
+        .prepare(move || {
+            let result = launch_source(&session)
+                .and_then(|(env, store)| run::browser_preview(&env, &store, &request));
+            (session, result)
+        })
+        .await?;
     service
-        .call(move |r| {
-            let actor = human(&session)?;
-            let mut env = r.env.reload()?;
-            env.actor = Some(actor.to_owned());
-            run::browser_preview(&env, &r.store, &request).map(Json)
+        .call(move |_| {
+            human(&session)?;
+            preview.map(Json)
         })
         .await
+}
+
+fn launch_source(session: &Session) -> Result<(Env, Store)> {
+    let actor = human(session)?;
+    let mut env = Env::installation(&crate::Global::default())?;
+    env.actor = Some(actor.to_owned());
+    let store = Store::open_read_only(&env.loc.home.db, env.installation_opts()?)?;
+    Ok((env, store))
 }
 
 fn prepare_gate(
@@ -201,24 +214,28 @@ async fn action(
     Json(op): Json<Action>,
 ) -> Result<Json<Value>, Failure> {
     let id = request_id(&headers)?;
-    // Resolver I/O must not stall the reader, worker polls or revocation. Keep
-    // the slot and drain guard with the blocking job even on client disconnect.
-    let (op, session, prepared) = if matches!(&op, Action::Wait(wait) if wait.gate.is_some()) {
-        let slot = service
-            .gate_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
-        let work = service.drain.job();
-        tokio::task::spawn_blocking(move || {
-            let _slot = slot;
-            let admission = work.with_launcher(|| prepare_gate(&op, &session));
-            (op, session, Some(admission))
-        })
-        .await
-        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?
-    } else {
-        (op, session, None)
+    // Only read-only preparation runs outside the reader. Keep reservation,
+    // dispatch and recording in one job, including on client disconnect.
+    let (op, session, prepared, launch) = match op {
+        Action::Launch(request) => {
+            service
+                .prepare(move || {
+                    let launch = launch_source(&session)
+                        .and_then(|(env, store)| run::browser_launch(&env, &store, &request));
+                    (Action::Launch(request), session, None, Some(launch))
+                })
+                .await?
+        }
+        Action::Wait(wait) if wait.gate.is_some() => {
+            service
+                .prepare(move || {
+                    let op = Action::Wait(wait);
+                    let admission = prepare_gate(&op, &session);
+                    (op, session, Some(admission), None)
+                })
+                .await?
+        }
+        _ => (op, session, None, None),
     };
     service
         .call(move |r| {
@@ -234,7 +251,7 @@ async fn action(
             // Reauthorize and check the submitted revision and prepared origin
             // under the write lock. A committed receipt still wins on replay.
             let (admission, opts) = match prepared {
-                Some(Ok((gate, opts))) => (Some(Ok(gate)), opts),
+                Some(Ok((gate, opts))) => (Some(gate.recheck(&env)), opts),
                 Some(Err(error)) => (Some(Err(error)), env.installation_opts()?),
                 None => (None, env.installation_opts()?),
             };
@@ -260,7 +277,13 @@ async fn action(
                 Outcome::Uncertain => Err(unknown()),
                 Outcome::Dispatch(()) => {
                     human(&session)?;
-                    let data = match dispatch(&env, writer, &op) {
+                    let dispatched = match (&op, launch) {
+                        (Action::Launch(request), Some(prepared)) => {
+                            prepared.and_then(|launch| launch.dispatch(&env, writer, request))
+                        }
+                        _ => dispatch(&env, writer, &op),
+                    };
+                    let data = match dispatched {
                         Ok(data) => data,
                         Err(Error::Coded(e))
                             if e.detail
@@ -292,7 +315,7 @@ async fn action(
 fn dispatch(env: &Env, store: &Store, op: &Action) -> Result<Value> {
     match op {
         Action::Wait(_) => unreachable!("database operation"),
-        Action::Launch(request) => run::browser_launch(env, store, request),
+        Action::Launch(_) => unreachable!("launch requires preparation"),
         Action::Resume {
             issue,
             run_id,

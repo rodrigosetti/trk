@@ -47,7 +47,7 @@ type Job = Box<dyn FnOnce(&mut Reader) + Send>;
 #[derive(Clone)]
 pub(super) struct Service {
     requests: mpsc::SyncSender<Job>,
-    gate_slots: Arc<tokio::sync::Semaphore>,
+    admission_slots: Arc<tokio::sync::Semaphore>,
     changes: watch::Sender<Option<String>>,
     pub(super) drain: Drain,
 }
@@ -115,7 +115,7 @@ pub(super) fn router(
     let service = Service {
         requests,
         // Bound concurrent browser admissions independently of the reader queue.
-        gate_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+        admission_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         changes,
         drain,
     };
@@ -290,6 +290,26 @@ impl Reader {
 }
 
 impl Service {
+    // Resolver I/O must not stall the reader, worker polls or revocation. Both
+    // guards belong to the blocking job, even if its HTTP client disconnects.
+    async fn prepare<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Failure> {
+        let slot = self
+            .admission_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
+        let work = self.drain.job();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            work.with_launcher(f)
+        })
+        .await
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
+    }
+
     async fn call<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Reader) -> Result<T> + Send + 'static,

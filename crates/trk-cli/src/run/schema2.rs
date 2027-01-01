@@ -301,7 +301,7 @@ struct Admission<'a> {
 #[derive(Clone, Copy)]
 struct Browser<'a> {
     destination: Option<&'a Destination>,
-    approval: Option<&'a str>,
+    approval: Option<(&'a str, &'a BrowserLaunch)>,
 }
 
 pub(crate) fn browser_preview(
@@ -316,16 +316,62 @@ pub(crate) fn browser_preview(
     .run(env, store, &request.issue, request.note.as_deref())
 }
 
+// Browser approval includes notes and dependencies, not just lifecycle changes.
+#[derive(PartialEq, serde::Serialize)]
+enum Revision {
+    Browser(String),
+    Lifecycle(i64),
+}
+
+/// A resolver result is valid only for this issue snapshot, including the
+/// absence of adopted work. Dispatch still recompiles under the current policy.
+pub(crate) struct BrowserLaunch {
+    revision: Revision,
+    binding: Option<WorkBinding>,
+}
+
 pub(crate) fn browser_launch(
     env: &Env,
     store: &trk_core::Store,
     request: &Launch,
-) -> Result<Value> {
-    Browser {
-        destination: Some(&request.destination),
-        approval: Some(&request.approval),
+) -> Result<BrowserLaunch> {
+    let id = &request.issue;
+    let (launch, issue) = store.read(Some(env.actor()?), |c| {
+        let issue = trk_app::detail(
+            c,
+            id,
+            With {
+                deps: true,
+                ..Default::default()
+            },
+        )?;
+        require_ready(&issue)?;
+        let revision = Revision::Browser(trk_app::issues::revision(c, &issue)?);
+        let binding = c.work_binding(id)?;
+        Ok((BrowserLaunch { revision, binding }, issue))
+    })?;
+    if let Some(binding) = &launch.binding {
+        let issue = json!(issue);
+        let selected = env.for_issue(&issue)?;
+        let env = selected.as_ref().unwrap_or(env);
+        crate::adopt::validate_launch(env, &issue, binding, false, None)?;
     }
-    .run(env, store, &request.issue, request.note.as_deref())
+    Ok(launch)
+}
+
+impl BrowserLaunch {
+    pub(crate) fn dispatch(
+        self,
+        env: &Env,
+        store: &trk_core::Store,
+        request: &Launch,
+    ) -> Result<Value> {
+        Browser {
+            destination: Some(&request.destination),
+            approval: Some((&request.approval, &self)),
+        }
+        .run(env, store, &request.issue, request.note.as_deref())
+    }
 }
 
 impl Browser<'_> {
@@ -376,7 +422,7 @@ fn stale_preview() -> Error {
 fn approval(
     env: &Env,
     uuid: &str,
-    revision: i64,
+    revision: &Revision,
     plan: &RunPlan,
     identity: &Value,
     launcher: &Launcher,
@@ -444,7 +490,7 @@ struct Proposal<'a> {
     id: &'a str,
     sponsor: &'a str,
     admission: Admission<'a>,
-    revision: i64,
+    revision: Revision,
     launch_id: Uuid,
     uuid: String,
     repository: Option<Repository>,
@@ -500,9 +546,12 @@ fn execute(
                 ..Default::default()
             },
         )?;
-        if browser.is_some() {
+        let revision = if browser.is_some() {
             require_ready(&issue)?;
-        }
+            Revision::Browser(trk_app::issues::revision(c, &issue)?)
+        } else {
+            Revision::Lifecycle(c.issue_revision(id)?)
+        };
         let binding = c.work_binding(id)?;
         let original = admission
             .replacement
@@ -525,14 +574,14 @@ fn execute(
         } else {
             None
         };
-        Ok((
-            json!(issue),
-            c.epics(false)?,
-            c.issue_revision(id)?,
-            binding,
-            branch,
-        ))
+        Ok((json!(issue), c.epics(false)?, revision, binding, branch))
     })?;
+    let approved = browser.and_then(|request| request.approval);
+    if let Some((_, resolved)) = approved
+        && (resolved.revision != revision || resolved.binding != binding)
+    {
+        return Err(stale_preview().with_issue(id));
+    }
     let repository = issue
         .get("repository")
         .filter(|v| !v.is_null())
@@ -550,9 +599,8 @@ fn execute(
     if let Some(binding) = &binding {
         issue["work_binding"] = json!(binding);
     }
-    let submitted = browser.and_then(|request| request.approval);
-    let launch_id = match submitted {
-        Some(token) => token
+    let launch_id = match approved {
+        Some((token, _)) => token
             .split_once(':')
             .and_then(|(id, _)| Uuid::parse_str(id).ok())
             .ok_or_else(stale_preview)?,
@@ -584,9 +632,11 @@ fn execute(
         binary: PathBuf::from(trk_bin()),
     };
     let mut prepared = proposal.compile(read_store, &mut issue, &epics)?;
-    if let Some(binding) = &proposal.binding {
+    if let Some(binding) = &proposal.binding
+        && approved.is_none()
+    {
         let delivered = match &proposal.admission.replacement {
-            Some(Replacement::Queue(_, context)) => *context,
+            Some(Replacement::Queue(_, delivery)) => *delivery,
             _ => None,
         };
         crate::adopt::validate_launch(
@@ -811,6 +861,9 @@ impl Proposal<'_> {
     }
 
     fn check_binding(&self, c: &trk_core::Ctx<'_>, plan: &RunPlan) -> Result<()> {
+        if let Revision::Browser(expected) = &self.revision {
+            trk_app::issues::checked_issue(c, self.id, expected)?;
+        }
         if c.work_binding(self.id)? != self.binding {
             return Err(Error::new(
                 Code::StaleIssue,
@@ -1029,7 +1082,7 @@ impl Proposal<'_> {
                     approval(
                         env,
                         &self.uuid,
-                        self.revision,
+                        &self.revision,
                         plan,
                         identity,
                         launcher,
@@ -1037,7 +1090,7 @@ impl Proposal<'_> {
                     )
                 })
                 .transpose()?;
-            if !args.dry_run && request.approval != token.as_deref() {
+            if !args.dry_run && request.approval.map(|(token, _)| token) != token.as_deref() {
                 return Err(stale_preview().with_issue(id));
             }
             if let Some(launcher) = selected.as_ref() {
@@ -1239,8 +1292,7 @@ impl Proposal<'_> {
         selected: Option<&Launcher>,
         snapshot: &Value,
     ) -> Result<(RunRecord, Option<WorkerAttempt>)> {
-        let (id, sponsor, revision, launch_id) =
-            (self.id, self.sponsor, self.revision, self.launch_id);
+        let (id, sponsor, launch_id) = (self.id, self.sponsor, self.launch_id);
         let (worker, selection_query) = (self.admission.worker, self.admission.selection_query);
         let reservation = self.reservation();
         let claim_opts = ClaimOpts {
@@ -1264,7 +1316,10 @@ impl Proposal<'_> {
             crate::query::revalidate(c, id, selection_query)?;
             self.check_binding(c, plan)?;
             let current = c.issue(id)?;
-            if current.state == State::Open && c.issue_revision(id)? != revision {
+            if let Revision::Lifecycle(revision) = self.revision
+                && current.state == State::Open
+                && c.issue_revision(id)? != revision
+            {
                 return Err(Error::new(
                     Code::InvalidState,
                     "issue changed while preparing the launch",

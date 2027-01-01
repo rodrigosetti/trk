@@ -684,10 +684,7 @@ fn standalone_chat_resume_preview_does_not_start_the_listener() {
     assert_eq!(status()["running"], false);
 }
 
-#[test]
-fn gate_resolution_leaves_dashboard_responsive_and_rechecks_the_wait_revision() {
-    let e = fixture();
-    let home = e.root.join("tracker");
+fn configure_ticket_gate(home: &std::path::Path) {
     let config = home.join("config.toml");
     let mut text = fs::read_to_string(&config).unwrap();
     text.push_str(
@@ -715,6 +712,13 @@ brokers."tickets:read".argv = ["./tickets", "observe"]
 "#,
     );
     fs::write(config, text).unwrap();
+}
+
+#[test]
+fn gate_resolution_leaves_dashboard_responsive_and_rechecks_the_wait_revision() {
+    let e = fixture();
+    let home = e.root.join("tracker");
+    configure_ticket_gate(&home);
     let handler = home.join("tickets");
     fs::write(
         &handler,
@@ -760,14 +764,22 @@ print(json.dumps(dict(protocol='resolve-v1', branch=r['branch'], base=r['base'],
     action(&e, &owner, &key(), &wait, 403);
     assert!(!resolving.exists());
     let id = key();
-    std::thread::scope(|scope| {
-        let pending = scope.spawn(|| action(&e, agent, &id, &wait, 409));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-        while !resolving.exists() {
-            assert!(!pending.is_finished() && std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(local(&e, "dashboard")["issues"][0]["id"], ISSUE);
+    let stale_submission = |request: &Value, code: &str, invalidate: &dyn Fn()| {
+        std::thread::scope(|scope| {
+            let pending = scope.spawn(|| action(&e, agent, &id, request, 409));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            while !resolving.exists() {
+                assert!(!pending.is_finished() && std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(local(&e, "dashboard")["issues"][0]["id"], ISSUE);
+            invalidate();
+            fs::write(home.join("continue"), "").unwrap();
+            assert_eq!(pending.join().unwrap()["error"]["code"], code);
+            fs::remove_file(&resolving).unwrap();
+        });
+    };
+    stale_submission(&wait, "stale_issue", &|| {
         operation(
             &e,
             &owner,
@@ -775,16 +787,107 @@ print(json.dumps(dict(protocol='resolve-v1', branch=r['branch'], base=r['base'],
             &json!({"note":{"issue":ISSUE,"body":"Reconsider this wait"}}),
             200,
         );
-        fs::write(home.join("continue"), "").unwrap();
-        assert_eq!(pending.join().unwrap()["error"]["code"], "stale_issue");
     });
     let issue = local(&e, "issues/00001");
     assert_eq!(issue["claim"]["run_id"], run["run_id"]);
     wait["wait"]["revision"] = issue["revision"].clone();
+    fs::remove_file(home.join("continue")).unwrap();
+    let config = home.join("config.toml");
+    let original = fs::read_to_string(&config).unwrap();
+    stale_submission(&wait, "stale_catalog", &|| {
+        fs::write(&config, original.replace("ticket_status", "revoked_policy")).unwrap();
+    });
+    assert_eq!(local(&e, "issues/00001")["claim"]["run_id"], run["run_id"]);
+    fs::write(&config, original).unwrap();
     action(&e, agent, &id, &wait, 200);
+    // Waiting revoked the delegated token. Only the authorized owner can
+    // replace the wait and replay that replacement after policy loss.
+    let replacement = key();
+    wait["wait"]["revision"] = local(&e, "issues/00001")["revision"].take();
+    wait["wait"]["reason"] = json!("Updated observation");
+    let receipt = action(&e, &owner, &replacement, &wait, 200);
+    fs::remove_file(home.join("tickets")).unwrap();
+    assert_eq!(action(&e, &owner, &replacement, &wait, 200), receipt);
     assert_eq!(
         local(&e, "issues/00001")["waiting"]["inputs"]["ticket"],
         "A"
+    );
+}
+
+#[test]
+fn adopted_launch_resolution_leaves_reader_responsive_and_rejects_stale_work() {
+    let e = fixture();
+    let home = e.root.join("tracker");
+    configure_ticket_gate(&home);
+    let handler = home.join("tickets");
+    fs::write(
+        &handler,
+        r"#!/usr/bin/env python3
+import json, pathlib, sys, time
+r = json.load(sys.stdin)
+assert sys.argv[1:] == ['inspect'] and r['operation'] == 'adopt'
+if pathlib.Path('pause').exists():
+    pathlib.Path('resolving').touch()
+    deadline = time.monotonic() + 7
+    while pathlib.Path('pause').exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+print(json.dumps(dict(protocol='resolve-v1', branch=r['branch'], base=r['base'],
+    source_repository='team/service', destination_repository='team/service', provider={})))
+",
+    )
+    .unwrap();
+    fs::set_permissions(handler, fs::Permissions::from_mode(0o755)).unwrap();
+    e.git(&e.root.join("primary"), &["branch", "existing"]);
+    e.trk(
+        &e.root,
+        &["adopt", ISSUE, "--branch", "existing", "--base", "main"],
+    );
+    let (_server, owner) = server(&e);
+    let preview = json!({"issue":ISSUE,"destination":{"profile":"tmux"}});
+    let approve = || {
+        let reviewed = post(&e, &owner, "run-preview", &preview, 200);
+        json!({"launch":{"issue":ISSUE,"destination":preview["destination"],
+            "approval":reviewed["approval"]}})
+    };
+    let pause = home.join("pause");
+    let resolving = home.join("resolving");
+    for launch in [false, true] {
+        let request = launch.then(approve);
+        fs::write(&pause, "").unwrap();
+        std::thread::scope(|scope| {
+            let pending = scope.spawn(|| match &request {
+                None => post(&e, &owner, "run-preview", &preview, 409),
+                Some(body) => action(&e, &owner, &key(), body, 409),
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            while !resolving.exists() {
+                assert!(!pending.is_finished() && std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(local(&e, "dashboard")["issues"][0]["id"], ISSUE);
+            operation(
+                &e,
+                &owner,
+                &key(),
+                &json!({"note":{"issue":ISSUE,"body":"Update while resolving"}}),
+                200,
+            );
+            fs::remove_file(&pause).unwrap();
+            assert_eq!(pending.join().unwrap()["error"]["code"], "stale_issue");
+        });
+        fs::remove_file(&resolving).unwrap();
+        assert_eq!(local(&e, "issues/00001")["state"], "open");
+        assert_eq!(runs(&e, &owner)["runs"], json!([]));
+        assert!(!e.root.join("starts").exists());
+    }
+    let launch = approve();
+    let id = key();
+    let receipt = action(&e, &owner, &id, &launch, 200);
+    assert_eq!(action(&e, &owner, &id, &launch, 200), receipt);
+    assert_eq!(
+        fs::read_to_string(e.root.join("starts")).unwrap(),
+        "start\n"
     );
 }
 

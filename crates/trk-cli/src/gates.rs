@@ -501,19 +501,59 @@ fn origin_changed(id: &str) -> Error {
 
 /// Prepared outside the write transaction; consumed only if its origin is still current.
 pub(crate) struct Admission {
-    issue: String,
-    revision: i64,
-    claim: Option<i64>,
+    origin: Origin,
     gate: GatedWait,
 }
 
 impl Admission {
-    pub(crate) fn write(self, c: &trk_core::Ctx<'_>, reason: &str) -> Result<()> {
-        let issue = c.show(&self.issue, With::default())?;
-        if c.issue_revision(&self.issue)? != self.revision
-            || originating_claim(c, &issue)?.map(|claim| claim.id) != self.claim
+    // After blocking resolution, rediscover from the same launch and a fresh
+    // catalog. Never call the provider again or substitute new execution pins.
+    // Keep this fallible preparation outside SQLite; a recorded receipt wins.
+    pub(crate) fn recheck(self, fresh: &Env) -> Result<Self> {
+        let (selected, current) = self.origin.environment(fresh)?;
+        let env = selected.as_ref().unwrap_or(fresh);
+        let discovery = discover_origin(env, &self.origin, self.origin.workflow(env)?)?;
+        let stale = || {
+            Error::new(
+                Code::StaleCatalog,
+                "gate policy changed during admission; rediscover the gate",
+            )
+        };
+        let gate = discovery.select(&self.gate.gate).map_err(|_| stale())?;
+        let context = &self.gate.context;
+        if context["workflow"] != discovery.workflow
+            || context["landing"].as_str() != discovery.landing.as_deref()
+            || gate.definition_fingerprint != self.gate.definition_fingerprint
+            || (self.gate.purpose == trk_core::waits::GatePurpose::Completion
+                && (context["verify"] != env.user.run.verify
+                    || context["base"].as_str()
+                        != self
+                            .origin
+                            .plan
+                            .as_ref()
+                            .and_then(|plan| plan["base"].as_str())
+                            .or(env.user.run.base.as_deref())
+                    || (!resolver::enabled(gate) && requires_resolver(current.as_ref(), gate)?)))
+            || pin_handler(
+                gate_definition(env, gate)?,
+                gate,
+                &env.loc.home.checks_dir().join("artifacts"),
+                false,
+            )? != self.gate.handler
         {
-            return Err(origin_changed(&self.issue));
+            return Err(stale());
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn write(self, c: &trk_core::Ctx<'_>, reason: &str) -> Result<()> {
+        let id = shown_id(&self.origin.issue)?;
+        let issue = c.show(id, With::default())?;
+        if c.issue_revision(id)? != self.origin.revision
+            || originating_claim(c, &issue)?.map(|claim| claim.id)
+                != self.origin.claim.map(|claim| claim.id)
+        {
+            return Err(origin_changed(id));
         }
         let context = &self.gate.context;
         if self.gate.purpose == trk_core::waits::GatePurpose::Completion
@@ -522,12 +562,12 @@ impl Admission {
                     != trk_core::repository::file_identity(Path::new(
                         context["worktree"]
                             .as_str()
-                            .ok_or_else(|| origin_changed(&self.issue))?,
+                            .ok_or_else(|| origin_changed(id))?,
                     ))?)
         {
-            return Err(origin_changed(&self.issue));
+            return Err(origin_changed(id));
         }
-        c.wait_gated(&self.issue, reason, self.gate)
+        c.wait_gated(id, reason, self.gate)
     }
 }
 
@@ -699,7 +739,6 @@ pub(crate) fn accept(
         );
         if context["head_oid"] != completion_head(&origin, path)?
             || context["worktree_identity"] != trk_core::repository::file_identity(path)?
-            || pin_handler(definition, selected, &artifacts, false)? != handler
         {
             return Err(origin_changed(id));
         }
@@ -747,15 +786,7 @@ pub(crate) fn accept(
         }),
     };
     gate.validate()?;
-    Ok((
-        Admission {
-            issue: discovery.issue,
-            revision: origin.revision,
-            claim: claim.as_ref().map(|claim| claim.id),
-            gate,
-        },
-        selected_env,
-    ))
+    Ok((Admission { origin, gate }, selected_env))
 }
 
 fn gate_context(

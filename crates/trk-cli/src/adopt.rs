@@ -155,12 +155,6 @@ fn resolve(
             "delivered":delivered
         }),
     )?;
-    if resolved.source_repository != resolved.destination_repository {
-        return Err(refusal(
-            "FORK_NOT_ALLOWED",
-            "adoption cannot expand repository authority",
-        ));
-    }
     if local.is_some_and(|requested| requested != resolved.branch)
         || resolved.target.is_some() != reference.is_some()
         || resolved.head_oid.is_some() != reference.is_some()
@@ -329,8 +323,8 @@ fn verify_checkout(
             plan.head
         }
         CheckoutCheck::Resume => workspace::resume(primary, path, &binding.branch, id, None)?,
-        CheckoutCheck::Delivered(accepted) => {
-            workspace::resume(primary, path, &binding.branch, id, Some(accepted))?
+        CheckoutCheck::Delivered(expected) => {
+            workspace::resume(primary, path, &binding.branch, id, Some(expected))?
         }
     };
     if file_identity(path)? != identity {
@@ -347,17 +341,15 @@ pub(crate) fn validate_launch(
     issue: &Value,
     binding: &WorkBinding,
     replacement: bool,
-    delivered: Option<&Value>,
+    delivered: Option<crate::check::Delivery<'_>>,
 ) -> Result<()> {
     let repo: Repository = serde_json::from_value(issue["repository"].clone())?;
-    // A receipt may allow a later provider head. Preserve the accepted local
-    // revision, not an arbitrary checkout or the original adoption-time head.
-    let check = if let Some(context) = delivered {
+    let check = if let Some(delivery) = delivered {
         let changed = || refusal("BINDING_CHANGED", "delivery does not identify this binding");
-        if context["work_binding"] != issue["work_binding"] {
+        if delivery.context["work_binding"] != issue["work_binding"] {
             return Err(changed());
         }
-        CheckoutCheck::Delivered(context["head_oid"].as_str().ok_or_else(changed)?)
+        CheckoutCheck::Delivered(delivery.checkout_head().ok_or_else(changed)?)
     } else if replacement {
         CheckoutCheck::Resume
     } else {

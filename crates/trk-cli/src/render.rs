@@ -1145,24 +1145,43 @@ fn markdown(md: &str, color: bool) -> String {
     skin.text(md, Some(width)).to_string()
 }
 
+// Keys and leaves can contain arbitrary provider data. Strip controls only
+// when displaying them, not in the recorded or machine-readable identity.
+fn display_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+        text.into()
+    } else {
+        trk_core::gate::sanitize_text(text).into()
+    }
+}
+
+fn display_cell(v: &Value) -> std::borrow::Cow<'_, str> {
+    match v {
+        Value::String(s) => display_text(s),
+        Value::Array(_) | Value::Object(_) => trk_core::gate::sanitize_text(&cell_text(v)).into(),
+        _ => cell_text(v).into(),
+    }
+}
+
 /// Indented key/value text for arbitrary JSON.
 pub(crate) fn kv(v: &Value, indent: usize) -> String {
     let pad = " ".repeat(indent);
     match v {
         Value::Object(m) => {
             let mut s = String::new();
-            for (k, x) in m {
-                match x {
-                    Value::Null if k == "repository" => {
-                        let _ = writeln!(s, "{pad}{k}: No repository");
+            for (key, value) in m {
+                let label = display_text(key);
+                match value {
+                    Value::Null if key == "repository" => {
+                        let _ = writeln!(s, "{pad}{label}: No repository");
                     }
-                    Value::Object(o) if !o.is_empty() => {
-                        let _ = write!(s, "{pad}{k}:\n{}", kv(x, indent + 2));
+                    Value::Object(fields) if !fields.is_empty() => {
+                        let _ = write!(s, "{pad}{label}:\n{}", kv(value, indent + 2));
                     }
-                    Value::Array(a) if a.iter().any(Value::is_object) => {
-                        let _ = writeln!(s, "{pad}{k}:");
-                        for y in a {
-                            let inner = kv(y, indent + 4);
+                    Value::Array(items) if items.iter().any(Value::is_object) => {
+                        let _ = writeln!(s, "{pad}{label}:");
+                        for item in items {
+                            let inner = kv(item, indent + 4);
                             let _ = writeln!(
                                 s,
                                 "{pad}  - {}",
@@ -1174,7 +1193,7 @@ pub(crate) fn kv(v: &Value, indent: usize) -> String {
                         }
                     }
                     _ => {
-                        let _ = writeln!(s, "{pad}{k}: {}", cell_text(x));
+                        let _ = writeln!(s, "{pad}{label}: {}", display_cell(value));
                     }
                 }
             }
@@ -1187,6 +1206,6 @@ pub(crate) fn kv(v: &Value, indent: usize) -> String {
             }
             s
         }
-        other => format!("{pad}{}\n", cell_text(other)),
+        other => format!("{pad}{}\n", display_cell(other)),
     }
 }

@@ -434,9 +434,11 @@ On an `adopt` request, `delivered: true` indicates a replacement launch
 following a satisfied **completion** gate with `on_pass = "wake"` and a
 validated receipt for this binding. The resolver may then accept the same
 delivered target, never a replacement target. trk requires the original
-workspace at the accepted local commit even when the completion policy
-allows a later upstream head. Ordinary adoption and launch, prerequisite
-wakes and repair attempts do not receive this exception.
+workspace at the accepted local commit even when a read-only observation
+allows a later upstream head. For local integration the verified, published
+commit attested by the broker replaces that checkout commit. Ordinary
+adoption and launch, prerequisite wakes and repair attempts do not receive
+this exception.
 
 The handler reads one JSON object from stdin with `protocol: "resolve-v1"`,
 `operation`, `issue`, `primary_worktree`, `worktree`, `branch`, `base`,
@@ -465,6 +467,10 @@ validation as wait submission applies, including UTC normalization for instant
 inputs. Labels and observed state are not part of target identity. A returned
 `link_host` may narrow the configured allowlist. `provider`, `target`,
 `source_repository` and `destination_repository` are pinned in accepted context.
+The resolver must authorize the source/destination pair against the selected
+repository and policy. The identities may differ, for example for separate
+build and delivery repositories. The standard GitHub resolver rejects forks.
+Neither identity redirects the local checkout.
 For a refusal return `{"protocol":"resolve-v1","error":{"reason":"NOT_OPEN",
 "message":"Target is closed","hint":"Inspect the selected target."}}`; optional
 `details` is an object. Nonzero exits, malformed replies and timeouts fail closed.

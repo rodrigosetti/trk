@@ -11,6 +11,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "adoption/local.rs"]
+mod local;
 #[path = "adoption/preparation.rs"]
 mod preparation;
 mod support;
@@ -126,11 +128,14 @@ print((root / 'response').read_text())
         .unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {
+        self.output(args, "json")
+    }
+    fn output(&self, args: &[&str], format: &str) -> Command {
         let mut c = Command::new(assert_cmd::cargo::cargo_bin("trk"));
         let root = self.dir.path();
         self.dir
             .bind(&mut c)
-            .arg("--json")
+            .args(["--format", format])
             .args(args)
             .current_dir(root)
             .env("TRK_HOME", root.join("tracker"))
@@ -300,8 +305,8 @@ fn preview_adopt_launch_and_observe_exact_pr_without_rewriting_the_old_run() {
     );
 }
 
-fn gone_session() -> Fixture {
-    let f = Fixture::new("github");
+fn gone_session(composition: &str) -> Fixture {
+    let f = Fixture::new(composition);
     let path = f.dir.path().join("tracker/config.toml");
     let mut config = fs::read_to_string(&path).unwrap();
     config.push_str(
@@ -356,7 +361,7 @@ gate = "gates.invalid"
 
 #[test]
 fn prerequisite_replacement_keeps_dirty_unpushed_work_even_if_the_remote_advanced() {
-    let f = gone_session();
+    let f = gone_session("github");
     let binding = f.ok(&f.adopt())["binding"].clone();
     let launch = f.ok(&["run", &f.id, "--full"]);
     let path = binding["worktree"].as_str().unwrap();
@@ -403,7 +408,7 @@ fn prerequisite_replacement_keeps_dirty_unpushed_work_even_if_the_remote_advance
 
 #[test]
 fn delivered_target_allows_only_the_receipted_replacement_on_the_accepted_checkout() {
-    let f = gone_session();
+    let f = gone_session("github");
     let binding = f.ok(&f.adopt())["binding"].clone();
     let mut merged = f.pr.clone();
     merged["state"] = json!("MERGED");
@@ -467,6 +472,7 @@ completion_policy = "ticket_status"
 permissions = ["tickets:read"]
 parameters.ticket = { type = "string", required = true, description = "Ticket key" }
 parameters.since = { type = "instant", required = true, description = "Ticket creation time" }
+parameters.tag = { type = "string", required = true, description = "Tag" }
 display = { fields = [], link_hosts = [] }
 receipt = { bindings = ["wait_id","revision","repository","base","head"], evidence = { shipped = "string" }, attestations = ["tickets:read"] }
 [gates.ship.handler]
@@ -482,6 +488,7 @@ brokers."tickets:read".argv = ["./tickets", "observe"]
 import json, os, pathlib, subprocess, sys
 p = pathlib.Path
 r = json.load(sys.stdin)
+provider = {'space':'tea', 'nested':[{'\x1b[31mzone\x1b[0m':'west\u202e\x1b]0;spoof\x07'}]}
 if sys.argv[1:] == ['inspect']:
     assert not any(k.startswith('TRK_') for k in os.environ)
     assert r['protocol'] == 'resolve-v1' and r['reference'] == 'ticket:tea'
@@ -492,14 +499,15 @@ if sys.argv[1:] == ['inspect']:
         sys.exit()
     head = subprocess.check_output(['git', '-C', r['primary_worktree'], 'rev-parse', 'feature/existing'], text=True).strip()
     print(json.dumps(dict(protocol='resolve-v1', branch='feature/existing', base='main',
-        source_repository='team/service', destination_repository='team/service',
-        provider={'space':'tea'}, head_oid=head, target=dict(id='ref-7', reference='ticket:tea',
+        source_repository='team/service', destination_repository='other' if p('drift').exists() else 'team/delivery',
+        provider=provider, head_oid=head, target=dict(id='ref-7', reference='ticket:tea',
         label='Renamed' if updated else 'Ticket A', state='ready' if updated else 'reviewing',
-        inputs={'ticket':'A', 'since':'2027-01-01T01:00:00+01:00'}))))
+        inputs={'ticket':'A', 'since':'2027-01-01T01:00:00+01:00', 'tag':'hot\u202e\x1b]0;spoof\x07'}))))
 else:
     c, ex = r['context'], r['execution']
-    assert c['target']['id'] == 'ref-7' and c['provider'] == {'space':'tea'}
-    assert r['inputs'] == {'ticket':'A', 'since':'2027-01-01T00:00:00Z'} and c['completion_policy'] == 'ticket_status'
+    assert c['target']['id'] == 'ref-7' and c['provider'] == provider
+    assert (c['source_repository'], c['destination_repository']) == ('team/service', 'team/delivery')
+    assert r['inputs'] == {'ticket':'A', 'since':'2027-01-01T00:00:00Z', 'tag':'hot\u202e\x1b]0;spoof\x07'} and c['completion_policy'] == 'ticket_status'
     if sys.argv[1:] == ['observe']:
         b = dict(wait_id=ex['wait_id'], revision=ex['revision'], repository=c['repository'], base=c['base'], head=c['head'])
         print(json.dumps(dict(bindings=b, evidence={'shipped':'A'})))
@@ -521,9 +529,25 @@ else:
     assert!(f.show().get("work_binding").is_none());
     fs::remove_file(&reply).unwrap();
     let binding = f.ok(&adopt)["binding"].clone();
+    assert_eq!(binding["source_repository"], "team/service");
+    assert_eq!(binding["destination_repository"], "team/delivery");
+    assert_eq!(
+        binding["provider"]["nested"][0]["\x1b[31mzone\x1b[0m"],
+        "west\u{202e}\x1b]0;spoof\x07"
+    );
+    let pretty = f.output(&["show", &f.id], "pretty").output().unwrap();
+    assert!(pretty.status.success());
+    let text = String::from_utf8(pretty.stdout).unwrap();
+    assert!(
+        text.contains("zone: west")
+            && text.contains("tag: hot")
+            && !text.contains("spoof")
+            && !text.contains('\u{202e}'),
+        "{text}"
+    );
     assert_eq!(
         binding["target"]["inputs"],
-        json!({"ticket":"A","since":"2027-01-01T00:00:00Z"})
+        json!({"ticket":"A","since":"2027-01-01T00:00:00Z","tag":"hot\u{202e}\x1b]0;spoof\x07"})
     );
     fs::write(root.join("updated"), "").unwrap();
     assert_eq!(f.ok(&adopt)["action"], "unchanged");
@@ -545,6 +569,12 @@ else:
     let wait = ["wait", &f.id, "--gate", "ship", "--reason", "observe"];
     f.session(&run, &wait, false);
     fs::remove_file(reply).unwrap();
+    fs::write(root.join("drift"), "").unwrap();
+    assert_eq!(
+        f.session(&run, &wait, false)["reason"],
+        "TARGET_IDENTITY_MISMATCH"
+    );
+    fs::remove_file(root.join("drift")).unwrap();
     let mut wrong = wait.to_vec();
     wrong.extend(["--param", r#"ticket="B""#]);
     let rejected = f.session(&run, &wrong, false);

@@ -330,7 +330,10 @@ enum Replacement<'a> {
         wait_id: &'a str,
         revision: i64,
     },
-    Queue(trk_core::ops::GateReplacement<'a>, Option<&'a Value>),
+    Queue(
+        trk_core::ops::GateReplacement<'a>,
+        Option<crate::check::Delivery<'a>>,
+    ),
 }
 
 impl Replacement<'_> {
@@ -1547,7 +1550,7 @@ pub(crate) fn replace_gate_session(
     store: &trk_core::Store,
     request: &trk_core::ops::GateReplacement<'_>,
     message: &str,
-    delivered: Option<&Value>,
+    delivered: Option<crate::check::Delivery<'_>>,
 ) -> Result<Value> {
     let previous = request.previous;
     let id = previous.issue_id.as_str();
