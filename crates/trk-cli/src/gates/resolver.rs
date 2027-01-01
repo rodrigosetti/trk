@@ -166,6 +166,22 @@ pub(crate) fn adopt(env: &Env, gate: &DiscoveredGate, mut request: Value) -> Res
     Ok(result)
 }
 
+/// Re-read the selected executable without executing it. Embedded assets
+/// are pinned in a private directory, just as in read-only adoption.
+pub(crate) fn recheck_pin(env: &Env, gate: &DiscoveredGate, expected: Option<&str>) -> Result<()> {
+    if !enabled(gate) && expected.is_none() {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let handler = pin_handler(gate_definition(env, gate)?, gate, temp.path(), true)?;
+    if !enabled(gate) || handler["pin"]["sha256"].as_str() != expected {
+        return Err(admission_error(
+            "adopted resolver changed; restore the bound executable",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn admit(
     env: &Env,
     gate: &DiscoveredGate,

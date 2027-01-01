@@ -322,9 +322,11 @@ fn verify_checkout(
             }
             plan.head
         }
-        CheckoutCheck::Resume => workspace::resume(primary, path, &binding.branch, id, None)?,
+        CheckoutCheck::Resume => {
+            workspace::recheck(primary, path, &binding.branch, id, None, false)?
+        }
         CheckoutCheck::Delivered(expected) => {
-            workspace::resume(primary, path, &binding.branch, id, Some(expected))?
+            workspace::recheck(primary, path, &binding.branch, id, Some(expected), false)?
         }
     };
     if file_identity(path)? != identity {
@@ -342,7 +344,7 @@ pub(crate) fn validate_launch(
     binding: &WorkBinding,
     replacement: bool,
     delivered: Option<crate::check::Delivery<'_>>,
-) -> Result<()> {
+) -> Result<String> {
     let repo: Repository = serde_json::from_value(issue["repository"].clone())?;
     let check = if let Some(delivery) = delivered {
         let changed = || refusal("BINDING_CHANGED", "delivery does not identify this binding");
@@ -355,7 +357,38 @@ pub(crate) fn validate_launch(
     } else {
         CheckoutCheck::Prepare
     };
-    verify_checkout(env, issue, &repo, binding, check).map(drop)
+    verify_checkout(env, issue, &repo, binding, check)
+}
+
+/// The browser reader must not call the provider. Verify the local inputs
+/// to the completed resolution after launcher probes and before claiming.
+pub(crate) fn recheck_launch(
+    env: &Env,
+    repo: &Repository,
+    discovery: &gate_discovery::GateDiscovery,
+    binding: &WorkBinding,
+    head: &str,
+) -> Result<()> {
+    let path = Path::new(&binding.worktree);
+    let gate = discovery
+        .gates
+        .iter()
+        .find(|gate| {
+            gate.purpose == GatePurpose::Completion && gate.definition_fingerprint == binding.policy
+        })
+        .ok_or_else(|| policy_error("the adopted landing policy has changed"))?;
+    if file_identity(path)? != binding.worktree_identity {
+        return Err(refusal("WORKTREE_CHANGED", "adopted worktree was replaced"));
+    }
+    workspace::recheck(
+        Path::new(&repo.checkout.primary_root),
+        path,
+        &binding.branch,
+        &discovery.issue,
+        Some(head),
+        true,
+    )?;
+    gates::resolver::recheck_pin(env, gate, binding.resolver_digest.as_deref())
 }
 
 fn apply_lock(env: &Env) -> Result<File> {

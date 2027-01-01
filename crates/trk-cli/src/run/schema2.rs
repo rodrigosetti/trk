@@ -327,7 +327,9 @@ enum Revision {
 /// absence of adopted work. Dispatch still recompiles under the current policy.
 pub(crate) struct BrowserLaunch {
     revision: Revision,
-    binding: Option<WorkBinding>,
+    // The binding pins directory identity and resolver bytes. Its original
+    // observed_head is historical; carry the head actually validated now.
+    adopted: Option<(WorkBinding, String)>,
 }
 
 pub(crate) fn browser_launch(
@@ -336,7 +338,7 @@ pub(crate) fn browser_launch(
     request: &Launch,
 ) -> Result<BrowserLaunch> {
     let id = &request.issue;
-    let (launch, issue) = store.read(Some(env.actor()?), |c| {
+    let (revision, binding, issue) = store.read(Some(env.actor()?), |c| {
         let issue = trk_app::detail(
             c,
             id,
@@ -348,15 +350,18 @@ pub(crate) fn browser_launch(
         require_ready(&issue)?;
         let revision = Revision::Browser(trk_app::issues::revision(c, &issue)?);
         let binding = c.work_binding(id)?;
-        Ok((BrowserLaunch { revision, binding }, issue))
+        Ok((revision, binding, issue))
     })?;
-    if let Some(binding) = &launch.binding {
+    let adopted = if let Some(binding) = binding {
         let issue = json!(issue);
         let selected = env.for_issue(&issue)?;
         let env = selected.as_ref().unwrap_or(env);
-        crate::adopt::validate_launch(env, &issue, binding, false, None)?;
-    }
-    Ok(launch)
+        let head = crate::adopt::validate_launch(env, &issue, &binding, false, None)?;
+        Some((binding, head))
+    } else {
+        None
+    };
+    Ok(BrowserLaunch { revision, adopted })
 }
 
 impl BrowserLaunch {
@@ -578,7 +583,8 @@ fn execute(
     })?;
     let approved = browser.and_then(|request| request.approval);
     if let Some((_, resolved)) = approved
-        && (resolved.revision != revision || resolved.binding != binding)
+        && (resolved.revision != revision
+            || resolved.adopted.as_ref().map(|(binding, _)| binding) != binding.as_ref())
     {
         return Err(stale_preview().with_issue(id));
     }
@@ -1311,6 +1317,18 @@ impl Proposal<'_> {
             force: false,
             on_behalf_of: Some(sponsor.to_owned()),
         };
+        if let Some((_, launch)) = self.admission.browser.and_then(|browser| browser.approval)
+            && let Some((binding, head)) = &launch.adopted
+        {
+            crate::adopt::recheck_launch(
+                self.env,
+                self.repository.as_ref().ok_or_else(stale_preview)?,
+                &plan.gates,
+                binding,
+                head,
+            )
+            .map_err(|_| stale_preview().with_issue(id))?;
+        }
         let mut attempt = None;
         let run = store.write(actor, false, |c| {
             crate::query::revalidate(c, id, selection_query)?;

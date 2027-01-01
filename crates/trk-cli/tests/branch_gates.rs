@@ -343,6 +343,84 @@ gate = 'gates.enterprise'
 }
 
 #[test]
+fn manual_completion_uses_the_inferred_base_through_final_admission() {
+    let f = Fixture::new("local", "");
+    let config = f.dir.path().join(".trk/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(config, text.replace("base = 'main'\n", "")).unwrap();
+    for expected in ["main", "integration"] {
+        if expected == "integration" {
+            f.git(
+                f.dir.path(),
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/integration",
+                ],
+            );
+        }
+        let wait = f.accept();
+        assert_eq!(wait["waiting"]["context"]["base"], expected);
+    }
+}
+
+#[test]
+fn final_completion_admission_refuses_drift_after_the_first_head_read() {
+    for drift in ["commit", "branch", "dirty"] {
+        let f = Fixture::new("local", "");
+        let bin = f.dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = bin.join("git");
+        // Return the real result of the first checkout inspection, then
+        // change only Git state, not the claim or the directory identity.
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+set -eu
+marker=$(dirname "$0")/drift
+case "$*" in
+  *"rev-parse --verify HEAD^{commit}")
+    if [ -f "$marker" ]; then
+        /usr/bin/git "$@"
+        mode=$(cat "$marker")
+        rm "$marker"
+        case "$mode" in
+          commit) /usr/bin/git commit -q --allow-empty -m advanced ;;
+          branch) /usr/bin/git switch -q -c changed ;;
+          dirty) echo modified >> issue ;;
+        esac
+        exit 0
+    fi ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(bin.join("drift"), drift).unwrap();
+        let output = f
+            .command()
+            .args([
+                "wait",
+                &f.id,
+                "--gate",
+                "local-merged",
+                "--reason",
+                "land",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!bin.join("drift").exists(), "{drift}: {result}");
+        assert!(!output.status.success(), "{drift}: {result}");
+        let issue = f.ok(&["show", &f.id]);
+        assert_eq!(issue["claim"]["actor"], ACTOR, "{drift}: {result}");
+        assert!(issue["waiting"].is_null());
+    }
+}
+
+#[test]
 fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt() {
     let f = Fixture::new("local", "test -f issue && test -f base");
     let head = f.git(&f.worktree, &["rev-parse", "HEAD"]);

@@ -892,6 +892,67 @@ print(json.dumps(dict(protocol='resolve-v1', branch=r['branch'], base=r['base'],
 }
 
 #[test]
+fn browser_launch_rechecks_the_resolved_checkout_and_executable_after_probes() {
+    let e = fixture();
+    let home = e.root.join("tracker");
+    configure_ticket_gate(&home);
+    let handler = home.join("tickets");
+    let script = r"#!/usr/bin/env python3
+import json, pathlib, subprocess, sys
+r = json.load(sys.stdin)
+assert r['operation'] == 'adopt' and r['reference'] == 'ticket:A'
+with pathlib.Path('lookups').open('a') as log: log.write('lookup\n')
+head = subprocess.check_output(['git', '-C', r['primary_worktree'], 'rev-parse', 'existing'], text=True).strip()
+print(json.dumps(dict(protocol='resolve-v1', branch='existing', base='main', head_oid=head,
+    source_repository='team/service', destination_repository='team/delivery', provider={},
+    target=dict(id='A', reference='ticket:A', label='Ticket A', state='ready', inputs={'ticket':'A'}))))
+";
+    fs::write(&handler, script).unwrap();
+    fs::set_permissions(&handler, fs::Permissions::from_mode(0o755)).unwrap();
+    e.git(&e.root.join("primary"), &["branch", "existing"]);
+    let adoption = e.trk(&e.root, &["adopt", ISSUE, "--target", "ticket:A"]);
+    let worktree = Path::new(adoption["binding"]["worktree"].as_str().unwrap());
+    let probe = e.root.join("tools/tmux");
+    // The approved availability probe runs after background resolution but
+    // before the claim. Mutate one local input at that exact boundary.
+    let original = fs::read_to_string(&probe).unwrap();
+    fs::write(&probe, original.replace("-V) echo fixture ;;", r#"-V)
+    path=$(cat path)
+    case $(cat drift) in
+      dirty) touch "$path/untracked" ;;
+      commit) git -C "$path" -c user.name=Fixture -c user.email=fixture@example.com commit -q --allow-empty -m advanced ;;
+      resolver) echo '# changed' >> tracker/tickets ;;
+      replace) mv "$path" "$path.old"; cp -R "$path.old" "$path" ;;
+    esac
+    echo fixture ;;"#)).unwrap();
+    fs::write(e.root.join("path"), worktree.to_str().unwrap()).unwrap();
+    let (_server, owner) = server(&e);
+    let request = json!({"issue":ISSUE,"destination":{"profile":"tmux"}});
+    for drift in ["dirty", "commit", "resolver", "replace"] {
+        let preview = post(&e, &owner, "run-preview", &request, 200);
+        let launch = json!({"launch":{"issue":ISSUE,"destination":request["destination"],"approval":preview["approval"]}});
+        fs::write(e.root.join("drift"), drift).unwrap();
+        fs::write(home.join("lookups"), "").unwrap();
+        let error = action(&e, &owner, &key(), &launch, 409);
+        assert_eq!(error["error"]["code"], "stale_issue", "{drift}: {error}");
+        assert_eq!(
+            fs::read_to_string(home.join("lookups")).unwrap(),
+            "lookup\n"
+        );
+        assert_eq!(local(&e, "issues/00001")["state"], "open");
+        assert_eq!(runs(&e, &owner)["runs"], json!([]));
+        assert!(!e.root.join("starts").exists());
+        match drift {
+            "dirty" => fs::remove_file(worktree.join("untracked")).unwrap(),
+            "resolver" => fs::write(&handler, script).unwrap(),
+            // The next resolution must validate the new commit, not the
+            // historical adoption head. Leave the replacement case last.
+            _ => {}
+        }
+    }
+}
+
+#[test]
 fn wait_is_generation_bound_and_only_a_human_may_resume_the_exact_accepted_wait() {
     let e = fixture();
     let (_server, owner) = server(&e);

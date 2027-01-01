@@ -192,6 +192,19 @@ impl Origin {
         })
     }
 
+    fn workspace(&self, env: &Env, worktree: Option<&Path>) -> GateWorkspace {
+        workspace(
+            self.issue["repository"]["git_common_dir"].as_str(),
+            worktree,
+            self.plan
+                .as_ref()
+                .and_then(|plan| plan["base"].as_str())
+                .map(str::to_owned)
+                .or_else(|| env.user.run.base.clone()),
+            &self.branch,
+        )
+    }
+
     // Only the originating launch, never a later issue binding, supplies
     // defaults or workspace and delivery authority for a live session.
     fn binding(&self) -> &Value {
@@ -357,16 +370,7 @@ fn discover_origin(
         }
         return Ok(discovery);
     };
-    let base = plan["base"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| env.user.run.base.clone());
-    let workspace = workspace(
-        issue["repository"]["git_common_dir"].as_str(),
-        worktree.map(Path::new),
-        base,
-        &origin.branch,
-    );
+    let workspace = origin.workspace(env, worktree.map(Path::new));
     let mut discovery = discover_plan(env, id, plan, definition, &workspace)?;
     show_bound_inputs(&mut discovery, origin.binding())?;
     Ok(discovery)
@@ -529,10 +533,9 @@ impl Admission {
                     || context["base"].as_str()
                         != self
                             .origin
-                            .plan
-                            .as_ref()
-                            .and_then(|plan| plan["base"].as_str())
-                            .or(env.user.run.base.as_deref())
+                            .workspace(env, context["worktree"].as_str().map(Path::new))
+                            .base
+                            .as_deref()
                     || (!resolver::enabled(gate) && requires_resolver(current.as_ref(), gate)?)))
             || pin_handler(
                 gate_definition(env, gate)?,
@@ -551,21 +554,25 @@ impl Admission {
         let issue = c.show(id, With::default())?;
         if c.issue_revision(id)? != self.origin.revision
             || originating_claim(c, &issue)?.map(|claim| claim.id)
-                != self.origin.claim.map(|claim| claim.id)
+                != self.origin.claim.as_ref().map(|claim| claim.id)
         {
             return Err(origin_changed(id));
         }
         let context = &self.gate.context;
-        if self.gate.purpose == trk_core::waits::GatePurpose::Completion
-            && (issue["work_binding"] != context["work_binding"]
-                || context["worktree_identity"]
-                    != trk_core::repository::file_identity(Path::new(
-                        context["worktree"]
-                            .as_str()
-                            .ok_or_else(|| origin_changed(id))?,
-                    ))?)
-        {
-            return Err(origin_changed(id));
+        if self.gate.purpose == trk_core::waits::GatePurpose::Completion {
+            // The checkout may have changed while resolution or the writer
+            // was queued. Recheck only local state, never replay the resolver.
+            let path = Path::new(
+                context["worktree"]
+                    .as_str()
+                    .ok_or_else(|| origin_changed(id))?,
+            );
+            if issue["work_binding"] != context["work_binding"]
+                || context["worktree_identity"] != trk_core::repository::file_identity(path)?
+                || context["head_oid"] != completion_head(&self.origin, path)?
+            {
+                return Err(origin_changed(id));
+            }
         }
         c.wait_gated(id, reason, self.gate)
     }
@@ -732,16 +739,6 @@ pub(crate) fn accept(
         if let Some(host) = resolver::admit(env, selected, &handler, &mut context, &inputs)? {
             display.link_hosts = vec![host];
         }
-        let path = Path::new(
-            context["worktree"]
-                .as_str()
-                .ok_or_else(|| origin_changed(id))?,
-        );
-        if context["head_oid"] != completion_head(&origin, path)?
-            || context["worktree_identity"] != trk_core::repository::file_identity(path)?
-        {
-            return Err(origin_changed(id));
-        }
     } else if selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion
         && (origin.binding()["resolver_digest"].is_string()
             || requires_resolver(current.as_ref(), selected)?)
@@ -811,19 +808,9 @@ fn gate_context(
         .and_then(|claim| claim.worktree.as_deref())
         .map(Path::new)
         .or(default_worktree.as_deref());
-    let base = plan
-        .as_ref()
-        .and_then(|plan| plan["base"].as_str())
-        .map(str::to_owned)
-        .or_else(|| env.user.run.base.clone());
     let repository = &issue["repository"];
     let worktree = worktree.filter(|_| !repository.is_null());
-    let workspace = workspace(
-        repository["git_common_dir"].as_str(),
-        worktree,
-        base,
-        &origin.branch,
-    );
+    let workspace = origin.workspace(env, worktree);
     if workspace.repository.is_some()
         && workspace.repository.as_deref() != repository["git_common_dir"].as_str()
     {
@@ -975,10 +962,13 @@ fn check_binding(
 
 fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     let output = std::process::Command::new("git")
+        .args(["--no-replace-objects", "-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(cwd)
         .env_clear()
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .envs(std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")))
         .output()?;
     if !output.status.success() {

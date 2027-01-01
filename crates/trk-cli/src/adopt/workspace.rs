@@ -288,14 +288,15 @@ fn source(primary: &Path, branch: &str, target_head: Option<&str>) -> Result<Pla
     })
 }
 
-/// A replacement continues the original session's local work. No fetch,
-/// checkout creation or reconciliation with the remote head is permitted.
-pub(super) fn resume(
+/// Local checks only: never fetch or create a checkout during dispatch.
+/// Only a replacement continuing the original session may keep dirty work.
+pub(super) fn recheck(
     primary: &Path,
     target: &Path,
     branch: &str,
     id: &str,
-    delivered_head: Option<&str>,
+    expected_head: Option<&str>,
+    require_clean: bool,
 ) -> Result<String> {
     if !workspace_exists(primary, target)? {
         return Err(Error::new(
@@ -304,9 +305,13 @@ pub(super) fn resume(
         ));
     }
     verify_linked_worktree(primary, target, id, branch)?;
-    require_index(target)?;
+    if require_clean {
+        require_checkout(target)?;
+    } else {
+        require_index(target)?;
+    }
     let head = source(primary, branch, None)?.head;
-    if let Some(accepted) = delivered_head {
+    if let Some(accepted) = expected_head {
         check_head(branch, &head, accepted)?;
     }
     Ok(head)
