@@ -1,4 +1,6 @@
 //! Adoption changes future routing only. No claim, session or receipt is copied.
+use std::path::Path;
+
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -45,6 +47,10 @@ pub struct AdoptionPreparation {
     pub worktree: String,
     pub actor: String,
     pub at: String,
+}
+
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }
 
 fn conflict(message: &str) -> Error {
@@ -110,12 +116,77 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    pub(crate) fn check_adopted_path(&self, id: &str, path: &str) -> Result<()> {
-        if self.conn.prepare_cached(
-            "SELECT 1 FROM work_binding WHERE issue_id<>?1 AND json_extract(record,'$.worktree')=?2
-             UNION ALL SELECT 1 FROM adoption_intent WHERE issue_id<>?1 AND worktree=?2"
-        )?.exists(params![id, path])? {
-            return Err(Error::new(Code::Busy, "worktree reserved by another issue's adoption"));
+    // Preparation and binding paths are canonical at reservation. Protect those
+    // recorded names even if an old checkout disappears or is replaced.
+    fn check_adopted_path(&self, id: &str, path: &Path) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT issue_id, json_extract(record,'$.worktree') FROM work_binding WHERE issue_id<>?1
+             UNION ALL SELECT issue_id, worktree FROM adoption_intent WHERE issue_id<>?1",
+        )?;
+        let mut rows = stmt.query([id])?;
+        while let Some(row) = rows.next()? {
+            let reserved = row
+                .get_ref(1)?
+                .as_str()
+                .map_err(|_| Error::new(Code::DbCorrupt, "missing reserved adoption workspace"))?;
+            if overlaps(path, Path::new(reserved)) {
+                return Err(Error::new(
+                    Code::Busy,
+                    "worktree reserved by another issue's adoption",
+                )
+                .with_detail("owner", row.get::<_, String>(0)?)
+                .with_detail("worktree", reserved)
+                .with_hint("choose a worktree outside the reserved checkout and its parents"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_claim_resources(
+        &self,
+        id: &str,
+        worktree: Option<&str>,
+        terminal: Option<&str>,
+    ) -> Result<()> {
+        if let Some(path) = worktree {
+            self.check_adopted_path(id, &crate::repository::worktree_path(Path::new(path))?)?;
+        }
+        self.check_gc_overlap(worktree, terminal)
+    }
+
+    /// Check both directions of workspace ownership for preview and again
+    /// under the write lock at reservation and publication.
+    ///
+    /// # Errors
+    /// Rejects an overlap with another issue's adopted work or active claim.
+    pub fn check_adoption_workspace(&self, id: &str, path: &Path) -> Result<()> {
+        let target = crate::repository::worktree_path(path)?;
+        if self.has_bindings()? {
+            self.check_adopted_path(id, &target)?;
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT issue_id, worktree FROM claim WHERE issue_id<>?1
+             AND released_at IS NULL AND worktree IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([id])?;
+        while let Some(row) = rows.next()? {
+            let claimed = row
+                .get_ref(1)?
+                .as_str()
+                .map_err(|_| Error::new(Code::DbCorrupt, "invalid claim workspace"))?;
+            let path = Path::new(claimed);
+            let message = if overlaps(&target, path) {
+                "workspace was claimed by another issue"
+            } else {
+                match crate::repository::worktree_path(path) {
+                    Ok(resolved) if !overlaps(&target, &resolved) => continue,
+                    Ok(_) => "workspace was claimed by another issue",
+                    Err(_) => "cannot establish the location of another issue's claimed workspace",
+                }
+            };
+            return Err(conflict(message)
+                .with_detail("owner", row.get::<_, String>(0)?)
+                .with_detail("worktree", claimed));
         }
         Ok(())
     }
@@ -299,17 +370,7 @@ impl Ctx<'_> {
             ));
         }
         self.check_branch_owner(id, &binding.repository_id, &binding.branch)?;
-        self.check_adopted_path(id, &binding.worktree)?;
-        if self
-            .conn
-            .prepare(
-                "SELECT 1 FROM claim WHERE worktree=?1 AND issue_id<>?2 AND released_at IS NULL",
-            )?
-            .exists(params![binding.worktree, id])?
-        {
-            return Err(conflict("workspace was claimed by another issue"));
-        }
-        Ok(())
+        self.check_adoption_workspace(id, Path::new(&binding.worktree))
     }
 
     /// # Errors

@@ -1,4 +1,110 @@
 use super::*;
+use std::os::unix::fs::symlink;
+
+#[test]
+fn prepared_and_published_checkouts_exclude_overlapping_claims() {
+    let f = Fixture::new("github");
+    let other = f.create();
+    let prepared = interrupt_publication(&f, &mut f.command(&f.adopt()));
+    let path = Path::new(prepared["worktree"].as_str().unwrap());
+    let alias = f.dir.path().join("alias");
+    symlink(path, &alias).unwrap();
+    fs::create_dir(path.join("src")).unwrap();
+    let check_reserved = || {
+        for requested in [
+            path.to_owned(),
+            path.parent().unwrap().to_owned(),
+            path.join("src"),
+            alias.join("src/../missing/child"),
+            PathBuf::from("alias/relative"),
+        ] {
+            let error = f.refuse(&["claim", &other, "--worktree", requested.to_str().unwrap()]);
+            assert_eq!(error["code"], "busy", "{requested:?}: {error}");
+            assert_eq!(error["owner"], f.id);
+            assert_eq!(error["worktree"], json!(path));
+        }
+        assert_eq!(f.ok(&["show", &other])["state"], "open");
+    };
+    check_reserved();
+    let binding = f.ok(&f.adopt());
+    assert_eq!(binding["binding"]["worktree"], json!(path));
+    check_reserved();
+    f.git(&["branch", "next"]);
+    f.ok(&f.branch("next"));
+    check_reserved();
+    // Similar names without a component boundary do not overlap.
+    let sibling = format!("{}-sibling", path.display());
+    f.ok(&["claim", &other, "--worktree", &sibling]);
+}
+
+#[test]
+fn existing_claims_fence_adoption_preview_and_reservation_in_both_directions() {
+    let f = Fixture::new("local");
+    let other = f.create();
+    let args = f.branch(BRANCH);
+    let preview = response(f.command(&args).arg("--dry-run"), true);
+    let target = Path::new(preview["binding"]["worktree"].as_str().unwrap());
+    let parent = target.parent().unwrap();
+    fs::create_dir_all(parent).unwrap();
+    symlink(parent, f.dir.path().join("alias")).unwrap();
+    let descendant = Path::new("alias")
+        .join(target.file_name().unwrap())
+        .join("src");
+    for path in [parent, target, descendant.as_path()] {
+        f.ok(&["claim", &other, "--worktree", path.to_str().unwrap()]);
+        for error in [
+            response(f.command(&args).arg("--dry-run"), false),
+            f.refuse(&args),
+        ] {
+            assert_eq!(error["code"], "stale_issue", "{error}");
+            assert_eq!(error["owner"], other);
+        }
+        assert!(!target.exists());
+        assert!(f.show().get("work_binding").is_none());
+        f.ok(&["release", &other]);
+    }
+    let sibling = format!("{}-another", target.display());
+    f.ok(&["claim", &other, "--worktree", &sibling]);
+    assert_eq!(f.ok(&args)["binding"]["worktree"], json!(target));
+}
+
+#[test]
+fn publication_rechecks_a_claim_path_that_became_an_alias_during_preparation() {
+    let f = Fixture::new("github");
+    let other = f.create();
+    let alias = f.dir.path().join("pending");
+    f.ok(&[
+        "claim",
+        &other,
+        "--worktree",
+        alias.join("src").to_str().unwrap(),
+    ]);
+    // Simulate a path change after Git created the checkout but before the
+    // final provider read returns. No tracker state is edited by the fixture.
+    let provider = f.dir.path().join("bin/gh");
+    let original = f.dir.path().join("bin/original");
+    fs::rename(&provider, &original).unwrap();
+    script(
+        &provider,
+        r#"#!/bin/sh
+set -eu
+if [ -f "$HOME/reads" ]; then
+    ln -s "$HOME"/tracker/worktrees/*/*.adopt-* "$HOME/pending"
+fi
+exec "$HOME/bin/original" "$@"
+"#,
+    );
+    let error = f.refuse(&f.adopt());
+    assert_eq!(error["cause"]["owner"], other, "{error}");
+    assert!(f.show().get("work_binding").is_none());
+    let prepared = &error["preparation"]["worktree"];
+    assert_eq!(json!(fs::read_link(&alias).unwrap()), *prepared);
+    fs::rename(original, provider).unwrap();
+    f.ok(&["release", &other]);
+    let resumed = f.ok(&f.adopt());
+    assert_eq!(resumed["recovery"], true);
+    assert_eq!(resumed["binding"]["worktree"], *prepared);
+}
 
 #[test]
 fn returning_to_a_branch_cannot_drop_or_replace_its_target() {

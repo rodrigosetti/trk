@@ -185,7 +185,9 @@ branch must be reconciled manually, never reset by adoption.
 Anyone can preview. Only a human outside a managed run can apply to ready,
 open, unclaimed work. Finish existing waits, resolve uncertain starts and
 release active ownership first. Applying prepares a dedicated linked worktree
-beside the conventional one. A branch already checked out elsewhere is refused
+beside the conventional one. Another issue cannot claim that checkout, a
+subdirectory or a parent, even during preparation. Conversely, an overlapping
+active claim blocks adoption. A branch already checked out elsewhere is refused
 with its path: inspect it and release the branch manually only if safe. No
 checkout is borrowed, moved or cleaned. Preserve partial preparations; after an
 interruption preview and repeat the same command. Recovery rechecks the registered

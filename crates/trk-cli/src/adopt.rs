@@ -599,8 +599,13 @@ fn adopt(
             && old.worktree == binding.worktree
             && old.worktree_identity == binding.worktree_identity
     });
-    if plan.action == "reuse" && (dry_run || unchanged.is_some()) {
-        verify(&binding)?;
+    if dry_run || unchanged.is_some() {
+        store.read(env.actor.as_deref(), |c| {
+            c.check_adoption_workspace(id, &target)
+        })?;
+        if plan.action == "reuse" {
+            verify(&binding)?;
+        }
     }
     if !dry_run && unchanged.is_none() {
         let actor = env.actor()?;

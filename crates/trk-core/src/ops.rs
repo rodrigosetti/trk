@@ -1147,10 +1147,7 @@ impl Ctx<'_> {
             }
             issue.state = State::Claimed;
         }
-        if let Some(path) = opts.worktree.as_deref() {
-            self.check_adopted_path(&id, path)?;
-        }
-        self.check_gc_overlap(opts.worktree.as_deref(), opts.terminal.as_deref())?;
+        self.check_claim_resources(&id, opts.worktree.as_deref(), opts.terminal.as_deref())?;
         issue.wake_count = lineage.map_or(0, |(_, count, _)| count);
         self.save_issue(&issue)?;
         self.conn.execute(
@@ -2264,7 +2261,11 @@ impl Ctx<'_> {
         } else {
             None
         };
-        self.check_gc_overlap(previous.worktree.as_deref(), previous.terminal.as_deref())?;
+        self.check_claim_resources(
+            id,
+            previous.worktree.as_deref(),
+            previous.terminal.as_deref(),
+        )?;
         let generation = self.restore_run_generation(previous)?;
         let lease_until = self.lease_deadline(self.opts.agent_lease)?;
         // The v31 claim trigger rebinds the worker and assumes a confirmed
