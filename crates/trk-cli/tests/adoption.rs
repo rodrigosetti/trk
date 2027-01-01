@@ -224,7 +224,9 @@ fn preview_adopt_launch_and_observe_exact_pr_without_rewriting_the_old_run() {
     let binding = &adopted["binding"];
     assert_eq!(binding["actor"], HUMAN);
     assert_eq!(binding["revision"], 1);
-    assert_eq!(binding["pr"]["id"], "PR_42");
+    assert_eq!(binding["target"]["id"], "PR_42");
+    assert_eq!(binding["target"]["reference"], URL);
+    assert_eq!(binding["target"]["inputs"]["pr"], 42);
     assert_eq!(f.git(&["show-ref"]), refs);
     assert_eq!(
         f.git(&["-C", old_path.to_str().unwrap(), "show", ":base"]),
@@ -292,12 +294,115 @@ fn preview_adopt_launch_and_observe_exact_pr_without_rewriting_the_old_run() {
 }
 
 #[test]
+fn external_bundle_resolves_a_string_ticket_and_delivers_with_its_own_receipt() {
+    let f = Fixture::new("local");
+    f.git(&["remote", "remove", "origin"]);
+    let root = f.dir.path().join("tracker");
+    let path = root.join("config.toml");
+    let mut config = fs::read_to_string(&path).unwrap();
+    config.push_str(r#"
+[bindings.landing]
+"std.workflows.repository_change" = "landings.review"
+[landings.review]
+kind = "external_review"
+description = "Review a tracked change"
+gate = "gates.ship"
+[gates.ship]
+purpose = "completion"
+description = "Observe ticket"
+completion_policy = "ticket_status"
+permissions = ["tickets:read"]
+parameters.ticket = { type = "string", required = true, description = "Ticket key" }
+display = { fields = [], link_hosts = [] }
+receipt = { bindings = ["wait_id","revision","repository","base","head"], evidence = { shipped = "string" }, attestations = ["tickets:read"] }
+[gates.ship.handler]
+kind = "executable"
+protocol = "gate-v1"
+argv = ["./tickets"]
+resolver = { args = ["inspect"], capability = "tickets:read" }
+brokers."tickets:read".argv = ["./tickets", "observe"]
+"#);
+    fs::write(&path, &config).unwrap();
+    let executable = root.join("tickets");
+    let body = r"#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+p = pathlib.Path
+r = json.load(sys.stdin)
+if sys.argv[1:] == ['inspect']:
+    assert not any(k.startswith('TRK_') for k in os.environ)
+    assert r['protocol'] == 'resolve-v1' and r['reference'] == 'ticket:tea'
+    if p('response').exists():
+        print(p('response').read_text())
+        sys.exit()
+    head = subprocess.check_output(['git', '-C', r['primary_worktree'], 'rev-parse', 'feature/existing'], text=True).strip()
+    print(json.dumps(dict(protocol='resolve-v1', branch='feature/existing', base='main',
+        source_repository='team/service', destination_repository='team/service',
+        provider={'space':'tea'}, head_oid=head, target=dict(id='ref-7', reference='ticket:tea',
+        label='Ticket A', state='reviewing', inputs={'ticket':'A'}))))
+else:
+    c, ex = r['context'], r['execution']
+    assert c['target']['id'] == 'ref-7' and c['provider'] == {'space':'tea'}
+    assert r['inputs'] == {'ticket':'A'} and c['completion_policy'] == 'ticket_status'
+    if sys.argv[1:] == ['observe']:
+        b = dict(wait_id=ex['wait_id'], revision=ex['revision'], repository=c['repository'], base=c['base'], head=c['head'])
+        print(json.dumps(dict(bindings=b, evidence={'shipped':'A'})))
+    else:
+        proof = ex['capabilities']['tickets:read']
+        receipt = dict(bindings=proof['bindings'], attestations=[proof['reference']], evidence={'shipped':dict(type='string',value='A')})
+        print(json.dumps(dict(protocol='gate-v1',outcome='satisfied',summary='Shipped ticket A',facts={},receipt=receipt)))
+";
+    script(&executable, body);
+    let adopt = ["adopt", &f.id, "--target", "ticket:tea"];
+    let reply = root.join("response");
+    fs::write(&reply, r#"{"protocol":"resolve-v1","protocol":"gate-v1"}"#).unwrap();
+    assert!(
+        f.refuse(&adopt)["message"]
+            .as_str()
+            .unwrap()
+            .contains("resolve-v1")
+    );
+    assert!(f.show().get("work_binding").is_none());
+    fs::remove_file(&reply).unwrap();
+    let binding = f.ok(&adopt)["binding"].clone();
+    assert_eq!(binding["target"]["inputs"], json!({"ticket":"A"}));
+    script(&executable, &format!("{body}\n# new policy\n"));
+    f.refuse(&["run", &f.id, "--dry-run"]);
+    script(&executable, body);
+    let run = f.ok(&["run", &f.id, "--print", "--full"]);
+    assert_eq!(run["landing_kind"], "external_review");
+    fs::write(&reply, "offline").unwrap();
+    let gates = f.session(&run, &["gates", "--issue", &f.id], true);
+    let selected = gates["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gate| gate["name"] == "ship")
+        .unwrap();
+    assert_eq!(selected["parameters"]["ticket"]["default"], "A");
+    let wait = ["wait", &f.id, "--gate", "ship", "--reason", "observe"];
+    f.session(&run, &wait, false);
+    fs::remove_file(reply).unwrap();
+    let mut wrong = wait.to_vec();
+    wrong.extend(["--param", r#"ticket="B""#]);
+    let rejected = f.session(&run, &wrong, false);
+    assert_eq!(rejected["reason"], "TARGET_IDENTITY_MISMATCH", "{rejected}");
+    assert_eq!(f.show()["state"], "claimed");
+    let accepted = f.session(&run, &wait, true);
+    assert_eq!(accepted["waiting"]["inputs"]["ticket"], "A");
+    assert_eq!(accepted["waiting"]["context"]["target"], binding["target"]);
+    let observed = f.ok(&["queue", "run", &f.id, "--no-gc"]);
+    assert_eq!(observed["results"][0]["result"], "passed", "{observed}");
+    assert_eq!(f.show()["state"], "closed");
+    assert!(!f.dir.path().join("reads").exists());
+}
+
+#[test]
 fn branch_uses_selected_checkout_and_preserves_revisions() {
     let f = Fixture::new("local");
     let args = f.branch(BRANCH);
     let preview = response(f.command(&args).arg("--dry-run"), true);
     assert_eq!(preview["binding"]["branch"], BRANCH);
-    assert!(preview["binding"]["pr"].is_null());
+    assert!(preview["binding"]["target"].is_null());
     assert_eq!(f.refuse(&f.adopt())["reason"], "INCOMPATIBLE_POLICY");
     let binding = f.ok(&args)["binding"].clone();
     let path = Path::new(binding["worktree"].as_str().unwrap());

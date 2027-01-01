@@ -543,9 +543,9 @@ nor `gh auth status` proves the queries work.
 
 #### Reproducing the GHES schema check
 
-All four actual query constants in `bundles/standard/bin/pr-merged`—
-`PR_QUERY`, `THREAD_QUERY`, `COMMIT_QUERY` and `HISTORY_QUERY`—passed GraphQL
-document validation against GitHub's versioned **GHES 3.13** public schema.
+The schema check validates the five queries in `bundles/standard/bin/pr-merged`—
+`RESOLVE_QUERY`, `PR_QUERY`, `THREAD_QUERY`, `COMMIT_QUERY` and `HISTORY_QUERY`—
+against GitHub's versioned **GHES 3.13** public schema.
 This covers PR identity/merge state, review-thread pagination, current-head
 check rollups and accepted-head ancestry, including field/argument types,
 variables and union fragments.

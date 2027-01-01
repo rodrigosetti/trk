@@ -13,7 +13,7 @@ use trk_agent::plan::{CompileInput, Compiler, Overrides, RunPlan, SessionContext
 use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::graph::{BundleId, ImportGraph};
 use trk_core::config_v2::resources::{AssetIdentity, BuiltinResources};
-use trk_core::config_v2::{Deliverable, LandingKind, Workspace};
+use trk_core::config_v2::{Deliverable, Name, Workspace};
 use trk_core::context::{RepositoryWorkspace, RunPaths};
 
 const ROUTES: &[(&str, &str, &str)] = &[
@@ -218,9 +218,8 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
                         Some(dir.path().join("prospective-worktree"))
                     );
                     assert!(matches!(
-                        (composition, plan.landing_kind),
-                        ("local", Some(LandingKind::LocalMerge))
-                            | ("github", Some(LandingKind::GithubPr))
+                        (composition, plan.landing_kind.as_ref().map(Name::as_str)),
+                        ("local", Some("local_merge")) | ("github", Some("github_pr"))
                     ));
                     let error = compile(dir.path(), &graph, &catalog, &input, false).unwrap_err();
                     assert!(error.to_string().contains("requires a repository"));
@@ -652,9 +651,8 @@ fn difficulty_sizes_compute_without_changing_task_authority_or_delivery() {
                     assert!(plan.instructions.contains("latency, throughput"));
                     assert!(plan.instructions.contains("comparable baseline"));
                     assert!(matches!(
-                        (composition, plan.landing_kind),
-                        ("local", Some(LandingKind::LocalMerge))
-                            | ("github", Some(LandingKind::GithubPr))
+                        (composition, plan.landing_kind.as_ref().map(Name::as_str)),
+                        ("local", Some("local_merge")) | ("github", Some("github_pr"))
                     ));
                 }
                 _ => unreachable!(),

@@ -236,7 +236,7 @@ fn try_effective(
             "workspace":workflow.workspace.as_ref().map(|field| field.value),
             "deliverable":workflow.deliverable.as_ref().map(|field| field.value),
             "landing":landing.map(reference),
-            "landing_kind":landing.and_then(|r| catalog.resources.landings[&r.identity].kind.as_ref()).map(|field| field.value),
+            "landing_kind":landing.and_then(|r| catalog.resources.landings[&r.identity].kind.as_ref()).map(|field| &field.value),
             "preview":{"status":"incompatible_context"}
         });
         if policy.allows(checkout.is_some()) {

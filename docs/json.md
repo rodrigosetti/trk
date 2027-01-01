@@ -284,9 +284,9 @@ the ordinary success envelope.
 
 ### Adoption
 
-`adopt ID --pr URL` and `adopt ID --branch NAME --base BASE` return `issue`,
+`adopt ID --target REF` and `adopt ID --branch NAME --base BASE` return `issue`,
 `dry_run`, `current_binding`, `current_workspace`, `action` (`prepare`, `fetch`,
-`reuse` or `unchanged`), `binding`, `observed_head`, `pr_state`, `warnings`,
+`reuse` or `unchanged`), `binding`, `observed_head`, `warnings`,
 `fresh_verification_required`, `applied` and `recovery`. A new preview has no
 publication actor or timestamp. `applied` means a new revision was published,
 not that work was launched. `recovery` identifies an interrupted preparation.
@@ -295,9 +295,11 @@ registered path or partial preparation details.
 
 `show` includes `work_binding` when adopted. It identifies the revision and
 previous revision, actor and time, local repository and Git identity, workflow,
-landing and policy, host, source and destination repositories, branch and base,
-observed head, worktree and physical identity, plus nullable `pr` (`id`, `url`,
-`number`). Run receipts and full plans expose the run’s own `work_binding`.
+landing and policy, nullable `resolver_digest` and `provider` identity, source and
+destination repositories, branch and base, observed head, worktree and physical
+identity, plus nullable `target` (`id`, `reference`, `label`, `state`, `inputs`).
+For example, the standard GitHub resolver supplies a PR URL as `reference` and
+its number as `inputs.pr`. Run receipts and full plans expose the run’s own `work_binding`.
 An accepted gate retains its originating plan under `obligations.selected_plan`.
 
 ### Run receipts and full plans

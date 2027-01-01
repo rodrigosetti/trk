@@ -1082,7 +1082,18 @@
         "kind": {
           "anyOf": [
             {
-              "$ref": "#/$defs/LandingKind"
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "setup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LandingSetup"
             },
             {
               "type": "null"
@@ -1121,12 +1132,67 @@
       },
       "additionalProperties": false
     },
-    "LandingKind": {
-      "type": "string",
-      "enum": [
-        "local_merge",
-        "github_pr"
-      ]
+    "LandingSetup": {
+      "description": "Presentation and availability hints only. A landing's gate defines its authority.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "mode": {
+          "description": "Short name used in the setup preview and `config.run.landing` prompt context.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "authentication": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "notice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "empty_verify_warning": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
     },
     "Gate": {
       "type": "object",
@@ -1208,7 +1274,7 @@
         "completion_policy": {
           "anyOf": [
             {
-              "$ref": "#/$defs/GateCompletionPolicy"
+              "$ref": "#/$defs/Name"
             },
             {
               "type": "null"
@@ -1549,6 +1615,16 @@
               "additionalProperties": {
                 "$ref": "#/$defs/GateBroker"
               }
+            },
+            "resolver": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GateResolver"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false,
@@ -1586,18 +1662,32 @@
         "argv"
       ]
     },
+    "GateResolver": {
+      "description": "Fixed arguments for read-only target resolution by this gate's executable.",
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "capability": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "args",
+        "capability"
+      ]
+    },
     "GatePurpose": {
       "type": "string",
       "enum": [
         "completion",
         "prerequisite"
-      ]
-    },
-    "GateCompletionPolicy": {
-      "type": "string",
-      "enum": [
-        "pr_level",
-        "strict_ancestry"
       ]
     },
     "GateDisplay": {

@@ -6,10 +6,13 @@ use serde_json::json;
 use crate::{Code, Ctx, Error, Result, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PullRequest {
-    pub number: i64,
-    pub url: String,
+#[serde(deny_unknown_fields)]
+pub struct WorkTarget {
     pub id: String,
+    pub reference: String,
+    pub label: String,
+    pub state: String,
+    pub inputs: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -23,13 +26,14 @@ pub struct WorkBinding {
     pub workflow: String,
     pub landing: String,
     pub policy: String,
-    pub host: Option<String>,
+    pub resolver_digest: Option<String>,
+    pub provider: serde_json::Value,
     pub source_repository: String,
     pub destination_repository: String,
     pub branch: String,
     pub base: String,
     pub observed_head: String,
-    pub pr: Option<PullRequest>,
+    pub target: Option<WorkTarget>,
     pub worktree: String,
     pub worktree_identity: String,
 }

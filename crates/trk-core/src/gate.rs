@@ -968,7 +968,11 @@ impl<'de> Deserialize<'de> for StrictJson {
     }
 }
 
-fn strict_json(bytes: &[u8]) -> Result<Value> {
+/// Decode a handler or resolver message without accepting ambiguous fields.
+///
+/// # Errors
+/// Rejects malformed JSON, trailing data and duplicate keys at any depth.
+pub fn strict_json(bytes: &[u8]) -> Result<Value> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let value = StrictJson::deserialize(&mut deserializer)
         .map_err(|e| invalid(format!("invalid JSON: {e}")))?;

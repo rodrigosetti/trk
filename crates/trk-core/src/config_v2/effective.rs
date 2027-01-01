@@ -3,16 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::gates::{
-    GateCompletionPolicy, GateConstraints, GateDisplay, GateHandler, GateLock, GateParameter,
-    GatePurpose, GateReceipt, GateSchedule,
+    GateConstraints, GateDisplay, GateHandler, GateLock, GateParameter, GatePurpose, GateReceipt,
+    GateSchedule,
 };
 use super::graph::{
     BundleId, GraphError, ImportGraph, ResolvedReference, ResourceId, ResourceKind, SourceLocation,
 };
 use super::{
     Bindings, Briefing, ComputeSelection, Deliverable, Integration, IntegrationTransport,
-    LandingKind, Name, Prompt, PromptRef, Reasoning, RepositoryPolicy, Route, ToolMode, ToolPolicy,
-    Workspace,
+    LandingSetup, Name, Prompt, PromptRef, Reasoning, RepositoryPolicy, Route, ToolMode,
+    ToolPolicy, Workspace,
 };
 
 /// Every declaration contributing to this field, oldest first, including replacements.
@@ -95,10 +95,22 @@ effective!(EffectiveWorkflow {
 });
 effective!(EffectiveLanding {
     description: String,
-    kind: LandingKind,
+    kind: Name,
+    setup: LandingSetup,
     guidance: Vec<ResolvedReference>,
     gate: ResolvedReference,
 });
+
+impl EffectiveLanding {
+    #[must_use]
+    pub fn mode(&self) -> Option<&Name> {
+        self.setup
+            .as_ref()
+            .and_then(|setup| setup.value.mode.as_ref())
+            .or_else(|| self.kind.as_ref().map(|field| &field.value))
+    }
+}
+
 effective!(EffectiveGate {
     locks: Vec<GateLock>,
     pool: Name,
@@ -106,7 +118,7 @@ effective!(EffectiveGate {
     parameters: BTreeMap<Name, GateParameter>,
     handler: GateHandler,
     purpose: GatePurpose,
-    completion_policy: GateCompletionPolicy,
+    completion_policy: Name,
     permissions: Vec<String>,
     display: GateDisplay,
     constraints: GateConstraints,
@@ -734,6 +746,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 lineage: vec![reference.clone()],
                 description: this.field(reference, "description", authored.description.as_ref()),
                 kind: this.field(reference, "kind", authored.kind.as_ref()),
+                setup: this.field(reference, "setup", authored.setup.as_ref()),
                 guidance: this.prompts(reference, authored.guidance.as_deref(), "guidance")?,
                 gate: authored
                     .gate

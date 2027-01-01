@@ -299,7 +299,9 @@ the catalog is being inspected inside Git. For example, an optional notes type
 can use `repository_or_session`, but not `issue_worktree` or `project_root`.
 
 `deliverable` is `branch`, `notes`, `service_operation`, or
-`project_configuration`. Landing `kind` is `local_merge` or `github_pr`.
+`project_configuration`. Landing `kind` is a bundle-defined name. The standard
+bundle uses `local_merge` and `github_pr`. The optional landing `setup` describes
+its installer label, prompt mode, authentication requirement, command and notices.
 Reasoning is `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`.
 Harness tool modes are `unrestricted`, `allow`, `deny`, and `none`;
 `briefing` is `arg` or `send`. Adapter strings use the existing MiniJinja template
@@ -410,6 +412,55 @@ accepted identities and typed evidence. A handler cannot self-attest completion,
 including completion with `on_pass = wake`. A broker may declare `recoverable = true`
 only when it implements durable reconciliation: interrupted attempts then receive
 `execution.recovery = true`, never ordinary blind replay.
+
+#### Delivery target resolvers
+
+A completion gate may declare `handler.resolver` on its executable. For
+example, `resolver = { args = ["inspect"], capability = "tickets:read" }`
+appends `inspect` to the same fixed handler argv. Declare `tickets:read` in
+`permissions`. Only a declared read capability is eligible. As with the rest
+of the bundle, trust the executable before selecting it: trk limits time,
+output and tracker environment, **not** the executable’s OS privileges.
+
+`trk adopt ID --target REF`, including preview, calls the resolver with
+`operation = "adopt"` and rechecks it before publication and on launch.
+Branch-only adoption supplies `branch` instead of `reference`. Gate discovery
+stays offline. Wait preview and acceptance use `operation = "admit"` with
+validated inputs, the actual local `head_oid` and the run’s binding. Changing
+the executable invalidates the binding. Resolution never supplies completion
+evidence; the normal broker and receipt checks still apply.
+
+The handler reads one JSON object from stdin with `protocol: "resolve-v1"`,
+`operation`, `issue`, `primary_worktree`, `worktree`, `branch`, `base`,
+`head_oid`, `reference`, `work_binding`, `inputs`, trusted handler `context`
+and allowed `link_hosts`. Absent identities are null. Return one object on stdout:
+
+```json
+{
+  "protocol": "resolve-v1",
+  "provider": {"space": "team"},
+  "source_repository": "team/service",
+  "destination_repository": "team/service",
+  "branch": "feature/existing", "base": "main",
+  "head_oid": "de02b73c89eb9924b475642cb356b649dc9ff717",
+  "target": {"id":"ref-7", "reference":"ticket:tea", "label":"Ticket A",
+             "state":"reviewing", "inputs":{"ticket":"A"}}
+}
+```
+
+For branch-only adoption return null `target` and `head_oid`; trk reads
+the selected repository’s branch itself. Target inputs must match declared
+parameter types and become defaults only for this completion gate. A returned
+`link_host` may narrow the configured allowlist. `provider`, `target`,
+`source_repository` and `destination_repository` are pinned in accepted context.
+For a refusal return `{"protocol":"resolve-v1","error":{"reason":"NOT_OPEN",
+"message":"Target is closed","hint":"Inspect the selected target."}}`; optional
+`details` is an object. Nonzero exits, malformed replies and timeouts fail closed.
+The timeout is the shortest of 15 seconds and the installation and gate limits.
+The resolver must not mutate provider state, fetch a different repository,
+or infer authorization from an unavailable observation.
+
+#### Standard branch delivery
 
 The standard local landing contributes `std.gates.local-merged` with no inputs.
 It journals integration, verification and guarded publication of the accepted
@@ -558,9 +609,9 @@ type, workflow and landing fragments in preview, check and launch:
 | `type.name`, `type.description`, `type.fields`, `type.repository` | Selected type's name, catalog description, effective field list and repository policy; description can be null |
 | `agent.name`, `agent.description` | Selected agent metadata; description can be null |
 | `workflow.name`, `workflow.workspace`, `workflow.deliverable`, `workflow.configuration` | Selected workflow metadata and the target manifest path (null outside `tracker_configuration`) |
-| `landing` | `local_merge`, `github_pr`, or null for no landing |
+| `landing` | Bundle-defined landing kind, or null for no landing |
 | `config.queue`, `config.wait`, `config.claims` | Effective queue, chat-resume and lease settings |
-| `config.run.base`, `config.run.worktrees`, `config.run.verify`, `config.run.landing` | Resolved base, configured worktree directory, verification setting, and compatibility rendering value `merge`, `pr` or null; all null without a repository. The last value is not a schema-2 configuration key. |
+| `config.run.base`, `config.run.worktrees`, `config.run.verify`, `config.run.landing` | Resolved base, configured worktree directory, verification setting, and landing prompt mode (`merge` or `pr` in the standard bundle) or null; all null without a repository. The last value is not a schema-2 configuration key. |
 | `worktree`, `cwd`, `session_dir` | Planned issue-worktree path (or null), launch directory and session directory |
 | `base`, `verify`, `actor`, `harness` | Resolved base and verification command (both null without a repository; empty command skips verification), actor and selected harness name |
 | `fold_instructions`, `instructions` | `true` and null during fragment rendering; fragments are combined afterward |

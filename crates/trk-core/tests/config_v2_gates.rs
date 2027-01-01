@@ -4,9 +4,7 @@ use std::fs;
 use serde_json::{Value, json};
 use trk_core::config_v2::Manifest;
 use trk_core::config_v2::effective::{EffectiveGate, Resolver};
-use trk_core::config_v2::gates::{
-    GateCompletionPolicy, GateOnPass, GatePurpose, parse_duration, parse_instant,
-};
+use trk_core::config_v2::gates::{GateOnPass, GatePurpose, parse_duration, parse_instant};
 use trk_core::config_v2::graph::{GraphError, ImportGraph, ResourceKind};
 
 const GATE: &str = r#"
@@ -526,6 +524,44 @@ fn instants_reject_offsets_outside_rfc3339_ranges() {
 }
 
 #[test]
+fn resolver_requires_a_completion_gate_and_a_fixed_read_only_invocation() {
+    let source = GATE.replace("prerequisite", "completion").replace(
+        "protocol = \"gate-v1\"",
+        "protocol = \"gate-v1\", resolver = {args = ['--resolve'], capability = 'clock:read'}",
+    );
+    let source = format!(
+        "{source}\nreceipt = {{bindings = ['wait_id', 'revision', 'repository', 'base', 'head'], evidence = {{observed = 'string'}}, attestations = ['clock:read']}}\n"
+    );
+    let gate = resolve(&source).unwrap();
+    let handler = serde_json::to_value(gate.handler.unwrap().value).unwrap();
+    assert_eq!(handler["resolver"]["args"], json!(["--resolve"]));
+    for invalid in [
+        source.replace("purpose = \"completion\"", "purpose = \"prerequisite\""),
+        source.replace("'--resolve'", ""),
+        source.replace("'--resolve'", "' '"),
+        source.replace("'--resolve'", "'{{ input }}'"),
+        source.replace("'--resolve'", "\"bad\\u0000arg\""),
+        source.replace("clock:read", "clock:write"),
+        source.replace("capability = 'clock:read'", "capability = 'other:read'"),
+    ] {
+        let error = resolve(&invalid).unwrap_err().to_string();
+        assert!(error.contains("resolver"), "{invalid}: {error}");
+    }
+    for name in [
+        "target",
+        "source_repository",
+        "destination_repository",
+        "work_binding",
+    ] {
+        let invalid = source.replace(
+            "resolver =",
+            &format!("context = {{ {name} = 'forged' }}, resolver ="),
+        );
+        assert!(resolve(&invalid).unwrap_err().message.contains(name));
+    }
+}
+
+#[test]
 fn script_definitions_cannot_request_mutation_or_completion_authority() {
     let source = r#"
 schema = 2
@@ -552,21 +588,16 @@ parameters = { code = {type = "script", required = true, description = "Immutabl
 }
 
 #[test]
-fn completion_policy_is_optional_and_rejects_unknown_or_malformed_values() {
+fn completion_policy_is_an_optional_opaque_name() {
     assert!(resolve(GATE).unwrap().completion_policy.is_none());
-    for (value, expected) in [
-        ("'pr_level'", GateCompletionPolicy::PrLevel),
-        ("'strict_ancestry'", GateCompletionPolicy::StrictAncestry),
-    ] {
-        let source = format!("{GATE}\ncompletion_policy = {value}\n");
-        assert_eq!(
-            resolve(&source).unwrap().completion_policy.unwrap().value,
-            expected,
-        );
+    for name in ["pr_level", "strict_ancestry", "verified-build", "ExactID"] {
+        let source = format!("{GATE}\ncompletion_policy = '{name}'\n");
+        let gate = resolve(&source).unwrap();
+        assert_eq!(gate.completion_policy.unwrap().value.as_str(), name);
     }
     for value in [
-        "'unknown'",
-        "'PR_LEVEL'",
+        "'not.a.name'",
+        "'123'",
         "''",
         "' pr_level '",
         "true",

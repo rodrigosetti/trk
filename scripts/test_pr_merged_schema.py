@@ -1,4 +1,4 @@
-"""Validate the four shipped PR queries against GitHub's pinned GHES 3.13 SDL.
+"""Validate the shipped PR queries against GitHub's pinned GHES 3.13 SDL.
 
 Run with graphql-core==3.2.7 installed; --schema permits fully offline validation.
 Only SDL is downloaded, hash-checked and parsed; provider code is never imported.
@@ -22,7 +22,7 @@ SCHEMA_URL = (
     f"src/graphql/data/ghes-{VERSION}/schema.docs-enterprise.graphql"
 )
 SCHEMA_SHA256 = "372ab4c6849e8855b2d0898b0ab9abedda282be41cf4d0112e205186c74ed4b1"
-QUERY_NAMES = ("PR_QUERY", "THREAD_QUERY", "COMMIT_QUERY", "HISTORY_QUERY")
+QUERY_NAMES = ("RESOLVE_QUERY", "PR_QUERY", "THREAD_QUERY", "COMMIT_QUERY", "HISTORY_QUERY")
 MAX_SCHEMA_BYTES = 10_000_000
 
 

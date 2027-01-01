@@ -176,16 +176,16 @@ fn require_checkout(path: &Path) -> Result<()> {
 fn check_head(branch: &str, head: &str, expected: &str) -> Result<()> {
     if head != expected {
         return Err(Error::new(Code::InvalidState, format!(
-            "branch {branch} head {head} differs from PR head {expected}"
-        )).with_detail("branch", branch).with_detail("branch_head", head).with_detail("pr_head", expected)
-            .with_hint("inspect the branch and PR, reconcile any differences manually, then preview adoption again"));
+            "branch {branch} head {head} differs from target head {expected}"
+        )).with_detail("branch", branch).with_detail("branch_head", head).with_detail("target_head", expected)
+            .with_hint("inspect the branch and target, reconcile any differences manually, then preview adoption again"));
     }
     Ok(())
 }
 
 /// Resolve an exact, direct local ref, not a tag, revision expression, remote
 /// tracking ref, symbolic alias or another branch under the same prefix.
-fn source(primary: &Path, branch: &str, pr_head: Option<&str>) -> Result<Plan> {
+fn source(primary: &Path, branch: &str, target_head: Option<&str>) -> Result<Plan> {
     let reference = format!("refs/heads/{branch}");
     let refs = output(
         git(primary).args([
@@ -206,7 +206,7 @@ fn source(primary: &Path, branch: &str, pr_head: Option<&str>) -> Result<Plan> {
                 "{branch} is not a direct local branch at a commit"
             )));
         }
-        if let Some(expected) = pr_head {
+        if let Some(expected) = target_head {
             check_head(branch, head, expected)?;
         }
         return Ok(Plan {
@@ -214,14 +214,16 @@ fn source(primary: &Path, branch: &str, pr_head: Option<&str>) -> Result<Plan> {
             action: "prepare".into(),
         });
     }
-    let Some(expected) = pr_head else {
+    let Some(expected) = target_head else {
         return Err(Error::new(
             Code::NotFound,
             format!("local branch {branch} not found in the selected repository"),
         )
-        .with_hint("restore the existing local branch or select an open PR before adopting"));
+        .with_hint(
+            "restore the existing local branch or select a delivery target before adopting",
+        ));
     };
-    // A provider may retain the last commit of a deleted PR branch. Only an
+    // A provider may retain the last commit of a deleted branch. Only an
     // exact advertised origin ref can justify creating a new local branch.
     let out = git(primary)
         .args(["ls-remote", "--refs", "origin", &reference])
@@ -240,7 +242,7 @@ fn source(primary: &Path, branch: &str, pr_head: Option<&str>) -> Result<Plan> {
         .ok_or_else(|| {
             Error::new(
                 Code::NotFound,
-                format!("PR branch {branch} is missing from origin"),
+                format!("target branch {branch} is missing from origin"),
             )
         })?;
     check_head(branch, head, expected)?;
@@ -254,7 +256,7 @@ pub(super) fn plan(
     primary: &Path,
     target: &Path,
     branch: &str,
-    pr_head: Option<&str>,
+    target_head: Option<&str>,
     allow_reuse: bool,
     id: &str,
 ) -> Result<Plan> {
@@ -288,7 +290,7 @@ pub(super) fn plan(
             "adoption target changed during inspection",
         ));
     }
-    let mut proposed = source(primary, branch, pr_head)?;
+    let mut proposed = source(primary, branch, target_head)?;
     if exists {
         if proposed.action == FETCH {
             return Err(Error::new(
@@ -351,12 +353,12 @@ pub(super) fn prepare(
             return Err(Error::new(
                 Code::InvalidState,
                 format!(
-                    "cannot fetch PR branch {branch} at {} from origin",
+                    "cannot fetch target branch {branch} at {} from origin",
                     proposed.head
                 ),
             )
             .with_hint(
-                "check origin access and preview the PR again; its branch may have changed",
+                "check origin access and preview the target again; its branch may have changed",
             ));
         }
         add.args(["--no-track", "-b", branch, "--"])

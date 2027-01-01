@@ -213,14 +213,14 @@ fn execute(
         // Local maintenance, like import: never autostart automation for adoption.
         Cmd::Adopt {
             issue,
-            pr,
+            target,
             branch,
             base,
             dry_run,
         } => crate::adopt::run(
             &env,
             &issue,
-            pr.as_deref(),
+            target.as_deref(),
             branch.as_deref(),
             base.as_deref(),
             dry_run,

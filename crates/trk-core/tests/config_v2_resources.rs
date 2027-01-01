@@ -10,6 +10,51 @@ use trk_core::config_v2::resources::{
 
 const IDENTIFIER: &str = "builtin:company-tools@42";
 
+#[test]
+fn accepted_standard_gates_still_resolve_their_original_executable_bytes() {
+    use sha2::{Digest, Sha256};
+    use trk_core::config_v2::resources::standard_provider;
+
+    // Recorded identities, including both 3.0.0 trees (with and without
+    // scheduling requirements). The binary version alone cannot choose one.
+    let identifier = "builtin:standard@1";
+    for (binary, version) in [
+        (
+            "trk/3.3.0",
+            "sha256:c4a328cf99c80a986d370d30c06b40f8eaf563c8a40649f677429568d9380fed",
+        ),
+        (
+            "trk/3.0.0",
+            "sha256:7d190db1cecaecda9add01c7bc9e520f92e4c03cb24af11f29191a60d3cf56a7",
+        ),
+        (
+            "trk/3.0.0",
+            "sha256:91ed2fb57b279901c32cc1a43a3c242da9adbdbfc0a80833b27ed3e4da8edb05",
+        ),
+    ] {
+        let origin = BundleId::Builtin {
+            identifier: identifier.into(),
+            manifest: "gates.toml".into(),
+            binary: binary.into(),
+            version: version.into(),
+        };
+        let provider = standard_provider(&origin).unwrap();
+        let asset = read_asset(
+            &ResourceContext::Embedded {
+                identifier: identifier.into(),
+                manifest: "gates.toml".into(),
+            },
+            provider,
+            "./bin/pr-merged",
+        )
+        .unwrap();
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(&Sha256::digest(asset.text.as_bytes())),
+            "a7b654eba9da60d3de2d2e3841dbc88d14a3a9f50c076e557c1e8d69de59c6d6"
+        );
+    }
+}
+
 fn bundle() -> EmbeddedBundle {
     EmbeddedBundle {
         identifier: IDENTIFIER.to_owned(),

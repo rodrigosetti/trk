@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use trk_core::adoption::WorkBinding;
 use trk_core::config_v2::gate_discovery::{self, GateWorkspace};
 use trk_core::config_v2::gates::GatePurpose;
-use trk_core::config_v2::{Deliverable, LandingKind, Workspace};
+use trk_core::config_v2::{Deliverable, Workspace};
 use trk_core::error::bad_args;
 use trk_core::model::ActorId;
 use trk_core::repository::{Repository, file_identity};
@@ -28,34 +28,8 @@ fn refusal(reason: &str, message: impl Into<String>) -> Error {
 
 #[derive(Clone, Copy)]
 enum Source<'a> {
-    Pr(&'a str),
+    Reference(&'a str),
     Branch(&'a str, &'a str),
-}
-
-fn pr_number(url: &str, provider: &Value) -> Result<i64> {
-    let host = provider["host"].as_str().ok_or_else(|| {
-        refusal(
-            "PR_POLICY",
-            "the selected landing does not authorize GitHub PRs",
-        )
-    })?;
-    let repo = provider["repository"]
-        .as_str()
-        .ok_or_else(|| refusal("PR_POLICY", "missing trusted destination repository"))?;
-    let prefix = format!("https://{host}/{repo}/pull/");
-    let number = url
-        .strip_suffix('/')
-        .unwrap_or(url)
-        .strip_prefix(&prefix)
-        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0'))
-        .and_then(|s| s.parse::<i64>().ok())
-        .filter(|n| *n > 0);
-    number.ok_or_else(|| {
-        refusal(
-            "PR_REPOSITORY_MISMATCH",
-            format!("expected a PR URL of the form {prefix}NUMBER"),
-        )
-    })
 }
 
 fn policy_error(error: impl std::fmt::Display) -> Error {
@@ -73,6 +47,7 @@ fn resolve(
     repo: &Repository,
     source: Source<'_>,
     worktree: &Path,
+    expected: Option<&WorkBinding>,
 ) -> Result<WorkBinding> {
     let catalog = &env.schema2.catalog;
     let (active, _) = catalog
@@ -99,18 +74,12 @@ fn resolve(
         .ok_or_else(|| policy_error("no selected landing"))?
         .value
         .landing;
-    let kind = catalog
-        .resources
-        .landings
-        .get(&landing.identity)
-        .and_then(|l| l.kind.as_ref())
-        .map(|k| k.value);
     let primary = Path::new(&repo.checkout.primary_root);
     let base = env.base();
     let id = issue["id"]
         .as_str()
         .ok_or_else(|| bad_args("missing issue ID"))?;
-    let discovery = gate_discovery::discover(
+    let mut discovery = gate_discovery::discover(
         catalog,
         id,
         workflow,
@@ -131,47 +100,49 @@ fn resolve(
     if let Some(reason) = &gate.disabled_reason {
         return Err(policy_error(reason));
     }
-    let provider = gates::provider(primary, worktree, gate)?;
-    match kind {
-        Some(LandingKind::GithubPr)
-            if !provider.is_null() && gate.parameters.keys().any(|key| key.as_str() == "pr") => {}
-        Some(LandingKind::LocalMerge)
-            if provider.is_null() && matches!(source, Source::Branch(..)) => {}
-        _ => {
-            return Err(policy_error(
-                "source is not compatible with the selected delivery gate",
-            ));
-        }
-    }
-    if provider["repository"] != provider["head_repository"] {
-        return Err(refusal(
-            "FORK_NOT_ALLOWED",
-            "adoption does not grant authority to a fork",
-        ));
-    }
-    let (branch, destination, pr, head) = match source {
-        Source::Branch(branch, base) => (branch.to_owned(), base.to_owned(), None, String::new()),
-        Source::Pr(url) => {
-            let observed = gates::github_pr(&provider, pr_number(url, &provider)?)?;
-            if observed.state != "OPEN" {
+    let (reference, local) = match source {
+        Source::Reference(reference) => (Some(reference), None),
+        Source::Branch(branch, destination) => {
+            if destination != base {
                 return Err(refusal(
-                    "PR_NOT_OPEN",
-                    format!(
-                        "PR is {}; only open PRs can be adopted. No replacement is authorized",
-                        observed.state
-                    ),
-                )
-                .with_detail("state", observed.state)
-                .with_detail("pr", json!(observed.pr)));
+                    "BASE_MISMATCH",
+                    format!("expected selected base {base}, received {destination}"),
+                ));
             }
-            (
-                observed.branch,
-                observed.base,
-                Some(observed.pr),
-                observed.head,
-            )
+            (None, Some(branch))
         }
     };
+    if expected.is_some_and(|binding| binding.policy != gate.definition_fingerprint) {
+        return Err(policy_error("the adopted landing policy has changed"));
+    }
+    let policy = gate.definition_fingerprint.clone();
+    let resolved = gates::resolver::adopt(
+        env,
+        gate,
+        json!({
+            "issue":id, "repository_id":repo.id, "primary_worktree":primary, "worktree":worktree,
+            "base":base, "branch":local, "reference":reference, "work_binding":expected
+        }),
+    )?;
+    if resolved.source_repository != resolved.destination_repository {
+        return Err(refusal(
+            "FORK_NOT_ALLOWED",
+            "adoption cannot expand repository authority",
+        ));
+    }
+    if local.is_some_and(|requested| requested != resolved.branch)
+        || resolved.target.is_some() != reference.is_some()
+        || resolved.head_oid.is_some() != reference.is_some()
+    {
+        return Err(policy_error("resolver changed source kind or branch"));
+    }
+    if let Some(target) = &resolved.target {
+        discovery
+            .apply_bound_defaults(&target.inputs)
+            .map_err(policy_error)?;
+    }
+    let branch = resolved.branch;
+    let destination = resolved.base;
     if destination != base || base == branch || base.is_empty() {
         return Err(refusal("BASE_MISMATCH", format!("expected a source distinct from the selected base {base}; received {branch} → {destination}"))
             .with_detail("expected_base", base).with_detail("actual_base", destination));
@@ -203,20 +174,15 @@ fn resolve(
         landing: discovery
             .landing
             .ok_or_else(|| policy_error("missing landing"))?,
-        policy: gate.definition_fingerprint.clone(),
-        host: provider["host"].as_str().map(str::to_owned),
-        source_repository: provider["head_repository"]
-            .as_str()
-            .unwrap_or(&repo.id)
-            .to_owned(),
-        destination_repository: provider["repository"]
-            .as_str()
-            .unwrap_or(&repo.id)
-            .to_owned(),
+        policy,
+        resolver_digest: resolved.digest,
+        provider: resolved.provider,
+        source_repository: resolved.source_repository,
+        destination_repository: resolved.destination_repository,
         branch,
         base,
-        observed_head: head,
-        pr,
+        observed_head: resolved.head_oid.unwrap_or_default(),
+        target: resolved.target,
         worktree: String::new(),
         worktree_identity: String::new(),
     })
@@ -239,12 +205,13 @@ fn same_target(a: &WorkBinding, b: &WorkBinding) -> bool {
         && a.workflow == b.workflow
         && a.landing == b.landing
         && a.policy == b.policy
-        && a.host == b.host
+        && a.provider == b.provider
+        && a.resolver_digest == b.resolver_digest
         && a.source_repository == b.source_repository
         && a.destination_repository == b.destination_repository
         && a.branch == b.branch
         && a.base == b.base
-        && a.pr == b.pr
+        && a.target == b.target
 }
 
 fn verify_checkout(
@@ -271,16 +238,16 @@ fn verify_checkout(
         ));
     }
     let source = binding
-        .pr
+        .target
         .as_ref()
-        .map_or(Source::Branch(&binding.branch, &binding.base), |pr| {
-            Source::Pr(&pr.url)
+        .map_or(Source::Branch(&binding.branch, &binding.base), |target| {
+            Source::Reference(&target.reference)
         });
-    let observed = resolve(env, issue, repo, source, path)?;
+    let observed = resolve(env, issue, repo, source, path, Some(binding))?;
     if !same_target(binding, &observed) {
         return Err(refusal(
             "BINDING_CHANGED",
-            "workflow, origin or PR identity changed",
+            "workflow, resolver, origin or delivery target changed",
         ));
     }
     let plan = workspace::plan(
@@ -288,7 +255,7 @@ fn verify_checkout(
         path,
         &binding.branch,
         observed
-            .pr
+            .target
             .as_ref()
             .map(|_| observed.observed_head.as_str()),
         true,
@@ -334,15 +301,15 @@ fn apply_lock(env: &Env) -> Result<File> {
 pub(crate) fn run(
     env: &Env,
     id: &str,
-    pr: Option<&str>,
+    target: Option<&str>,
     branch: Option<&str>,
     base: Option<&str>,
     dry_run: bool,
 ) -> Result<Out> {
-    let source = match (pr, branch, base) {
-        (Some(url), None, None) => Source::Pr(url),
+    let source = match (target, branch, base) {
+        (Some(reference), None, None) => Source::Reference(reference),
         (None, Some(branch), Some(base)) => Source::Branch(branch, base),
-        _ => return Err(bad_args("choose --pr URL or --branch NAME --base NAME")),
+        _ => return Err(bad_args("choose --target REF or --branch NAME --base NAME")),
     };
     let _lock = (!dry_run).then(|| apply_lock(env)).transpose()?;
     let (_snapshot, mut store) = if dry_run {
@@ -405,13 +372,13 @@ fn adopt(
         .as_str()
         .ok_or_else(|| bad_args("missing issue ID"))?;
     let primary = Path::new(&repo.checkout.primary_root);
-    let mut binding = resolve(env, issue, repo, source, primary)?;
-    if previous
-        .is_some_and(|old| old.branch == binding.branch && old.pr.is_some() && old.pr != binding.pr)
-    {
+    let mut binding = resolve(env, issue, repo, source, primary, None)?;
+    if previous.is_some_and(|old| {
+        old.branch == binding.branch && old.target.is_some() && old.target != binding.target
+    }) {
         return Err(refusal(
-            "PR_IDENTITY_MISMATCH",
-            "cannot drop or replace the existing PR on this branch",
+            "TARGET_IDENTITY_MISMATCH",
+            "cannot drop or replace the existing delivery target on this branch",
         ));
     }
     let saved = store.read(env.actor.as_deref(), |c| {
@@ -435,7 +402,10 @@ fn adopt(
         primary,
         &target,
         &binding.branch,
-        binding.pr.as_ref().map(|_| binding.observed_head.as_str()),
+        binding
+            .target
+            .as_ref()
+            .map(|_| binding.observed_head.as_str()),
         saved.is_some(),
         id,
     )?;
@@ -495,11 +465,10 @@ fn adopt(
     } else {
         "Adopted work"
     };
-    let state = binding.pr.as_ref().map(|_| "OPEN");
-    let pr = binding
-        .pr
-        .as_ref()
-        .map_or_else(|| "none".to_owned(), |p| format!("{} — OPEN", p.url));
+    let target = binding.target.as_ref().map_or_else(
+        || "none".to_owned(),
+        |t| format!("{} {} — {}", t.label, t.reference, t.state),
+    );
     let clean = match current["clean"].as_bool() {
         Some(true) => "clean",
         Some(false) => "dirty; preserved",
@@ -508,10 +477,10 @@ fn adopt(
     let warnings = [
         "Preserve previous workspaces and history.",
         "Future runs and gates use this binding. Verify afresh before delivery; no historical evidence is transferred.",
-        "No claim, launch, queue, push, PR mutation, review or merge authority is granted.",
+        "No claim, launch, queue, push, provider mutation, review or merge authority is granted.",
     ];
     let text = format!(
-        "{status} for {id}\nCurrent workspace: {} · {} @ {} ({clean})\n{}: {} → {} · {}\nPR: {pr}\nWorkspace ({action}): {}\nBinding revision: {} · {} / {}\n{}",
+        "{status} for {id}\nCurrent workspace: {} · {} @ {} ({clean})\n{}: {} → {} · {}\nTarget: {target}\nWorkspace ({action}): {}\nBinding revision: {} · {} / {}\n{}",
         current["path"].as_str().unwrap_or_default(),
         current["branch"].as_str().unwrap_or("none"),
         current["head"].as_str().unwrap_or("none"),
@@ -528,7 +497,7 @@ fn adopt(
     Ok(Out::Text(
         text,
         json!({"issue":id,"dry_run":dry_run,"current_binding":previous,"current_workspace":current,
-        "action":action,"binding":proposed,"pr_state":state,"observed_head":plan.head,"warnings":warnings,
+        "action":action,"binding":proposed,"observed_head":plan.head,"warnings":warnings,
         "fresh_verification_required":true,"applied":!dry_run && unchanged.is_none(),"recovery":saved.is_some_and(|(_,identity)| identity.is_none())}),
     ))
 }

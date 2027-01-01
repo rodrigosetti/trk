@@ -9,8 +9,8 @@ use super::catalog::Catalog;
 use super::effective::EffectiveGate;
 use super::gate_execution::GateExecutionBinding;
 use super::gates::{
-    GateCompletionPolicy, GateConstraints, GateDisplay, GateHandler, GateOnPass, GateParameter,
-    GatePurpose, GateReceipt, GateRequirements, GateSchedule, parse_duration,
+    GateConstraints, GateDisplay, GateHandler, GateOnPass, GateParameter, GatePurpose, GateReceipt,
+    GateRequirements, GateSchedule, parse_duration,
 };
 use super::graph::{GraphError, ResolvedReference};
 use sha2::{Digest, Sha256};
@@ -39,7 +39,7 @@ pub struct DiscoveredGate {
     pub constraints: GateConstraints,
     pub purpose: GatePurpose,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub completion_policy: Option<GateCompletionPolicy>,
+    pub completion_policy: Option<Name>,
     pub default_on_pass: GateOnPass,
     pub requirements: GateRequirements,
     pub concurrency: usize,
@@ -120,6 +120,95 @@ impl GateDiscovery {
             gates: Vec::new(),
             disabled_reason: Some(reason.into()),
         }
+    }
+
+    /// Project already-bound target inputs into the landing's offline discovery view.
+    /// This does not change the trusted definition or the inputs checked at admission.
+    ///
+    /// # Errors
+    /// Rejects missing landing gates, unknown inputs, invalid types, bounds or conflicts.
+    pub fn apply_bound_defaults(
+        &mut self,
+        defaults: &serde_json::Map<String, Value>,
+    ) -> Result<(), GraphError> {
+        if defaults.is_empty() {
+            return Ok(());
+        }
+        let gate = self
+            .gates
+            .iter_mut()
+            .find(|gate| gate.purpose == GatePurpose::Completion)
+            .ok_or_else(|| error("bound inputs require a selected landing gate"))?;
+        for group in &gate.constraints.exactly_one {
+            let mut present = group.iter().filter(|name| {
+                defaults.contains_key(*name)
+                    || gate.parameters.iter().any(|(key, param)| {
+                        key.as_str() == *name
+                            && (param.required() || param.default_value().is_some())
+                    })
+            });
+            if present.nth(1).is_some() {
+                return Err(error(format!(
+                    "exactly one of {} is required",
+                    group.join(", ")
+                )));
+            }
+        }
+
+        // Validate the complete projection before publishing any defaults.
+        let mut bound = Vec::with_capacity(defaults.len());
+        for (name, parameter) in &mut gate.parameters {
+            let Some(value) = defaults.get(name.as_str()) else {
+                continue;
+            };
+            if matches!(parameter, GateParameter::Script { .. }) {
+                return Err(error("a target cannot supply script inputs"));
+            }
+            let value = parameter
+                .validate_value(&format!("inputs.{}", name.as_str()), value.clone())
+                .map_err(|e| error(e.to_string()))?;
+            bound.push((parameter, value));
+        }
+        if bound.len() != defaults.len() {
+            return Err(error("bound target contains unknown landing gate inputs"));
+        }
+        for (parameter, value) in bound {
+            match (parameter, value) {
+                (
+                    GateParameter::Integer {
+                        required, default, ..
+                    },
+                    value,
+                ) => {
+                    *required = false;
+                    *default = value.as_i64();
+                }
+                (
+                    GateParameter::String {
+                        required, default, ..
+                    }
+                    | GateParameter::Duration {
+                        required, default, ..
+                    }
+                    | GateParameter::Instant {
+                        required, default, ..
+                    },
+                    Value::String(value),
+                ) => {
+                    *required = false;
+                    *default = Some(value);
+                }
+                _ => unreachable!("validated non-script gate input"),
+            }
+        }
+        gate.example = example_command(
+            &self.issue,
+            &gate.reference,
+            gate.purpose,
+            &gate.parameters,
+            &gate.constraints,
+        )?;
+        Ok(())
     }
 
     /// Resolve only within this issue's eligible set; definitions/imports grant nothing.
@@ -279,8 +368,8 @@ impl GateDiscovery {
                 "Purpose: {:?}; default on-pass: {:?}.",
                 gate.purpose, gate.default_on_pass
             );
-            if let Some(policy) = gate.completion_policy {
-                let _ = writeln!(output, "Completion policy: {}.", describe_json(&policy));
+            if let Some(policy) = &gate.completion_policy {
+                let _ = writeln!(output, "Completion policy: {}.", describe_json(policy));
             }
             if matches!(gate.purpose, GatePurpose::Prerequisite) {
                 output.push_str(
@@ -562,7 +651,10 @@ fn discover_gate(
         parameters,
         constraints,
         purpose,
-        completion_policy: gate.completion_policy.as_ref().map(|field| field.value),
+        completion_policy: gate
+            .completion_policy
+            .as_ref()
+            .map(|field| field.value.clone()),
         default_on_pass,
         concurrency: catalog
             .settings

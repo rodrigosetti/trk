@@ -14,7 +14,6 @@ use crate::waits::{AcceptedWait, WaitPayload};
 use crate::{Code, Ctx, Error, Result};
 
 mod contract;
-use contract::GateClass;
 
 /// Read-only scheduling hint. Reservation derives the keys again from current
 /// state inside the write transaction; this is never an execution credential.
@@ -38,7 +37,7 @@ impl GateRequest {
         Ok(Self {
             timer: pool.is_none()
                 && !locks_defaulted
-                && contract::classify(wait)? == GateClass::Timer,
+                && contract::classify(wait)?.is_some_and(contract::Contract::is_timer),
             pool,
             locks_defaulted,
             resources,
@@ -64,27 +63,23 @@ fn gate_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) -> Result<(Option
     if landing(wait) {
         keys.insert(repository()?);
     }
-    let Some(policy) = wait.obligations.get("requirements") else {
+    let parsed;
+    let requirements = if let Some(policy) = wait.obligations.get("requirements") {
+        parsed = GateRequirements::deserialize(policy).map_err(|e| {
+            Error::new(
+                Code::InvalidState,
+                format!("invalid accepted gate locks: {e}"),
+            )
+        })?;
+        &parsed
+    } else if let Some(contract) = contract::classify(wait)? {
+        &contract.requirements
+    } else {
         // Never infer an opt-in from today's manifest, gate name or argv.
-        let pool = match contract::classify(wait)? {
-            GateClass::Build => Some("build"),
-            GateClass::Github => Some("github"),
-            GateClass::Production => Some("production"),
-            GateClass::Timer => None,
-            GateClass::Exclusive => {
-                keys.insert("global".into());
-                return Ok((None, true));
-            }
-        };
-        return Ok((pool.map(str::to_owned), false));
+        keys.insert("global".into());
+        return Ok((None, true));
     };
-    let requirements = GateRequirements::deserialize(policy).map_err(|e| {
-        Error::new(
-            Code::InvalidState,
-            format!("invalid accepted gate locks: {e}"),
-        )
-    })?;
-    for lock in requirements.locks {
+    for lock in &requirements.locks {
         let key = match lock.as_str() {
             "repository" if landing(wait) => continue,
             "repository" => repository()?,
@@ -104,7 +99,7 @@ fn gate_keys(keys: &mut BTreeSet<String>, wait: &AcceptedWait) -> Result<(Option
         keys.insert(key);
     }
     Ok((
-        requirements.pool.map(|n| n.as_str().to_owned()),
+        requirements.pool.as_ref().map(|n| n.as_str().to_owned()),
         requirements.locks_defaulted,
     ))
 }

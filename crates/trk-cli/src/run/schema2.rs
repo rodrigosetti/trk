@@ -1611,8 +1611,8 @@ impl Proposal<'_> {
                 binding.base,
                 binding.revision
             );
-            if let Some(pr) = &binding.pr {
-                let _ = write!(text, "\n  PR #{} {}", pr.number, pr.url);
+            if let Some(target) = &binding.target {
+                let _ = write!(text, "\n  {} {}", target.label, target.reference);
             }
             text.push_str("\n  Fresh verification required.");
         }

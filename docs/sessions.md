@@ -168,6 +168,12 @@ trk run 04kq7 --dry-run --json
 trk run 04kq7 --json
 ```
 
+`--target REF` passes a reference to the selected landing’s read-only
+[resolver](config-schema-2.md#delivery-target-resolvers). The reference need
+not be a URL. The example uses the standard GitHub bundle and the `--pr`
+spelling of `--target`. Other bundles can use different references, inputs
+and identity rules. A landing without a resolver supports only branch adoption.
+
 For an existing **local branch without a PR**, use `trk adopt 04kq7 --branch
 feature/existing --base main --dry-run` instead, then omit `--dry-run` to apply.
 The base must match the selected branch workflow. A PR URL takes no overrides:

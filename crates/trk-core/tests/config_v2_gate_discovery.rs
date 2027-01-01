@@ -323,8 +323,8 @@ fn selected_policy_disappearance_preserves_manual_and_never_selects_another_rout
 }
 
 #[test]
-fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
-    for kind in ["local_merge", "github_pr"] {
+fn bindings_contribute_only_their_selected_completion_gate() {
+    for kind in ["local_merge", "github_pr", "artifact-delivery"] {
         let text = ROUTES
             .replace(
                 "workspace = \"project_root\"",
@@ -378,6 +378,95 @@ fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
         assert!(replaced.manual.available);
         assert!(replaced.gates.is_empty());
         assert!(replaced.disabled_reason.unwrap().contains("differs"));
+    }
+}
+
+#[test]
+fn bound_defaults_project_typed_inputs_only_on_the_selected_completion() {
+    let routes = ROUTES
+        .replace("project_root", "issue_worktree")
+        .replace("deliverable = \"notes\"", "deliverable = \"branch\"");
+    let text = format!(
+        "{routes}{}\n{}",
+        gate("report-ready", "prerequisite"),
+        r#"
+[gates.deliver]
+description = "Observe delivery"
+purpose = "completion"
+permissions = ["artifact:read"]
+constraints = {exactly_one = [["build", "tag"]]}
+handler = {kind = "executable", argv = ["./not-run"], protocol = "gate-v1", resolver = {args = ["--resolve"], capability = "artifact:read"}}
+display = {fields = [], link_hosts = []}
+receipt = {bindings = ["wait_id", "revision", "repository", "base", "head"], evidence = {observed = "string"}, attestations = ["artifact:read"]}
+[gates.deliver.parameters]
+report = {type = "string", required = true, max_bytes = 4, description = "Report"}
+build = {type = "integer", required = true, min = 1, description = "Build"}
+tag = {type = "string", required = false, description = "Tag"}
+delay = {type = "duration", required = true, min = "1m", description = "Delay"}
+when = {type = "instant", required = true, description = "When"}
+reason = {type = "string", required = true, description = "Reason"}
+[landings.delivery]
+kind = "artifact"
+gate = "gates.deliver"
+[bindings.landing]
+"workflows.notes" = "landings.delivery"
+"#
+    );
+    let (_dir, _graph, catalog) = fixture(&text);
+    let workflow = &catalog.types["task"].route.value.workflow;
+    let landing = &catalog.bindings[&workflow.identity].value.landing;
+    let workspace = GateWorkspace {
+        issue_worktree: true,
+        branch: Some("feature".into()),
+        base: Some("main".into()),
+        repository: Some("/repo/.git".into()),
+    };
+    let mut discovery = discover(&catalog, "demo", workflow, Some(landing), &workspace).unwrap();
+    let before = serde_json::to_value(&discovery).unwrap();
+    for invalid in [
+        json!({"build": "42"}),
+        json!({"build": 0}),
+        json!({"build": 42, "report": "large"}),
+        json!({"build": 42, "tag": "stable"}),
+        json!({"delay": "59s"}),
+        json!({"when": "tomorrow"}),
+        json!({"unknown": true}),
+    ] {
+        assert!(
+            discovery
+                .apply_bound_defaults(invalid.as_object().unwrap())
+                .is_err()
+        );
+        assert_eq!(serde_json::to_value(&discovery).unwrap(), before);
+    }
+    let inputs =
+        json!({"build": 42, "report": "r1", "delay": "2m", "when": "2027-01-01T01:00:00+01:00"});
+    discovery
+        .apply_bound_defaults(inputs.as_object().unwrap())
+        .unwrap();
+    let gate = discovery.select("deliver").unwrap();
+    assert_eq!(gate.example.matches("--param ").count(), 1);
+    assert!(gate.example.contains("--param reason="));
+    assert!(
+        discovery
+            .select("report-ready")
+            .unwrap()
+            .example
+            .contains("--param report=")
+    );
+    let projected = serde_json::to_value(gate).unwrap();
+    assert_eq!(
+        projected["definition_fingerprint"],
+        before["gates"][1]["definition_fingerprint"]
+    );
+    for name in ["build", "report", "delay", "when"] {
+        let parameter = &projected["parameters"][name];
+        assert_eq!(parameter["required"], false);
+        if name == "when" {
+            assert_eq!(parameter["default"], "2027-01-01T00:00:00Z");
+        } else {
+            assert_eq!(parameter["default"], inputs[name]);
+        }
     }
 }
 
@@ -490,8 +579,6 @@ fn unrelated_configuration_edits_preserve_accepted_gate_validation() {
 
 #[test]
 fn completion_policy_is_discovered_and_changes_revoke_discovered_contracts() {
-    use trk_core::config_v2::gates::GateCompletionPolicy;
-
     let (_dir, _graph, mut catalog) = fixture(&format!(
         "{ROUTES}{}\ncompletion_policy = 'pr_level'\n",
         gate("report-ready", "prerequisite")
@@ -506,10 +593,6 @@ fn completion_policy_is_discovered_and_changes_revoke_discovered_contracts() {
     .unwrap();
     let selected = discovery.select("report-ready").unwrap();
     assert_eq!(
-        selected.completion_policy,
-        Some(GateCompletionPolicy::PrLevel)
-    );
-    assert_eq!(
         serde_json::to_value(selected).unwrap()["completion_policy"],
         "pr_level"
     );
@@ -523,7 +606,7 @@ fn completion_policy_is_discovered_and_changes_revoke_discovered_contracts() {
         .completion_policy
         .as_mut()
         .unwrap()
-        .value = GateCompletionPolicy::StrictAncestry;
+        .value = serde_json::from_value(json!("artifact-level")).unwrap();
     assert!(
         discovery
             .validate_inputs(
