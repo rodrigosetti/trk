@@ -213,7 +213,7 @@ impl RunPlan {
             };
             (name.as_str(), summary)
         }).collect();
-        json!({
+        let mut plan = json!({
             "issue_type": self.issue_type, "difficulty": self.difficulty, "issue": self.issue,
             "type": self.type_resource, "agent": self.agent, "workflow": self.workflow,
             "repository": self.repository,
@@ -232,7 +232,16 @@ impl RunPlan {
                 "file_paths": self.execution.files.keys().map(|path| redact(path)).collect::<Vec<_>>(),
                 "send_briefing": self.execution.send_briefing,
             },
-        })
+        });
+        // Retain one run-level snapshot, distinct from mutable issue details.
+        if let Some(binding) = plan["issue"]
+            .as_object_mut()
+            .and_then(|issue| issue.remove("work_binding"))
+        {
+            plan["work_binding"] = binding;
+            plan["fresh_verification_required"] = json!(true);
+        }
+        plan
     }
 }
 
@@ -306,6 +315,30 @@ fn briefing_prefix(text: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+fn append_adopted_work(briefing: &mut String, binding: &Value) {
+    let _ = writeln!(
+        briefing,
+        "\n## Adopted work (binding revision {})\n\nWorkspace: {}\nSource repository: {}; branch: {}\nDestination repository: {}; base: {}\nHead observed at adoption: {}",
+        binding["revision"],
+        binding["worktree"],
+        binding["source_repository"],
+        binding["branch"],
+        binding["destination_repository"],
+        binding["base"],
+        binding["observed_head"]
+    );
+    if let Some(pr) = binding.get("pr").filter(|pr| !pr.is_null()) {
+        let _ = writeln!(
+            briefing,
+            "Bound PR #{}: {} (provider ID {}). Use this PR only; do not create a duplicate or replacement.",
+            pr["number"], pr["url"], pr["id"]
+        );
+    }
+    briefing.push_str(
+        "Fresh verification is required for this run and the revision being delivered. Historical notes, commits, CI and receipts are not fresh evidence. Adoption grants no claim, launch, push, review, merge, queue or deployment authority. Follow the selected workflow and landing policy.\n",
+    );
 }
 
 fn append_briefing_history(briefing: &mut String, issue: &Value, epics: &[Epic]) {
@@ -805,6 +838,9 @@ impl<'g, 'p> Compiler<'g, 'p> {
             prompt::issue_text(&issue)
         );
         append_briefing_history(&mut briefing, &issue, input.epics);
+        if let Some(binding) = issue.get("work_binding") {
+            append_adopted_work(&mut briefing, binding);
+        }
         if !instructions.is_empty() {
             briefing.push_str("\n## Instructions\n\n");
             briefing.push_str(&instructions);

@@ -239,6 +239,9 @@ fn admit_shape(conn: &Connection, path: &Path, project: bool, version: i64) -> R
         if version >= 31 {
             expected.execute_batch(include_str!("migration_v31.sql"))?;
         }
+        if version >= 32 {
+            expected.execute_batch(include_str!("migration_v32.sql"))?;
+        }
         if conn
             .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='queue_intake'")?
             .exists([])?

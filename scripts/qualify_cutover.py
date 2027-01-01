@@ -89,7 +89,7 @@ def migrate(root, old, new, dashboard):
     report = cli(new, 'upgrade')
     db = report['database']
     require(report['read_only'] and report['apply']['supported'] and db['status'] == 'pending'
-            and (db['current_version'], db['target_version']) == (30, 31) and db['backup_required'], db)
+            and (db['current_version'], db['target_version']) == (30, 32) and db['backup_required'], db)
     # Real failure before migration: the required automatic snapshot cannot be made.
     backups = tracker / 'backups'
     backups.write_text('occupied')
@@ -100,7 +100,7 @@ def migrate(root, old, new, dashboard):
     require(cli(old, 'show', issue)['title'] == history['title'], 'failed upgrade lost old access')
     require(not cli(new, 'install')['db_created'], 'upgrade replaced existing database')
     require(cli(new, 'whoami')['skill'] == 'current', 'known predecessor guidance was not refreshed')
-    require(schema(tracker / 'trk.db') == 31 and schema(root / 'backup.sqlite') == 30
+    require(schema(tracker / 'trk.db') == 32 and schema(root / 'backup.sqlite') == 30
             and any(schema(path) == 30 for path in backups.glob('trk.db.migration-*.db')), 'missing recovery copy')
     cli(old, 'note', issue, 'obsolete writer', error='newer_database')
     require(not cli(new, 'server', 'status')['running'], 'offline install started a server')
@@ -127,7 +127,7 @@ def migrate(root, old, new, dashboard):
     skill.rename(root / 'upgraded-skill')
     (root / 'before-skill').rename(skill)
     require(cli(old, 'show', issue, '--with', 'runs,claims,notes') == history, 'offline restore lost history')
-    print(f'PASS {old.name}: failed snapshot, 30 -> 31, old writer fenced, stale socket, disabled intent, retained run and offline restore')
+    print(f'PASS {old.name}: failed snapshot, 30 -> 32, old writer fenced, stale socket, disabled intent, retained run and offline restore')
 
 
 def main():

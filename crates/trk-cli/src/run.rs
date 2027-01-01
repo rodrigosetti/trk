@@ -343,7 +343,7 @@ impl Replacement<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum WorktreePlan {
+pub(crate) enum WorktreePlan {
     Create,
     Reuse,
 }
@@ -401,6 +401,16 @@ pub(crate) fn issue_branch_binding(
     id: &str,
     run: Option<&str>,
 ) -> Result<Option<String>> {
+    // Only prospective work follows an adoption. A recorded run never does.
+    if run.is_none()
+        && let Some(binding) = c.work_binding(id)?
+    {
+        return Ok(Some(binding.branch));
+    }
+    recorded_branch(c, id, run)
+}
+
+fn recorded_branch(c: &trk_core::Ctx<'_>, id: &str, run: Option<&str>) -> Result<Option<String>> {
     use rusqlite::OptionalExtension;
     // Preserve native branch bindings. Imported names are historical evidence,
     // never authority to adopt a checkout or select a landing target.
@@ -415,8 +425,43 @@ pub(crate) fn issue_branch_binding(
         .optional()?)
 }
 
+/// Session files still belong to the new run. Only the prospective issue
+/// worktree and its launch directory come from the published binding.
+pub(crate) fn launch_workspace<'a>(
+    env: &'a Env,
+    id: &str,
+    repository: Option<&str>,
+    session: &str,
+    binding: Option<&trk_core::adoption::WorkBinding>,
+) -> Result<(trk_core::context::RunPaths<'a>, String)> {
+    let mut paths = env.loc.run_paths(&env.schema2, id, repository, session)?;
+    let Some(binding) = binding else {
+        return Ok((paths, env.base()));
+    };
+    let repo = paths
+        .repository
+        .as_mut()
+        .filter(|_| repository == Some(binding.repository_id.as_str()))
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidState,
+                "adopted work belongs to a different repository",
+            )
+            .with_issue(id)
+            .with_hint("inspect the issue's repository and adopted work before retrying")
+        })?;
+    repo.worktree = PathBuf::from(&binding.worktree);
+    repo.cwd.clone_from(&repo.worktree);
+    Ok((paths, binding.base.clone()))
+}
+
 /// Preview and launch share this read-only decision; no checkout is adopted.
-fn select_worktree(checkout: &Path, path: &Path, id: &str, branch: &str) -> Result<WorktreePlan> {
+pub(crate) fn select_worktree(
+    checkout: &Path,
+    path: &Path,
+    id: &str,
+    branch: &str,
+) -> Result<WorktreePlan> {
     struct Registration<'a> {
         path: PathBuf,
         branch: Option<&'a [u8]>,

@@ -1,5 +1,6 @@
 //! `trk`: a local issue tracker and agent launcher.
 
+mod adopt;
 mod check;
 mod commands;
 mod completion;
@@ -210,6 +211,24 @@ enum Cmd {
         /// Include full catalog provenance and inheritance lineage
         #[arg(long)]
         verbose: bool,
+    },
+    /// Bind an existing branch or open PR to future runs. Only humans may apply.
+    Adopt {
+        /// Exact issue ID
+        #[arg(add = ArgValueCompleter::new(completion::issue_ids))]
+        issue: String,
+        /// HTTPS pull request URL on the selected repository's trusted GitHub host
+        #[arg(long, conflicts_with_all = ["branch", "base"], required_unless_present = "branch")]
+        pr: Option<String>,
+        /// Existing local branch in the issue's repository
+        #[arg(long, required_unless_present = "pr", requires = "base")]
+        branch: Option<String>,
+        /// Destination branch; must match the selected workflow's base
+        #[arg(long, requires = "branch")]
+        base: Option<String>,
+        /// Inspect without preparing a workspace or publishing a binding
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Discover waiting gates for an issue without probing or running handlers
     Gates {

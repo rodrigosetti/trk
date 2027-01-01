@@ -263,7 +263,7 @@ Keep other clients out until finished. Do not use a direct `cargo install
    run ordinary commands such as `whoami` or `worker list` during review. Compare
    trusted contexts, defaults and launcher profiles against your prior plans.
    Only type `upgrade` if compatible. A supported SQLite migration (including
-   **30 → 31**) is part of this confirmation. The script checks durable owners
+   **30 or 31 → 32**) is part of this confirmation. The script checks durable owners
    and unfinished effects on a private, unmigrated snapshot while both listeners
    are fenced. A null `activity` is **not** clearance. Unresolved plans, changed
    inputs, unknown sources or unsupported storage stop the upgrade. No semantic
@@ -287,7 +287,7 @@ marker to force a retry. Check `intent.json` against `--version` and `server
 status` in the same home. Do not use ordinary reads until it is safe for
 automation to run.
 
-**Pre-replacement retry (including a refused 30 → 31 review):** after the
+**Pre-replacement retry (including a refused storage upgrade review):** after the
 last session and landing have finished, exclude other installers, clients and
 new admissions. From the updated primary checkout in a human terminal:
 
@@ -304,11 +304,11 @@ protocol 3, storage 30), queue and worker intent. Leave the marker and prior
 backup in place. Run `./install.sh`. It checks the archived binary, checksums,
 home, intent and pre-replacement review, then takes a **new** backup and review.
 The old pending review was refused before replacement; it never authorizes
-apply. Check the new directory and `review.json` (`30 → 31`, supported, no
+apply. Check the new directory and `review.json` (`30 → 32`, supported, no
 admission error, `offline_blockers: []`, no unexpected plan changes). Type
 `upgrade`, then `restart` only after successful verification if prompted.
 An already stopped server stays stopped. Check `"$old" server status --json`
-at the same destination for storage 31 and original intent. If running,
+at the same destination for storage 32 and original intent. If running,
 check `trk queue status --json` and `trk worker list --json`. No separate
 migration, queue enable or worker enable is needed.
 
@@ -1096,7 +1096,7 @@ absolute checkout, session and automation paths pointing at real resources.
 | Project release `v0.1.0` (SQLite 28), other project databases through 29 | Keep original binary and selectors. Use the [offline import runbook](#human-cutover-runbook), not `install` in that directory. |
 | Pre-server per-user `928e9e0` or first dashboard `7ff7194` (SQLite 30, JSON 12) | Manual drain and offline `install` below. The attended source installer requires a compatible server lifecycle. |
 | Per-user SQLite 30 with matching server lifecycle (e.g. `9f8145e057`) | [Attended source upgrade and interrupted upgrade recovery](#source--cargo-installation) for source installs; otherwise use the manual path. |
-| Current per-user SQLite 31 | Review configuration and exact binary compatibility too. Use the manual path or [attended source upgrade](#source--cargo-installation), not both. |
+| Per-user SQLite 31 or current SQLite 32 | Review configuration and exact binary compatibility too. Use the manual path or [attended source upgrade](#source--cargo-installation), not both. |
 
 1. **Drain with the original tools.** Follow [Stop and back up](#stop-and-back-up).
    Save queue options and each worker's enabled state, scope, slots and destination.
@@ -1121,7 +1121,7 @@ absolute checkout, session and automation paths pointing at real resources.
 
    Compare the build commit with `RELEASE.json`. Require the correct home,
    `read_only: true`, supported apply, available resources and either `current`
-   or exactly **30 → 31** pending. A missing activity report on pending storage
+   or **30 → 32** or **31 → 32** pending. A missing activity report on pending storage
    is not proof of drain. Review [configuration changes](#preview-and-optional-configuration-changes)
    separately. Resolve diagnostics first. Never patch storage versions or copy
    the database into a fresh install to get past a refusal.
@@ -1134,9 +1134,9 @@ absolute checkout, session and automation paths pointing at real resources.
    ```
 
    Use the original `--bundle github`, `--minimal` or `--from FILE.toml` when
-   applicable. Require `db_created: false`, database `current` at 31, stopped
+   applicable. Require `db_created: false`, database `current` at 32, stopped
    listener, `automation.queue.enabled: false` and `workers_enabled: 0`.
-   Check the automatic pre-migration copy under `backups/` for a 30 upgrade.
+   Check the automatic pre-migration copy under `backups/` for either upgrade.
    On failure stop here: keep the error, binaries and both copies. With a
    compatible build inspect `upgrade --json`, `server status --json` and
    `server logs --json` without starting automation. Do not assume a failing
@@ -1429,8 +1429,10 @@ and enable the intended workers. Neither action implies the other.
 
 Configuration grammar **2**, SQLite schema versions, the JSON envelope version
 and bundle API versions are independent. The per-user storage format starts
-at SQLite **30**. This build uses **31**. Use `upgrade` to preview and
-`install` offline to migrate a compatible 30 home. Newer databases return `newer_database`.
+at SQLite **30**. This build uses **32**. Use `upgrade` to preview and
+`install` offline to migrate a compatible 30 or 31 home. Newer databases return `newer_database`.
+Older writers cannot honor adopted work. They must not reopen upgraded homes;
+restore the complete pre-upgrade backup with its matching binary to roll back.
 
 **Do not replace an existing project binary with this build.** Project databases
 through 29 require an explicit offline import into a separate installation.
@@ -1442,7 +1444,7 @@ tracker directory and backups. Never edit SQLite header values to bypass admissi
 
 **Historical reference begins here.** This section and the schema-25
 procedure below describe compatible **project binaries only**, not the
-per-user CLI or a shortcut to SQLite 31. Use the [human cutover runbook](#human-cutover-runbook)
+per-user CLI or a shortcut to SQLite 32. Use the [human cutover runbook](#human-cutover-runbook)
 to import eligible project databases. The old selectors, local paths and
 operator examples below apply only to those historical versions.
 

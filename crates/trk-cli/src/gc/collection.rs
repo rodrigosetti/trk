@@ -15,6 +15,22 @@ fn item(owner: &Owner, resource: Resource, removed: &mut Vec<String>) -> Result<
     Ok(item)
 }
 
+// Manual cwd observations neither authorize nor veto a proven owner.
+fn manual_observation(
+    owner: &Owner,
+    targets: &Targets,
+    path: &Path,
+    primary: Option<&Path>,
+) -> bool {
+    owner.run.is_none()
+        && (primary.is_some_and(|root| resolved(path).is_ok_and(|p| p == root))
+            || targets.owners.iter().any(|o| {
+                o.resources
+                    .as_ref()
+                    .is_some_and(|r| r.worktree == owner.claim.worktree)
+            }))
+}
+
 impl Collection<'_> {
     pub(super) fn collect_targets(
         &mut self,
@@ -132,15 +148,7 @@ impl Collection<'_> {
             let Some(path) = claim.worktree.as_deref().map(Path::new) else {
                 continue;
             };
-            // Manual cwd observations neither authorize nor veto a proven owner.
-            if owner.run.is_none()
-                && (primary.is_some_and(|root| resolved(path).is_ok_and(|p| p == root))
-                    || targets.owners.iter().any(|o| {
-                        o.resources
-                            .as_ref()
-                            .is_some_and(|r| r.worktree == claim.worktree)
-                    }))
-            {
+            if manual_observation(owner, targets, path, primary) {
                 continue;
             }
             if !seen_paths.insert((&claim.host, path)) {
@@ -152,10 +160,14 @@ impl Collection<'_> {
                 if seen_branches.insert(git.name) {
                     branch_owners.push((owner, git));
                 }
-                capture(
-                    worktree(git, targets, self.env, self.cwd, self.dry_run),
-                    &mut self.errors,
-                )
+                if targets.adopted_branches.contains(git.name) {
+                    Resource::new("skipped", "adopted worktree is not disposable launch state")
+                } else {
+                    capture(
+                        worktree(git, targets, self.env, self.cwd, self.dry_run),
+                        &mut self.errors,
+                    )
+                }
             } else if std::fs::symlink_metadata(path)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             {
@@ -175,10 +187,14 @@ impl Collection<'_> {
         }
         let worktree = Resource::summary(paths, "no recorded worktrees");
         for (owner, git) in branch_owners {
-            let resource = capture(
-                branch(git, worktree.collected(), &planned_paths, self.dry_run),
-                &mut self.errors,
-            );
+            let resource = if targets.adopted_branches.contains(git.name) {
+                Resource::new("skipped", "adopted branch is not disposable launch state")
+            } else {
+                capture(
+                    branch(git, worktree.collected(), &planned_paths, self.dry_run),
+                    &mut self.errors,
+                )
+            };
             let mut entry = item(owner, resource, removed)?;
             entry["branch"] = json!(git.name);
             branches.push(entry);

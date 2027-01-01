@@ -83,6 +83,9 @@ pub fn show_ids(ids: &[String]) -> Result<()> {
 /// cannot be resolved, read or serialized.
 pub fn show(c: &Ctx<'_>, id: &str, with: With, verbose: bool, mentions: bool) -> Result<Value> {
     let mut issue = serde_json::to_value(crate::detail(c, id, with)?)?;
+    if let Some(binding) = c.work_binding(id)? {
+        issue["work_binding"] = json!(binding);
+    }
     if mentions {
         let description =
             c.issue_references(id, issue["description"].as_str().unwrap_or_default())?;
@@ -149,6 +152,9 @@ pub fn show(c: &Ctx<'_>, id: &str, with: With, verbose: bool, mentions: bool) ->
                 .is_some_and(|seq| *seq > event.seq)
                 || run_id.is_some_and(|id| started_runs.contains(id));
             launch["status"] = json!(if started { "started" } else { "prepared" });
+            if let Some(binding) = plan.get("work_binding") {
+                launch["work_binding"] = binding.clone();
+            }
             launch["agent"] = plan["agent"]["reference"]["identity"]["name"].clone();
             launch["model"] = plan["model"].clone();
             if let Some(run_id) = run_id {

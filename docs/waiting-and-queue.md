@@ -462,6 +462,16 @@ parameters cannot redirect it. PR number remains the only input; this is
 read-only observation, not approval, merge, review submission, thread resolution
 or CI-rerun authority.
 
+Both `wait --dry-run` and actual submission make an authenticated read with
+`gh api graphql` before accepting a PR. Missing credentials, unavailable data,
+a closed unmerged PR or a different repository, branch or base leave the claim
+intact. `PR_SOURCE_MISMATCH` identifies the expected and observed source.
+To continue a different branch, finish the current session and have a human
+[adopt the work](sessions.md#continue-an-existing-branch-or-pull-request)
+before launching again. For an adopted PR, omit `--param pr=...`; if supplied,
+it must name that exact PR. A managed launch and fresh verification are still
+required. This read is not a merge observation or a completion receipt.
+
 #### PR completion policy and existing waits
 
 **Default change:** newly selected standard gates use `pr_level` completion,

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Humans can use `trk adopt ID --pr URL` or `--branch NAME --base BASE` to continue existing work in a dedicated checkout. Preview with `--dry-run`. GitHub waits now check PR identity with authenticated `gh` before preview or submission, and default to an adopted PR. **SQLite 32 is a one-way upgrade from 30 or 31.** Drain and back up before upgrading; rollback requires the previous binary and matching backup.
+
 - The dashboard’s Launch session dialog accepts an optional multiline **Launch message**, appended as written to the initial prompt for that run only.
 
 - `trk wait ID --gate blockers-satisfied --reason TEXT` pauses an active session until its live blockers satisfy `all` or `any`. It follows dependency changes across repositories without polling and requests a wake, never completion. Existing 3.0.0 sessions keep their original gates; start a new session to select the new gate.

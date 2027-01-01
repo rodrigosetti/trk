@@ -492,6 +492,10 @@ impl Renderer {
             .as_str()
             .unwrap_or("No repository");
         let _ = writeln!(s, "{} {repository}", self.dim("repository"));
+        if let Some(binding) = i.get("work_binding") {
+            let _ = writeln!(s, "{}", self.heading("Adopted work"));
+            s.push_str(&kv(binding, 2));
+        }
         let blocker_mode = i["blocker_mode"].as_str().unwrap_or("all");
         let requirement = if blocker_mode == "any" {
             "one blocker must finish as done"

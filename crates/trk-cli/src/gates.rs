@@ -1,5 +1,7 @@
 //! Policy-bound gate discovery, acceptance and execution-pin revalidation.
 
+mod github;
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -22,6 +24,17 @@ use trk_core::waits::{GateSchedule, GatedWait};
 use crate::env::Env;
 use crate::render::Out;
 
+pub(crate) use github::github_pr;
+
+#[derive(Debug)]
+pub(crate) struct ObservedPr {
+    pub(crate) pr: trk_core::adoption::PullRequest,
+    pub(crate) branch: String,
+    pub(crate) base: String,
+    pub(crate) head: String,
+    pub(crate) state: String,
+}
+
 fn invalid(error: impl std::fmt::Display) -> Error {
     Error::new(Code::ConfigInvalid, error.to_string())
 }
@@ -43,6 +56,8 @@ pub(crate) fn current(
 ) -> Result<GateDiscovery> {
     let id = shown_id(issue)?;
     let schema = &env.schema2;
+    let binding = &issue["work_binding"];
+    let worktree = worktree.or_else(|| binding["worktree"].as_str().map(Path::new));
     let default_worktree = issue["repository"]["id"]
         .as_str()
         .filter(|_| worktree.is_none())
@@ -51,10 +66,51 @@ pub(crate) fn current(
     let workspace = workspace(
         issue["repository"]["git_common_dir"].as_str(),
         worktree.or(default_worktree.as_deref()),
-        env.user.run.base.clone(),
-        branch.unwrap_or_default(),
+        binding["base"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| env.user.run.base.clone()),
+        branch
+            .or_else(|| binding["branch"].as_str())
+            .unwrap_or_default(),
     );
-    discover_type(env, id, issue["type"].as_str(), &workspace)
+    let mut discovery = discover_type(env, id, issue["type"].as_str(), &workspace)?;
+    show_bound_pr(&mut discovery, binding);
+    Ok(discovery)
+}
+
+// Discovery is offline. Show the exact PR default rather than a sample number
+// that would be refused; admission still validates against the catalog.
+fn show_bound_pr(discovery: &mut GateDiscovery, binding: &Value) {
+    let Some(number) = binding["pr"]["number"].as_i64() else {
+        return;
+    };
+    for gate in &mut discovery.gates {
+        if gate.purpose != trk_core::config_v2::gates::GatePurpose::Completion
+            || !gate.permissions.iter().any(|p| p == "provider:read")
+        {
+            continue;
+        }
+        if let Some((
+            _,
+            GateParameter::Integer {
+                required, default, ..
+            },
+        )) = gate
+            .parameters
+            .iter_mut()
+            .find(|(name, _)| name.as_str() == "pr")
+        {
+            *required = false;
+            *default = Some(number);
+            if let Some((prefix, rest)) = gate.example.split_once(" --param pr=") {
+                gate.example = format!(
+                    "{prefix} {}",
+                    rest.split_once(' ').map_or("", |(_, suffix)| suffix)
+                );
+            }
+        }
+    }
 }
 
 fn discover_type(
@@ -162,6 +218,14 @@ impl Origin {
                 revision,
             })
         })
+    }
+
+    // Only the originating launch, never a later issue binding, supplies PR
+    // defaults or workspace and delivery authority for a live session.
+    fn binding(&self) -> &Value {
+        self.plan
+            .as_ref()
+            .map_or(&Value::Null, |plan| &plan["work_binding"])
     }
 
     fn environment(&self, env: &Env) -> Result<Option<Env>> {
@@ -274,7 +338,18 @@ fn discover_origin(
                 "The live session has no recorded workflow/landing plan; select current policy in a new session",
             ));
         }
-        return current(env, issue, worktree.map(Path::new), Some(&origin.branch));
+        let mut discovery = current(env, issue, worktree.map(Path::new), Some(&origin.branch))?;
+        if claim.is_some() && !issue["work_binding"].is_null() {
+            for gate in &mut discovery.gates {
+                if gate.purpose == trk_core::config_v2::gates::GatePurpose::Completion {
+                    gate.availability = "disabled".into();
+                    gate.disabled_reason = Some(format!(
+                        "Adopted work requires its own launch; end the ordinary claim and use trk run {id}"
+                    ));
+                }
+            }
+        }
+        return Ok(discovery);
     };
     let base = plan["base"]
         .as_str()
@@ -286,7 +361,9 @@ fn discover_origin(
         base,
         &origin.branch,
     );
-    discover_plan(env, id, plan, definition, &workspace)
+    let mut discovery = discover_plan(env, id, plan, definition, &workspace)?;
+    show_bound_pr(&mut discovery, origin.binding());
+    Ok(discovery)
 }
 
 fn discover_plan(
@@ -419,6 +496,18 @@ impl Admission {
         {
             return Err(origin_changed(&self.issue));
         }
+        let context = &self.gate.context;
+        if self.gate.purpose == trk_core::waits::GatePurpose::Completion
+            && (issue["work_binding"] != context["work_binding"]
+                || context["worktree_identity"]
+                    != trk_core::repository::file_identity(Path::new(
+                        context["worktree"]
+                            .as_str()
+                            .ok_or_else(|| origin_changed(&self.issue))?,
+                    ))?)
+        {
+            return Err(origin_changed(&self.issue));
+        }
         c.wait_gated(&self.issue, reason, self.gate)
     }
 }
@@ -491,7 +580,22 @@ pub(crate) fn accept(
         return Err(origin_changed(id));
     }
     let schema = &env.schema2;
-    let inputs = submission_inputs(&selected.parameters, params)?;
+    let mut inputs = submission_inputs(&selected.parameters, params)?;
+    if selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion {
+        if origin.binding() != &origin.issue["work_binding"]
+            || (!origin.binding().is_null()
+                && origin.claim.as_ref().is_none_or(|c| c.run_id.is_none()))
+        {
+            return Err(origin_changed(id).with_hint(format!(
+                 "Adopted work requires a matching managed launch; use trk run {id} after ending the current claim."
+             )));
+        }
+        if let Some(number) = origin.binding()["pr"]["number"].as_i64()
+            && !inputs.iter().any(|(name, _)| name == "pr")
+        {
+            inputs.push(("pr".into(), number.into()));
+        }
+    }
     let inputs = discovery
         .validate_inputs(&schema.catalog, name, inputs, requested_on_pass)
         .map_err(admission_error)?;
@@ -558,6 +662,30 @@ pub(crate) fn accept(
     let current_workflow =
         workflow.ok_or_else(|| admission_error("selected workflow is no longer active"))?;
     let context = gate_context(env, id, &origin, &discovery, selected, deadline)?;
+    if !context["provider"].is_null() {
+        let number = inputs
+            .get("pr")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| admission_error("GitHub completion requires a PR number"))?;
+        github::admit(id, &context, number)?;
+        // Provider I/O can block. Do not admit the response against a checkout,
+        // head or origin that changed while it was in flight.
+        let path = Path::new(
+            context["worktree"]
+                .as_str()
+                .ok_or_else(|| origin_changed(id))?,
+        );
+        let primary = Path::new(
+            context["primary_worktree"]
+                .as_str()
+                .ok_or_else(|| origin_changed(id))?,
+        );
+        if context["provider"] != provider(primary, path, selected)?
+            || context["head_oid"] != completion_head(&origin, path)?
+        {
+            return Err(origin_changed(id));
+        }
+    }
     serde_json::to_writer(RequestBytes(0), &(&inputs, &context)).map_err(admission_error)?;
     let mut display = serde_json::from_value::<trk_core::gate::DisplaySchema>(
         serde_json::to_value(&selected.display)?,
@@ -718,7 +846,8 @@ fn gate_context(
             &origin.branch,
         )
         .map_err(admission_error)?;
-        let (head_oid, provider) = completion_target(origin, recorded, primary, selected)?;
+        let head_oid = completion_head(origin, recorded)?;
+        let provider = provider(&primary.primary, recorded, selected)?;
         branch_context.insert(
             "worktree_identity".into(),
             json!(trk_core::repository::file_identity(recorded)?),
@@ -753,6 +882,14 @@ fn gate_context(
     };
     context.extend(trusted);
     context.extend(branch_context);
+    context.remove("work_binding");
+    let binding = origin.binding();
+    if !binding.is_null() {
+        if completion {
+            check_binding(id, binding, &context)?;
+        }
+        context.insert("work_binding".into(), binding.clone());
+    }
     if let Some(policy) = selected.completion_policy {
         context.insert("completion_policy".into(), serde_json::to_value(policy)?);
     }
@@ -770,26 +907,59 @@ fn gate_context(
     Ok(Value::Object(context))
 }
 
-fn completion_target(
-    origin: &Origin,
-    recorded: &Path,
-    primary: &crate::env::GitInfo,
-    selected: &DiscoveredGate,
-) -> Result<(String, Value)> {
-    let git = |cwd: &Path, args: &[&str]| -> Result<String> {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .env_clear()
-            .envs(
-                std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
-            )
-            .output()?;
-        if !output.status.success() {
-            return Err(admission_error(String::from_utf8_lossy(&output.stderr)));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
+fn check_binding(
+    id: &str,
+    binding: &Value,
+    context: &serde_json::Map<String, Value>,
+) -> Result<()> {
+    if [
+        "repository_id",
+        "git_identity",
+        "worktree",
+        "worktree_identity",
+        "branch",
+        "base",
+        "workflow",
+        "landing",
+    ]
+    .iter()
+    .any(|key| context.get(*key) != binding.get(*key))
+        || context.get("definition_fingerprint") != binding.get("policy")
+    {
+        return Err(origin_changed(id)
+            .with_hint("Restore the adopted worktree and launch policy; no wait created."));
+    }
+    let provider = &context["provider"];
+    if provider["host"] != binding["host"]
+        || (!provider.is_null()
+            && (provider["repository"] != binding["destination_repository"]
+                || provider["head_repository"] != binding["source_repository"]))
+    {
+        return Err(admission_error(
+            "GitHub origin does not match the adopted source and destination",
+        )
+        .with_issue(id)
+        .with_detail("reason", "PR_ORIGIN_MISMATCH")
+        .with_hint("Restore the adopted origin before waiting. No wait created."));
+    }
+    Ok(())
+}
+
+fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .envs(std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")))
+        .output()?;
+    if !output.status.success() {
+        return Err(admission_error(String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn completion_head(origin: &Origin, recorded: &Path) -> Result<String> {
     if git(recorded, &["branch", "--show-current"])? != origin.branch
         || !git(
             recorded,
@@ -801,40 +971,46 @@ fn completion_target(
             "branch completion requires the clean recorded issue branch",
         ));
     }
-    let head_oid = git(recorded, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    git(recorded, &["rev-parse", "--verify", "HEAD^{commit}"])
+}
+
+pub(crate) fn provider(
+    primary: &Path,
+    worktree: &Path,
+    selected: &DiscoveredGate,
+) -> Result<Value> {
     // Only trusted gate configuration may authorize a provider host. Neither
     // wait parameters nor the queue user's GH_HOST participates in binding.
-    let provider = if selected.permissions.iter().any(|p| p == "provider:read") {
-        let (host, repository) =
-            github_repository(&git(&primary.primary, &["remote", "get-url", "origin"])?)
-                .ok_or_else(|| {
-                    admission_error("destination origin is not a supported GitHub remote")
-                })?;
-        if !selected
-            .display
-            .link_hosts
-            .iter()
-            .any(|allowed| allowed == &host)
-        {
-            return Err(admission_error(
-                "destination GitHub host is not configured in gate display.link_hosts",
-            ));
-        }
-        // The destination uses origin's fetch URL; the issue head lives at
-        // origin's push URL, which may be a same-host fork.
-        let (head_host, head_repository) =
-            github_repository(&git(recorded, &["remote", "get-url", "--push", "origin"])?)
-                .ok_or_else(|| admission_error("issue origin is not a supported GitHub remote"))?;
-        if head_host != host {
-            return Err(admission_error(
-                "issue and destination GitHub hosts must match",
-            ));
-        }
-        json!({"host":host, "repository":repository, "head_repository":head_repository})
-    } else {
-        Value::Null
-    };
-    Ok((head_oid, provider))
+    if !selected.permissions.iter().any(|p| p == "provider:read") {
+        return Ok(Value::Null);
+    }
+    let (host, repository) =
+        github_repository(&git(primary, &["remote", "get-url", "--all", "origin"])?).ok_or_else(
+            || admission_error("destination origin is not a supported GitHub remote"),
+        )?;
+    if !selected
+        .display
+        .link_hosts
+        .iter()
+        .any(|allowed| allowed == &host)
+    {
+        return Err(admission_error(
+            "destination GitHub host is not configured in gate display.link_hosts",
+        ));
+    }
+    // The destination uses origin's fetch URL; the issue head lives at
+    // origin's push URL, which may be a same-host fork.
+    let (head_host, head_repository) = github_repository(&git(
+        worktree,
+        &["remote", "get-url", "--push", "--all", "origin"],
+    )?)
+    .ok_or_else(|| admission_error("issue origin is not a supported GitHub remote"))?;
+    if head_host != host {
+        return Err(admission_error(
+            "issue and destination GitHub hosts must match",
+        ));
+    }
+    Ok(json!({"host":host, "repository":repository, "head_repository":head_repository}))
 }
 
 /// CLI input is local: the service receives typed values and immutable bytes,

@@ -323,8 +323,8 @@ and launcher destinations retain their scope even when names coincide.
   isolated attempts recover the same attempt's receipt without resubmitting code;
   completed evidence is reused for delivery, not executed again.
 
-The per-user storage boundary is SQLite version **31** with application ID
-`TRKU`, upgraded from **30** after [offline review](install-upgrade.md#server-cutover).
+The per-user storage boundary is SQLite version **32** with application ID
+`TRKU`, upgraded from **30 or 31** after [offline review](install-upgrade.md#server-cutover).
 Ordinary opens, read-only observers, install and upgrade admission check
 the installation identity and layout. Project versions through 29 are not
 earlier installation versions. Keep their matching binary and complete backups;
@@ -336,7 +336,7 @@ Configuration grammar 2 and JSON output versions are independent.
 ### Data model
 
 [`schema.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/schema.sql)
-and the version 31 queue migration initialize fresh databases at the current storage identity.
+and the queue and work binding migrations initialize fresh databases at the current storage identity.
 The frozen [project fixture](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/tests/fixtures/schema_v26.sql)
 and forward steps through 29 exercise legacy layouts separately. No repository
 is inferred by storage. A successful creation or explicit reassignment records

@@ -23,6 +23,7 @@ pub(super) struct Targets {
     pub checkout: Option<Checkout>,
     pub terminals: Vec<String>,
     pub protected: Vec<PathBuf>,
+    pub adopted_branches: BTreeSet<String>,
     supervisors: Vec<(i64, String, String)>,
     pub gate_artifacts: Option<Resource>,
 }
@@ -125,9 +126,32 @@ impl Targets {
              UNION SELECT primary_root FROM repository
              UNION SELECT git_common_dir FROM repository",
         )?;
-        let protected = stmt
+        let mut protected: Vec<_> = stmt
             .query_map([id], |r| r.get::<_, String>(0).map(PathBuf::from))?
             .collect::<rusqlite::Result<_>>()?;
+        // A launch in adopted work proves use, never ownership for deletion.
+        // Protect superseded bindings and interrupted preparations too, even
+        // when a different, earlier run recorded the same path or branch.
+        let mut adopted_branches = BTreeSet::new();
+        if c.conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?
+            >= 32
+        {
+            let mut adopted = c.conn.prepare(
+                "SELECT json_extract(record, '$.worktree'),
+                        CASE WHEN json_extract(record, '$.repository_id') = ?1
+                             THEN json_extract(record, '$.branch') END FROM work_binding
+                 UNION ALL SELECT worktree, CASE WHEN repository_id = ?1 THEN branch END
+                 FROM adoption_intent",
+            )?;
+            let mut rows = adopted.query([issue.repository_id.as_deref()])?;
+            while let Some(row) = rows.next()? {
+                protected.push(PathBuf::from(row.get::<_, String>(0)?));
+                if let Some(branch) = row.get::<_, Option<String>>(1)? {
+                    adopted_branches.insert(branch);
+                }
+            }
+        }
         // Handler blobs are content-addressed and shared. The wait, not any
         // one launch, owns the journal across retries and replacement runs.
         let mut waits = c.conn.prepare(
@@ -150,6 +174,7 @@ impl Targets {
             checkout,
             terminals: protected_terminals(c, id, host)?,
             protected,
+            adopted_branches,
             supervisors,
             gate_artifacts,
         })

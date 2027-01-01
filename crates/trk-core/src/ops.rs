@@ -1147,6 +1147,9 @@ impl Ctx<'_> {
             }
             issue.state = State::Claimed;
         }
+        if let Some(path) = opts.worktree.as_deref() {
+            self.check_adopted_path(&id, path)?;
+        }
         self.check_gc_overlap(opts.worktree.as_deref(), opts.terminal.as_deref())?;
         issue.wake_count = lineage.map_or(0, |(_, count, _)| count);
         self.save_issue(&issue)?;

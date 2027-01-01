@@ -260,6 +260,8 @@ impl Ctx<'_> {
             "SELECT EXISTS (
                 SELECT 1 FROM check_lock WHERE current_issue_id = ?1
                 UNION ALL SELECT 1 FROM queue_execution WHERE issue_id = ?1
+                UNION ALL SELECT 1 FROM work_binding WHERE issue_id = ?1
+                UNION ALL SELECT 1 FROM adoption_intent WHERE issue_id = ?1
                 UNION ALL
                 SELECT 1 FROM run r LEFT JOIN run_session s ON s.run_id = r.id
                 WHERE r.issue_id = ?1 AND (r.ended_at IS NULL OR (s.revoked = 0 AND s.pid IS NOT NULL)

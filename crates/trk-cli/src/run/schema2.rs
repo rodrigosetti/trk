@@ -6,9 +6,9 @@ use super::{
     ActorId, BTreeMap, ClaimOpts, Code, DirBuilderExt, Duration, Env, Error, Launcher,
     OpenOptionsExt, Out, Path, PathBuf, PermissionsExt, Replacement, Result, RexInput, RunArgs,
     RunOpts, State, Value, With, WorktreePlan, Write, delivery, ensure_worktree, foreground_status,
-    harness, hostname, issue_branch, issue_branch_binding, json, launch_store, launcher,
-    original_admission, qualify_launch, require_ready, select_worktree, send_with_retry, trk_bin,
-    worktree_identity,
+    harness, hostname, issue_branch, json, launch_store, launch_workspace, launcher,
+    original_admission, qualify_launch, recorded_branch, require_ready, select_worktree,
+    send_with_retry, trk_bin, worktree_identity,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -16,6 +16,7 @@ use trk_agent::plan::{
     Availability, AvailabilityKind, CompileInput, Overrides, RunPlan, SessionContext,
 };
 use trk_app::launch::{Destination, Launch, Preview};
+use trk_core::adoption::WorkBinding;
 use trk_core::config_v2::Workspace;
 use trk_core::context::RunPaths;
 use trk_core::model::Epic;
@@ -256,7 +257,7 @@ fn write_files(
 
 /// A bounded selection summary: never serialize rendered prompts or provenance here.
 fn receipt(plan: &RunPlan, identity: &Value, status: &str, delivery: &str) -> Value {
-    json!({
+    let mut data = json!({
         "issue": plan.issue["id"],
         "repository": plan.issue["repository"],
         "run_id": identity["run_id"],
@@ -280,7 +281,13 @@ fn receipt(plan: &RunPlan, identity: &Value, status: &str, delivery: &str) -> Va
         "status": status,
         "briefing_delivery": delivery,
         "warnings": [],
-    })
+    });
+    if let Some(binding) = plan.issue.get("work_binding") {
+        data["branch"] = identity["branch"].clone();
+        data["work_binding"] = binding.clone();
+        data["fresh_verification_required"] = json!(true);
+    }
+    data
 }
 
 #[derive(Default)]
@@ -442,6 +449,7 @@ struct Proposal<'a> {
     uuid: String,
     repository: Option<Repository>,
     paths: RunPaths<'a>,
+    binding: Option<WorkBinding>,
     branch: Option<String>,
     base: String,
     binary: PathBuf,
@@ -482,7 +490,7 @@ fn execute(
     // Opening a second source reader can create sidecars before validation;
     // raw snapshot file descriptors can release another Store's POSIX locks.
     // This read transaction ends before compilation, claims or external work.
-    let (mut issue, epics, revision) = read_store.read(Some(sponsor), |c| {
+    let (mut issue, epics, revision, binding, branch) = read_store.read(Some(sponsor), |c| {
         let issue = trk_app::detail(
             c,
             id,
@@ -495,7 +503,35 @@ fn execute(
         if browser.is_some() {
             require_ready(&issue)?;
         }
-        Ok((json!(issue), c.epics(false)?, c.issue_revision(id)?))
+        let binding = c.work_binding(id)?;
+        let original = admission
+            .replacement
+            .as_ref()
+            .and_then(|r| r.previous().run_id.as_deref());
+        let branch = if let Some(binding) = &binding {
+            if original.is_some()
+                && recorded_branch(c, id, original)?.as_ref() != Some(&binding.branch)
+            {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "replacement would change the original run's branch",
+                )
+                .with_issue(id)
+                .with_hint("inspect the original run and adopted work before retrying"));
+            }
+            Some(binding.branch.clone())
+        } else if issue.repository.is_some() {
+            Some(recorded_branch(c, id, original)?.unwrap_or_else(|| issue_branch(id)))
+        } else {
+            None
+        };
+        Ok((
+            json!(issue),
+            c.epics(false)?,
+            c.issue_revision(id)?,
+            binding,
+            branch,
+        ))
     })?;
     let repository = issue
         .get("repository")
@@ -511,7 +547,9 @@ fn execute(
         None
     };
     let env = selected_env.as_ref().unwrap_or(env);
-    let config = &env.schema2;
+    if let Some(binding) = &binding {
+        issue["work_binding"] = json!(binding);
+    }
     let submitted = browser.and_then(|request| request.approval);
     let launch_id = match submitted {
         Some(token) => token
@@ -521,27 +559,14 @@ fn execute(
         None => Uuid::new_v4(),
     };
     let uuid = launch_id.to_string();
-    let paths = env.loc.run_paths(
-        config,
+    let (paths, base) = launch_workspace(
+        env,
         id,
         repository.as_ref().map(|repo| repo.id.as_str()),
         &uuid,
+        binding.as_ref(),
     )?;
     check_session_root(&paths.session_dir)?;
-    let worktree = paths
-        .repository
-        .as_ref()
-        .map(|repo| repo.worktree.as_path());
-    let branch = worktree
-        .map(|_| {
-            let original = admission
-                .replacement
-                .as_ref()
-                .and_then(|r| r.previous().run_id.as_deref());
-            read_store.read(Some(sponsor), |c| issue_branch_binding(c, id, original))
-        })
-        .transpose()?
-        .map(|recorded| recorded.unwrap_or_else(|| issue_branch(id)));
     let proposal = Proposal {
         env,
         args,
@@ -553,13 +578,18 @@ fn execute(
         uuid,
         repository,
         paths,
+        binding,
         branch,
-        base: env.base(),
+        base,
         binary: PathBuf::from(trk_bin()),
     };
     let mut prepared = proposal.compile(read_store, &mut issue, &epics)?;
+    if let Some(binding) = &proposal.binding {
+        crate::adopt::validate_launch(env, &issue, binding)?;
+    }
     let (mut identity, reuse_worktree, reuse) = proposal.workspace(&prepared)?;
     if let Some(preview) = proposal.preflight(&mut prepared, &mut identity, reuse)? {
+        read_store.read(Some(sponsor), |c| proposal.check_binding(c, &prepared.plan))?;
         return Ok(preview);
     }
     proposal.start(
@@ -770,6 +800,21 @@ impl Proposal<'_> {
         plan.workspace.worktree.as_ref().and(self.branch.as_deref())
     }
 
+    fn check_binding(&self, c: &trk_core::Ctx<'_>, plan: &RunPlan) -> Result<()> {
+        if c.work_binding(self.id)? != self.binding {
+            return Err(Error::new(
+                Code::StaleIssue,
+                "adopted work changed while preparing the launch",
+            )
+            .with_issue(self.id)
+            .with_hint("inspect the new binding and preview the launch again"));
+        }
+        if let (Some(repository), Some(branch)) = (&self.repository, self.branch_for(plan)) {
+            c.check_branch_owner(self.id, &repository.id, branch)?;
+        }
+        Ok(())
+    }
+
     fn workspace(&self, prepared: &Prepared) -> Result<(Value, bool, bool)> {
         let Prepared {
             actor,
@@ -801,7 +846,21 @@ impl Proposal<'_> {
             "restore the original issue worktree routing before retrying; no worktree was moved",
         ));
         }
-        let reuse_worktree = queue_replacement && plan.workspace.worktree.is_some();
+        if let Some(binding) = &self.binding
+            && (plan.workspace.worktree.as_deref() != Some(Path::new(&binding.worktree))
+                || plan.workspace.cwd != Path::new(&binding.worktree)
+                || plan.base.as_deref() != Some(binding.base.as_str())
+                || self.branch_for(plan) != Some(binding.branch.as_str()))
+        {
+            return Err(Error::new(
+                Code::InvalidState,
+                "compiled launch does not match the adopted workspace",
+            )
+            .with_issue(id)
+            .with_hint("review the issue workflow and adopted binding before launching"));
+        }
+        let reuse_worktree =
+            self.binding.is_some() || (queue_replacement && plan.workspace.worktree.is_some());
         if reuse_worktree
             && replacement
                 .as_ref()
@@ -1193,6 +1252,7 @@ impl Proposal<'_> {
         let mut attempt = None;
         let run = store.write(actor, false, |c| {
             crate::query::revalidate(c, id, selection_query)?;
+            self.check_binding(c, plan)?;
             let current = c.issue(id)?;
             if current.state == State::Open && c.issue_revision(id)? != revision {
                 return Err(Error::new(
@@ -1538,11 +1598,24 @@ impl Proposal<'_> {
         if self.args.full {
             data = json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot});
         }
-        Ok(Out::Text(
-            format!(
-                "Started {agent_name} ({harness_name}) on {id} in terminal {terminal}\n  cwd {cwd}"
-            ),
-            data,
-        ))
+        let mut text = format!(
+            "Started {agent_name} ({harness_name}) on {id} in terminal {terminal}\n  cwd {cwd}"
+        );
+        if let Some(binding) = &self.binding {
+            let _ = write!(
+                text,
+                "\n  Adopted {}:{} → {}:{} (revision {})",
+                binding.source_repository,
+                binding.branch,
+                binding.destination_repository,
+                binding.base,
+                binding.revision
+            );
+            if let Some(pr) = &binding.pr {
+                let _ = write!(text, "\n  PR #{} {}", pr.number, pr.url);
+            }
+            text.push_str("\n  Fresh verification required.");
+        }
+        Ok(Out::Text(text, data))
     }
 }
