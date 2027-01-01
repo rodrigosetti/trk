@@ -15,7 +15,7 @@ use trk_core::config_v2::gate_discovery::{self, DiscoveredGate, GateDiscovery, G
 use trk_core::config_v2::gates::{
     GateFirstCheck, GateHandler, GateOnPass, GateParameter, MAX_SCRIPT_BYTES, ScriptSubmission,
 };
-use trk_core::config_v2::graph::BundleId;
+use trk_core::config_v2::graph::{BundleId, ResourceId};
 use trk_core::config_v2::resources::{
     PreLockResources, ResourceProvider, Standard300Resources, Standard330Resources,
     standard_provider,
@@ -403,9 +403,7 @@ fn discover_plan(
     }
     let discovery = gate_discovery::discover(&schema.catalog, id, workflow, landing, workspace)
         .map_err(invalid)?;
-    let current = serde_json::to_value(&discovery)?;
-    let recorded_policy = policy(&plan["gates"]["gates"]);
-    if recorded_policy.is_none() || recorded_policy != policy(&current["gates"]) {
+    if !matches_policy(&plan["gates"]["gates"], &discovery.gates) {
         return Ok(GateDiscovery::manual_only(
             id,
             "The selected session's gate policy changed or was not recorded; select changed policy in a new session",
@@ -414,18 +412,33 @@ fn discover_plan(
     Ok(discovery)
 }
 
-fn policy(gates: &Value) -> Option<BTreeMap<String, String>> {
-    gates
-        .as_array()?
-        .iter()
-        .map(|gate| {
-            let identity = gate["origins"].as_array()?.last()?.get("identity")?;
-            Some((
-                identity.to_string(),
-                gate["definition_fingerprint"].as_str()?.to_owned(),
-            ))
-        })
-        .collect()
+// Recorded JSON field order is not part of a resource's identity. Require
+// each pinned origin and fingerprint exactly once, independent of gate order.
+fn matches_policy(recorded: &Value, current: &[DiscoveredGate]) -> bool {
+    let Some(recorded) = recorded.as_array() else {
+        return false;
+    };
+    if recorded.len() != current.len() {
+        return false;
+    }
+    let mut remaining = BTreeMap::new();
+    for gate in current {
+        let Some(origin) = gate.origins.last() else {
+            return false;
+        };
+        remaining.insert(&origin.identity, gate.definition_fingerprint.as_str());
+    }
+    recorded.iter().all(|gate| {
+        let Some(origin) = gate["origins"].as_array().and_then(|a| a.last()) else {
+            return false;
+        };
+        let Ok(id) = ResourceId::deserialize(&origin["identity"]) else {
+            return false;
+        };
+        remaining
+            .remove(&id)
+            .is_some_and(|pin| gate["definition_fingerprint"] == pin)
+    })
 }
 
 fn admission_error(error: impl std::fmt::Display) -> Error {

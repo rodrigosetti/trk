@@ -38,6 +38,15 @@ pub struct WorkBinding {
     pub worktree_identity: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct AdoptionPreparation {
+    pub repository_id: String,
+    pub branch: String,
+    pub worktree: String,
+    pub actor: String,
+    pub at: String,
+}
+
 fn conflict(message: &str) -> Error {
     Error::new(Code::StaleIssue, message)
         .with_hint("inspect the issue and preview adoption again; no binding changed")
@@ -111,21 +120,19 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// # Errors
-    /// Rejects unavailable issues and uncertain or concurrent ownership. Never sweeps a lease.
-    pub fn adoption_revision(&self, id: &str) -> Result<i64> {
+    fn inactive_repository(&self, id: &str) -> Result<String> {
         let issue = self.issue(id)?;
         let refuse = |message: &str, hint: &str| {
             Error::new(Code::InvalidState, message)
                 .with_issue(id)
                 .with_hint(hint)
         };
-        if issue.repository_id.is_none() {
-            return Err(refuse(
+        let repository = issue.repository_id.ok_or_else(|| {
+            refuse(
                 "adoption requires a repository issue",
                 "select a compatible repository and issue type first",
-            ));
-        }
+            )
+        })?;
         if issue.state == State::Waiting || self.executions()?.iter().any(|e| e.issue_id == id) {
             return Err(refuse(
                 "a wait or queue execution still owns this issue",
@@ -165,6 +172,13 @@ impl Ctx<'_> {
                 "resolve the original supervisor or worker session before adoption",
             ));
         }
+        Ok(repository)
+    }
+
+    /// # Errors
+    /// Rejects unavailable issues and uncertain or concurrent ownership. Never sweeps a lease.
+    pub fn adoption_revision(&self, id: &str) -> Result<i64> {
+        self.inactive_repository(id)?;
         let blockers = self.blocked_by(id)?;
         if !blockers.is_empty() {
             return Err(
@@ -175,34 +189,102 @@ impl Ctx<'_> {
         self.issue_revision(id)
     }
 
+    fn preparation(
+        &self,
+        id: &str,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Option<AdoptionPreparation>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT repository_id,branch,worktree,actor,at FROM adoption_intent
+             WHERE issue_id=?1 AND repository_id=?2 AND branch=?3",
+                params![id, repo, branch],
+                |row| {
+                    Ok(AdoptionPreparation {
+                        repository_id: row.get(0)?,
+                        branch: row.get(1)?,
+                        worktree: row.get(2)?,
+                        actor: row.get(3)?,
+                        at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// A pending preparation can have a different path from the last publication.
     /// # Errors
-    /// Reports conflicting ownership or unreadable workspace history. Returns a path and
-    /// an optional physical identity (not yet available for interrupted preparations).
+    /// Reports competing ownership or unreadable history for the selected branch.
     pub fn adoption_workspace(
         &self,
         id: &str,
         repo: &str,
         branch: &str,
-    ) -> Result<Option<(String, Option<String>)>> {
+    ) -> Result<(Option<WorkBinding>, Option<AdoptionPreparation>)> {
         self.check_branch_owner(id, repo, branch)?;
         if !self.has_bindings()? {
-            return Ok(None);
+            return Ok((None, None));
         }
-        Ok(self.conn.query_row(
-            "SELECT json_extract(record,'$.worktree'), json_extract(record,'$.worktree_identity'), revision
-               FROM work_binding WHERE issue_id=?1 AND json_extract(record,'$.repository_id')=?2 AND json_extract(record,'$.branch')=?3
-             UNION ALL SELECT worktree, NULL, 0 FROM adoption_intent WHERE issue_id=?1 AND repository_id=?2 AND branch=?3
-             ORDER BY 3 DESC LIMIT 1", params![id, repo, branch], |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?)
+        let record: Option<String> = self.conn.query_row(
+            "SELECT record FROM work_binding WHERE issue_id=?1 AND json_extract(record,'$.repository_id')=?2
+             AND json_extract(record,'$.branch')=?3 ORDER BY revision DESC LIMIT 1",
+            params![id, repo, branch], |row| row.get(0),
+        ).optional()?;
+        let published = record.map(|r| serde_json::from_str(&r)).transpose()?;
+        Ok((published, self.preparation(id, repo, branch)?))
     }
 
-    fn guard_adoption(&self, id: &str, revision: i64, binding: &WorkBinding) -> Result<()> {
+    fn require_adoption_operator(&self) -> Result<()> {
         if self.actor()?.is_agent() || self.opts.run_authority.is_some() {
             return Err(Error::new(
                 Code::NotPermitted,
                 "only a human outside a managed run can apply adoption",
             ));
         }
+        Ok(())
+    }
+
+    /// # Errors
+    /// Requires an inactive issue and a preparation matching this exact branch.
+    pub fn inactive_preparation(&self, id: &str, branch: &str) -> Result<AdoptionPreparation> {
+        let repo = self.inactive_repository(id)?;
+        if self.has_bindings()?
+            && let Some(preparation) = self.preparation(id, &repo, branch)?
+        {
+            return Ok(preparation);
+        }
+        Err(Error::new(
+            Code::NotFound,
+            format!("no pending preparation for {id} on branch {branch}"),
+        ))
+    }
+
+    /// Called under the installation maintenance lock, never while a publisher is active.
+    /// # Errors
+    /// Requires a human operator and an inactive issue. Leaves published history intact.
+    pub fn abandon_preparation(&self, id: &str, branch: &str) -> Result<AdoptionPreparation> {
+        self.require_adoption_operator()?;
+        let preparation = self.inactive_preparation(id, branch)?;
+        self.conn.execute(
+            "DELETE FROM adoption_intent WHERE issue_id=?1 AND repository_id=?2 AND branch=?3",
+            params![id, preparation.repository_id, branch],
+        )?;
+        self.conn.execute(
+            "UPDATE issue SET updated_at=?2 WHERE id=?1",
+            params![id, self.ts()],
+        )?;
+        self.event(
+            Some(id),
+            "set",
+            json!({"changes":{"adoption_preparation":{"from":preparation,"to":null}}}),
+        )?;
+        Ok(preparation)
+    }
+
+    fn guard_adoption(&self, id: &str, revision: i64, binding: &WorkBinding) -> Result<()> {
+        self.require_adoption_operator()?;
         if self.adoption_revision(id)? != revision
             || self.issue(id)?.repository_id.as_ref() != Some(&binding.repository_id)
             || self

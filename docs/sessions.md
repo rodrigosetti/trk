@@ -192,6 +192,25 @@ interruption preview and repeat the same command. Recovery rechecks the register
 checkout, clean index, branch and provider before publishing. If they disagree,
 resolve the reported discrepancy first. A previous binding remains in effect
 until publication. Repeating the same adoption does not create another revision.
+Returning to an earlier branch still requires its original delivery target;
+switching branches cannot remove or replace that target. If inspection of the
+outgoing workspace fails, the preview reports the error. You can still switch
+away, but trk always checks the destination, even when reusing a checkout.
+
+If a **published checkout is gone**, inspect `git worktree list --porcelain`
+in the issue’s repository. Only after the old path is absent and unregistered,
+preview the original adoption with `--reprepare --dry-run`. A human can omit
+`--dry-run` to prepare a fresh path and publish a new revision. This does not
+prune registrations, replace directories or erase history. After an interruption,
+repeat the same command including `--reprepare`.
+
+If an **interrupted preparation** cannot be finished, for example because the
+target was closed, preview `trk adopt 04kq7 --abandon-preparation feature/existing
+--dry-run`. Check the reported path and preserve any work there. With the issue
+open and inactive, a human can omit `--dry-run` to release just that branch’s
+pending reservation. This is recorded in the issue’s events. It does not contact
+the provider, delete a checkout or remove any published binding. Git still
+protects branches checked out elsewhere.
 
 Adoption neither starts automation nor modifies a PR or upstream branch. Launch
 normally for a fresh claim. Verify the actual work before submitting the selected

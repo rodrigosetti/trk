@@ -4,9 +4,11 @@ mod workspace;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use clap::Args;
+use clap_complete::engine::ArgValueCompleter;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use trk_core::adoption::WorkBinding;
+use trk_core::adoption::{AdoptionPreparation, WorkBinding};
 use trk_core::config_v2::gate_discovery::{self, GateWorkspace};
 use trk_core::config_v2::gates::GatePurpose;
 use trk_core::config_v2::{Deliverable, Workspace};
@@ -19,6 +21,33 @@ use trk_core::{Code, Error, Result, Store};
 use crate::env::Env;
 use crate::gates;
 use crate::render::Out;
+
+#[derive(Args)]
+#[group(skip)]
+#[command(group(clap::ArgGroup::new("selection").required(true).args(["target", "branch", "abandon_preparation"])))]
+pub(crate) struct AdoptArgs {
+    /// Exact issue ID
+    #[arg(add = ArgValueCompleter::new(crate::completion::issue_ids))]
+    issue: String,
+    /// Reference understood by the selected landing's read-only resolver
+    #[arg(long, alias = "pr", conflicts_with = "base")]
+    target: Option<String>,
+    /// Existing local branch in the issue's repository
+    #[arg(long, requires = "base")]
+    branch: Option<String>,
+    /// Destination branch; must match the selected workflow's base
+    #[arg(long, requires = "branch")]
+    base: Option<String>,
+    /// Prepare a fresh path only after the published checkout is gone and unregistered
+    #[arg(long)]
+    reprepare: bool,
+    /// Release an interrupted preparation without deleting files or changing the binding
+    #[arg(long, value_name = "BRANCH", conflicts_with_all = ["base", "reprepare"])]
+    abandon_preparation: Option<String>,
+    /// Inspect without changing the journal, workspaces or binding
+    #[arg(long)]
+    dry_run: bool,
+}
 
 fn refusal(reason: &str, message: impl Into<String>) -> Error {
     Error::new(Code::InvalidState, message)
@@ -48,6 +77,7 @@ fn resolve(
     source: Source<'_>,
     worktree: &Path,
     expected: Option<&WorkBinding>,
+    delivered: bool,
 ) -> Result<WorkBinding> {
     let catalog = &env.schema2.catalog;
     let (active, _) = catalog
@@ -121,7 +151,8 @@ fn resolve(
         gate,
         json!({
             "issue":id, "repository_id":repo.id, "primary_worktree":primary, "worktree":worktree,
-            "base":base, "branch":local, "reference":reference, "work_binding":expected
+            "base":base, "branch":local, "reference":reference, "work_binding":expected,
+            "delivered":delivered
         }),
     )?;
     if resolved.source_repository != resolved.destination_repository {
@@ -188,15 +219,30 @@ fn resolve(
     })
 }
 
-fn target_path(default: &Path, branch: &str) -> Result<PathBuf> {
+fn target_path(default: &Path, branch: &str, replacement: Option<i64>) -> Result<PathBuf> {
     let name = default
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| bad_args("invalid issue worktree path"))?;
-    Ok(default.with_file_name(format!(
-        "{name}.adopt-{}",
-        data_encoding::HEXLOWER.encode(&Sha256::digest(branch.as_bytes()))
-    )))
+    let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(branch.as_bytes()));
+    Ok(default.with_file_name(match replacement {
+        Some(revision) => format!("{name}.adopt-{digest}.r{revision}"),
+        None => format!("{name}.adopt-{digest}"),
+    }))
+}
+
+// Labels and observed state can change without transferring target authority.
+fn same_target_identity(a: &WorkBinding, b: &WorkBinding) -> bool {
+    a.provider == b.provider
+        && a.source_repository == b.source_repository
+        && a.destination_repository == b.destination_repository
+        && match (&a.target, &b.target) {
+            (Some(a), Some(b)) => {
+                a.id == b.id && a.reference == b.reference && a.inputs == b.inputs
+            }
+            (None, None) => true,
+            _ => false,
+        }
 }
 
 fn same_target(a: &WorkBinding, b: &WorkBinding) -> bool {
@@ -205,13 +251,10 @@ fn same_target(a: &WorkBinding, b: &WorkBinding) -> bool {
         && a.workflow == b.workflow
         && a.landing == b.landing
         && a.policy == b.policy
-        && a.provider == b.provider
         && a.resolver_digest == b.resolver_digest
-        && a.source_repository == b.source_repository
-        && a.destination_repository == b.destination_repository
         && a.branch == b.branch
         && a.base == b.base
-        && a.target == b.target
+        && same_target_identity(a, b)
 }
 
 fn verify_checkout(
@@ -219,6 +262,7 @@ fn verify_checkout(
     issue: &Value,
     repo: &Repository,
     binding: &WorkBinding,
+    delivered_head: Option<&str>,
 ) -> Result<String> {
     let id = issue["id"]
         .as_str()
@@ -243,7 +287,15 @@ fn verify_checkout(
         .map_or(Source::Branch(&binding.branch, &binding.base), |target| {
             Source::Reference(&target.reference)
         });
-    let observed = resolve(env, issue, repo, source, path, Some(binding))?;
+    let observed = resolve(
+        env,
+        issue,
+        repo,
+        source,
+        path,
+        Some(binding),
+        delivered_head.is_some(),
+    )?;
     if !same_target(binding, &observed) {
         return Err(refusal(
             "BINDING_CHANGED",
@@ -254,10 +306,12 @@ fn verify_checkout(
         Path::new(&repo.checkout.primary_root),
         path,
         &binding.branch,
-        observed
-            .target
-            .as_ref()
-            .map(|_| observed.observed_head.as_str()),
+        delivered_head.or_else(|| {
+            observed
+                .target
+                .as_ref()
+                .map(|_| observed.observed_head.as_str())
+        }),
         true,
         id,
     )?;
@@ -270,11 +324,25 @@ fn verify_checkout(
     Ok(plan.head)
 }
 
-pub(crate) fn validate_launch(env: &Env, issue: &Value, binding: &WorkBinding) -> Result<()> {
+pub(crate) fn validate_launch(
+    env: &Env,
+    issue: &Value,
+    binding: &WorkBinding,
+    delivered: Option<&Value>,
+) -> Result<()> {
     let repo: Repository = serde_json::from_value(issue["repository"].clone())?;
-    // A subsequent pushed commit is not a new binding. Gate policy separately
-    // decides whether a later provider head can satisfy an accepted revision.
-    verify_checkout(env, issue, &repo, binding).map(drop)
+    // A receipt may allow a later provider head. Preserve the accepted local
+    // revision, not an arbitrary checkout or the original adoption-time head.
+    let head = if let Some(context) = delivered {
+        let changed = || refusal("BINDING_CHANGED", "delivery does not identify this binding");
+        if context["work_binding"] != issue["work_binding"] {
+            return Err(changed());
+        }
+        Some(context["head_oid"].as_str().ok_or_else(changed)?)
+    } else {
+        None
+    };
+    verify_checkout(env, issue, &repo, binding, head).map(drop)
 }
 
 fn apply_lock(env: &Env) -> Result<File> {
@@ -298,25 +366,48 @@ fn apply_lock(env: &Env) -> Result<File> {
     Ok(lock)
 }
 
-pub(crate) fn run(
-    env: &Env,
-    id: &str,
-    target: Option<&str>,
-    branch: Option<&str>,
-    base: Option<&str>,
-    dry_run: bool,
-) -> Result<Out> {
-    let source = match (target, branch, base) {
-        (Some(reference), None, None) => Source::Reference(reference),
-        (None, Some(branch), Some(base)) => Source::Branch(branch, base),
-        _ => return Err(bad_args("choose --target REF or --branch NAME --base NAME")),
+fn abandon(env: &Env, store: &mut Store, id: &str, branch: &str, dry_run: bool) -> Result<Out> {
+    let (preparation, current) = if dry_run {
+        store.read(env.actor.as_deref(), |c| {
+            Ok((c.inactive_preparation(id, branch)?, c.work_binding(id)?))
+        })?
+    } else {
+        store.write(env.actor()?, false, |c| {
+            Ok((c.abandon_preparation(id, branch)?, c.work_binding(id)?))
+        })?
     };
-    let _lock = (!dry_run).then(|| apply_lock(env)).transpose()?;
-    let (_snapshot, mut store) = if dry_run {
+    let action = if dry_run {
+        "Would abandon"
+    } else {
+        "Abandoned"
+    };
+    Ok(Out::Text(
+        format!(
+            "{action} preparation for {id} on {branch} at {}. Checkouts and published binding unchanged.",
+            preparation.worktree
+        ),
+        json!({"issue":id, "dry_run":dry_run, "applied":!dry_run, "action":"abandon_preparation",
+               "preparation":preparation, "current_binding":current}),
+    ))
+}
+
+pub(crate) fn run(env: &Env, args: &AdoptArgs) -> Result<Out> {
+    let id = args.issue.as_str();
+    let _lock = (!args.dry_run).then(|| apply_lock(env)).transpose()?;
+    let (_snapshot, mut store) = if args.dry_run {
         let (dir, store) = env.snapshot_store()?;
         (Some(dir), store)
     } else {
+        crate::commands::show_snapshot::check_upgrade(&env.loc.home.db)?;
         (None, env.store()?)
+    };
+    if let Some(branch) = &args.abandon_preparation {
+        return abandon(env, &mut store, id, branch, args.dry_run);
+    }
+    let source = match (&args.target, &args.branch, &args.base) {
+        (Some(reference), None, None) => Source::Reference(reference),
+        (None, Some(branch), Some(base)) => Source::Branch(branch, base),
+        _ => return Err(bad_args("choose --target REF or --branch NAME --base NAME")),
     };
     let (revision, issue, previous) = store.read(env.actor.as_deref(), |c| {
         let revision = c.adoption_revision(id)?;
@@ -332,7 +423,10 @@ pub(crate) fn run(
     let path = previous
         .as_ref()
         .map_or(default.as_path(), |b| Path::new(&b.worktree));
-    let current = workspace::inspect(primary, path, id)?;
+    // The outgoing checkout is informational. The destination is checked strictly below.
+    let current = workspace::inspect(primary, path, id).unwrap_or_else(|error| {
+        json!({"path":path, "exists":null, "branch":null, "head":null, "clean":null, "error":error.to_json()})
+    });
     let result = adopt(
         &selected,
         &mut store,
@@ -342,7 +436,7 @@ pub(crate) fn run(
         previous.as_ref(),
         &default,
         source,
-        dry_run,
+        args,
         &current,
     );
     result.map_err(|e| {
@@ -350,6 +444,67 @@ pub(crate) fn run(
             .with_detail("current_workspace", current)
             .with_detail("current_binding", json!(previous))
     })
+}
+
+fn destination(
+    primary: &Path,
+    default: &Path,
+    binding: &WorkBinding,
+    published: Option<&WorkBinding>,
+    preparation: Option<&AdoptionPreparation>,
+    reprepare: bool,
+) -> Result<PathBuf> {
+    if published.is_some_and(|old| old.target.is_some() && !same_target_identity(old, binding)) {
+        return Err(refusal(
+            "TARGET_IDENTITY_MISMATCH",
+            "cannot drop or replace the existing delivery target on this branch",
+        ));
+    }
+    let pending = preparation.map(|p| Path::new(&p.worktree));
+    if let Some(old) = published {
+        let path = Path::new(&old.worktree);
+        if let Some(pending) = pending {
+            let replacing = pending != path;
+            if replacing != reprepare {
+                return Err(refusal(
+                    "PREPARATION_CONFLICT",
+                    format!(
+                        "a different preparation is pending at {}",
+                        pending.display()
+                    ),
+                )
+                .with_hint("repeat the original command or inspect --abandon-preparation BRANCH"));
+            }
+        }
+        if reprepare {
+            workspace::require_removed(primary, path)?;
+        } else if file_identity(path).as_ref().ok() == Some(&old.worktree_identity) {
+            return Ok(path.to_owned());
+        } else {
+            return Err(refusal(
+                "WORKTREE_CHANGED",
+                format!(
+                    "recorded adoption workspace is missing or replaced: {}",
+                    path.display()
+                ),
+            )
+            .with_hint(
+                "inspect the checkout; only if gone and unregistered, preview with --reprepare",
+            ));
+        }
+    } else if reprepare {
+        return Err(bad_args(
+            "--reprepare requires a published checkout for this branch",
+        ));
+    }
+    match pending {
+        Some(path) => Ok(path.to_owned()),
+        None => target_path(
+            default,
+            &binding.branch,
+            reprepare.then_some(binding.revision),
+        ),
+    }
 }
 
 #[allow(
@@ -365,39 +520,28 @@ fn adopt(
     previous: Option<&WorkBinding>,
     default: &Path,
     source: Source<'_>,
-    dry_run: bool,
+    args: &AdoptArgs,
     current: &Value,
 ) -> Result<Out> {
     let id = issue["id"]
         .as_str()
         .ok_or_else(|| bad_args("missing issue ID"))?;
     let primary = Path::new(&repo.checkout.primary_root);
-    let mut binding = resolve(env, issue, repo, source, primary, None)?;
-    if previous.is_some_and(|old| {
-        old.branch == binding.branch && old.target.is_some() && old.target != binding.target
-    }) {
-        return Err(refusal(
-            "TARGET_IDENTITY_MISMATCH",
-            "cannot drop or replace the existing delivery target on this branch",
-        ));
-    }
-    let saved = store.read(env.actor.as_deref(), |c| {
+    let dry_run = args.dry_run;
+    let mut binding = resolve(env, issue, repo, source, primary, None, false)?;
+    let (published, preparation) = store.read(env.actor.as_deref(), |c| {
         c.adoption_workspace(id, &repo.id, &binding.branch)
     })?;
-    let target = match &saved {
-        Some((path, identity)) => {
-            if let Some(expected) = identity
-                && file_identity(Path::new(path)).as_ref().ok() != Some(expected)
-            {
-                return Err(refusal(
-                    "WORKTREE_CHANGED",
-                    format!("recorded adoption workspace is missing or replaced: {path}"),
-                ));
-            }
-            PathBuf::from(path)
-        }
-        None => target_path(default, &binding.branch)?,
-    };
+    let target = destination(
+        primary,
+        default,
+        &binding,
+        published.as_ref(),
+        preparation.as_ref(),
+        args.reprepare,
+    )?;
+    let recovery = preparation.is_some();
+    let reuse = published.as_ref().filter(|_| !args.reprepare);
     let plan = workspace::plan(
         primary,
         &target,
@@ -406,7 +550,7 @@ fn adopt(
             .target
             .as_ref()
             .map(|_| binding.observed_head.as_str()),
-        saved.is_some(),
+        recovery || reuse.is_some(),
         id,
     )?;
     target
@@ -417,14 +561,33 @@ fn adopt(
     if plan.action == "reuse" {
         binding.worktree_identity = file_identity(&target)?;
     }
+    if reuse.is_some_and(|old| old.worktree_identity != binding.worktree_identity) {
+        return Err(refusal(
+            "WORKTREE_CHANGED",
+            "published checkout changed during inspection",
+        ));
+    }
+    let verify = |binding: &WorkBinding| -> Result<()> {
+        if verify_checkout(&env.reload()?, issue, repo, binding, None)? != plan.head {
+            return Err(refusal(
+                "HEAD_CHANGED",
+                "source head changed during adoption",
+            ));
+        }
+        if let Some(old) = published.as_ref().filter(|_| args.reprepare) {
+            workspace::require_removed(primary, Path::new(&old.worktree))?;
+        }
+        Ok(())
+    };
     let unchanged = previous.filter(|old| {
         same_target(old, &binding)
             && old.worktree == binding.worktree
             && old.worktree_identity == binding.worktree_identity
     });
-    if let Some(old) = unchanged {
-        binding.clone_from(old);
-    } else if !dry_run {
+    if plan.action == "reuse" && (dry_run || unchanged.is_some()) {
+        verify(&binding)?;
+    }
+    if !dry_run && unchanged.is_none() {
         let actor = env.actor()?;
         store.write(actor, false, |c| c.begin_adoption(id, revision, &binding))?;
         let mut publish = || -> Result<()> {
@@ -432,34 +595,46 @@ fn adopt(
             if binding.worktree_identity.is_empty() {
                 binding.worktree_identity = file_identity(&target)?;
             }
-            let fresh = env.reload()?;
-            if verify_checkout(&fresh, issue, repo, &binding)? != plan.head {
-                return Err(refusal(
-                    "HEAD_CHANGED",
-                    "source head changed during adoption",
-                ));
-            }
+            verify(&binding)?;
             store.write(actor, false, |c| {
                 c.publish_adoption(id, revision, &mut binding)
             })
         };
         publish().map_err(|e| Error::new(e.code(),format!("{e}; previous binding retained. Inspect possible preparation at {}",target.display()))
             .with_detail("preparation", json!({"worktree":target,"branch":binding.branch,"observed_head":plan.head}))
-            .with_detail("cause",e.to_json()).with_hint("preserve the checkout; preview and repeat the same adoption to recover a clean preparation"))?;
+            .with_detail("cause",e.to_json()).with_hint("preserve the checkout; preview and repeat the same adoption to recover, or inspect --abandon-preparation BRANCH"))?;
     }
+    Ok(report(
+        args,
+        current,
+        previous,
+        unchanged.unwrap_or(&binding),
+        &plan,
+        unchanged.is_some(),
+        recovery,
+    ))
+}
+
+fn report(
+    args: &AdoptArgs,
+    current: &Value,
+    previous: Option<&WorkBinding>,
+    binding: &WorkBinding,
+    plan: &workspace::Plan,
+    unchanged: bool,
+    recovery: bool,
+) -> Out {
+    let id = &args.issue;
+    let dry_run = args.dry_run;
     let mut proposed = json!(binding);
-    if dry_run && unchanged.is_none() {
+    if dry_run && !unchanged {
         proposed["actor"] = Value::Null;
         proposed["at"] = Value::Null;
         if binding.worktree_identity.is_empty() {
             proposed["worktree_identity"] = Value::Null;
         }
     }
-    let action = if unchanged.is_some() {
-        "unchanged"
-    } else {
-        &plan.action
-    };
+    let action = if unchanged { "unchanged" } else { &plan.action };
     let status = if dry_run {
         "Preview adoption"
     } else {
@@ -472,7 +647,7 @@ fn adopt(
     let clean = match current["clean"].as_bool() {
         Some(true) => "clean",
         Some(false) => "dirty; preserved",
-        None => "absent",
+        None => current["error"]["message"].as_str().unwrap_or("absent"),
     };
     let warnings = [
         "Preserve previous workspaces and history.",
@@ -494,10 +669,10 @@ fn adopt(
         binding.landing,
         warnings.join("\n")
     );
-    Ok(Out::Text(
+    Out::Text(
         text,
         json!({"issue":id,"dry_run":dry_run,"current_binding":previous,"current_workspace":current,
         "action":action,"binding":proposed,"observed_head":plan.head,"warnings":warnings,
-        "fresh_verification_required":true,"applied":!dry_run && unchanged.is_none(),"recovery":saved.is_some_and(|(_,identity)| identity.is_none())}),
-    ))
+        "fresh_verification_required":true,"applied":!dry_run && !unchanged,"recovery":recovery,"reprepare":args.reprepare}),
+    )
 }

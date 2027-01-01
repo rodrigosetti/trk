@@ -882,8 +882,12 @@ fn run_gate(
             accepted.pending_work,
             run.output.trim_end(),
         );
+        // Observation validated the receipt. Only this completion, not a timer
+        // or repair wake, may re-open a delivered target for a replacement.
+        let delivered = (pass_wake && pinned.purpose == trk_core::waits::GatePurpose::Completion)
+            .then_some(&pinned.context);
         let (result, disposition) =
-            launch_gate_replacement(env, &store, &request, &message, pass_wake);
+            launch_gate_replacement(env, &store, &request, &message, pass_wake, delivered);
         wake = disposition;
         Some(result)
     } else {
@@ -1110,9 +1114,10 @@ fn launch_gate_replacement(
     request: &trk_core::ops::GateReplacement<'_>,
     message: &str,
     passed: bool,
+    delivered: Option<&Value>,
 ) -> (CheckResult, WakeDisposition) {
     let id = &request.previous.issue_id;
-    match crate::run::replace_gate_session(env, store, request, message) {
+    match crate::run::replace_gate_session(env, store, request, message, delivered) {
         Ok(launch) => {
             let briefing_missing = launch["briefing_delivery"] == "not_delivered";
             let (Some(run), Some(terminal)) =

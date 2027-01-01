@@ -287,11 +287,21 @@ the ordinary success envelope.
 `adopt ID --target REF` and `adopt ID --branch NAME --base BASE` return `issue`,
 `dry_run`, `current_binding`, `current_workspace`, `action` (`prepare`, `fetch`,
 `reuse` or `unchanged`), `binding`, `observed_head`, `warnings`,
-`fresh_verification_required`, `applied` and `recovery`. A new preview has no
-publication actor or timestamp. `applied` means a new revision was published,
-not that work was launched. `recovery` identifies an interrupted preparation.
+`fresh_verification_required`, `applied`, `reprepare` and `recovery`. A new
+preview has no publication actor or timestamp. `applied` means a new revision
+was published, not that work was launched. `reprepare` requests a fresh path
+after removal of a previously published checkout; `recovery` identifies an
+interrupted preparation. If the outgoing workspace cannot be inspected,
+`current_workspace.error` describes the problem and `exists`, `branch`, `head`
+and `clean` are null. Destination errors still refuse adoption.
 Refusals use the error envelope with a hint and applicable identity, owner,
 registered path or partial preparation details.
+
+`adopt ID --abandon-preparation BRANCH` returns `action: "abandon_preparation"`,
+`issue`, `dry_run`, `applied`, `current_binding` and `preparation` (`repository_id`,
+`branch`, `worktree`, `actor`, `at`). Here `applied` means the pending reservation
+was released. No checkout or published binding changes. The issue event records
+the released preparation in `payload.changes.adoption_preparation.from`.
 
 `show` includes `work_binding` when adopted. It identifies the revision and
 previous revision, actor and time, local repository and Git identity, workflow,

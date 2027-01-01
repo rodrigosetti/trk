@@ -454,8 +454,11 @@ Configure the trusted gate's `display.link_hosts`, extend the GitHub landing and
 bind it to the selected workflow using the
 [complete configuration example](config-schema-2.md#github-host-configuration).
 The default allows only `github.com`. The configured hostname must match the
-primary `origin` fetch URL and issue worktree `origin` push URL; same-host forks
-are supported via origin's push URL. Acceptance binds the host and repositories
+primary `origin` fetch URL and issue worktree `origin` push URL. Configure
+exactly one effective URL in each direction. Check with `git remote get-url
+--all origin` and `git remote get-url --push --all origin` in the respective
+checkouts. Same-host forks are supported for observation via origin's push
+URL, not for adoption. Acceptance binds the host and repositories
 before any authenticated provider call, and
 displayed PR links are restricted to that accepted host. `GH_HOST` and gate
 parameters cannot redirect it. PR number remains the only input; this is

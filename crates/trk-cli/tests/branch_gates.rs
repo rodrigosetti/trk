@@ -431,6 +431,49 @@ gates = ["std.gates.blockers-satisfied"]
 }
 
 #[test]
+fn retained_standard_330_launch_accepts_and_executes_its_original_policy() {
+    let f = Fixture::new("local", "test -f issue");
+    // Recorded with the released 3.3.0 binary (7f484eae), not the provider under test.
+    let origin = |manifest, kind, name| {
+        json!({"identity":{
+            "bundle":{"Builtin":{
+                "identifier":"builtin:standard@1", "binary":"trk/3.3.0", "manifest":manifest,
+                "version":"sha256:c4a328cf99c80a986d370d30c06b40f8eaf563c8a40649f677429568d9380fed"
+            }},
+            "kind":kind, "name":name,
+        }})
+    };
+    let local = "sha256:8975ed75f4fb23dda83f51c2a0c9e6754aa2ef95bea3387ecc1f60d3fb6cdabc";
+    let plan = json!({
+        "workflow":{"reference":origin("workflows.toml", "Workflow", "repository_change")},
+        "landing":{"reference":origin("landings.toml", "Landing", "local_merge")},
+        "workspace":{"kind":"issue_worktree","deliverable":"branch"},
+        "landing_kind":"local_merge",
+        "gates":{"gates":[
+            {"origins":[origin("gates.toml","Gate","timer")],
+             "definition_fingerprint":"sha256:807a9b4e9cad9319b31faa66e231fb1b24d99b6b308cb4acffb02ffa41eae766"},
+            {"origins":[origin("gates.toml","Gate","blockers_satisfied")],
+             "definition_fingerprint":"sha256:9380254def2e741cd8a7aaaea0b754a4dfd1ff0c819c5c639fc399c8a16cc919"},
+            {"origins":[origin("gates.toml","Gate","local_merged")],"definition_fingerprint":local}
+        ]}
+    });
+    f.store()
+        .write(ACTOR, false, |c| {
+            let claim = c.active_claim(&f.id)?.unwrap();
+            c.event(
+                Some(&f.id),
+                "set",
+                json!({"claim":claim.id,"launch_plan":plan}),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(f.accept()["waiting"]["definition_fingerprint"], local);
+    assert_eq!(f.run()["result"], "passed");
+    assert_eq!(f.ok(&["show", &f.id])["state"], "closed");
+}
+
+#[test]
 fn linked_checkout_and_base_keys_survive_aliases_and_cannot_relax_publication() {
     let f = Fixture::new("local", "");
     let config = f.dir.path().join(".trk/config.toml");

@@ -47,6 +47,7 @@ type Job = Box<dyn FnOnce(&mut Reader) + Send>;
 #[derive(Clone)]
 pub(super) struct Service {
     requests: mpsc::SyncSender<Job>,
+    gate_slots: Arc<tokio::sync::Semaphore>,
     changes: watch::Sender<Option<String>>,
     pub(super) drain: Drain,
 }
@@ -113,6 +114,8 @@ pub(super) fn router(
     };
     let service = Service {
         requests,
+        // Bound concurrent browser admissions independently of the reader queue.
+        gate_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         changes,
         drain,
     };

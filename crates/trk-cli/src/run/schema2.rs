@@ -480,7 +480,7 @@ fn execute(
     admission: Admission<'_>,
 ) -> Result<Out> {
     let browser = admission.browser;
-    let queue_replacement = matches!(&admission.replacement, Some(Replacement::Queue(_)));
+    let queue_replacement = matches!(&admission.replacement, Some(Replacement::Queue(..)));
     let sponsor = if queue_replacement {
         trk_core::wake::QUEUE_WAKE_ACTOR
     } else {
@@ -585,7 +585,11 @@ fn execute(
     };
     let mut prepared = proposal.compile(read_store, &mut issue, &epics)?;
     if let Some(binding) = &proposal.binding {
-        crate::adopt::validate_launch(env, &issue, binding)?;
+        let delivered = match &proposal.admission.replacement {
+            Some(Replacement::Queue(_, context)) => *context,
+            _ => None,
+        };
+        crate::adopt::validate_launch(env, &issue, binding, delivered)?;
     }
     let (mut identity, reuse_worktree, reuse) = proposal.workspace(&prepared)?;
     if let Some(preview) = proposal.preflight(&mut prepared, &mut identity, reuse)? {
@@ -824,7 +828,7 @@ impl Proposal<'_> {
         } = prepared;
         let (env, id, sponsor) = (self.env, self.id, self.sponsor);
         let replacement = &self.admission.replacement;
-        let queue_replacement = matches!(replacement, Some(Replacement::Queue(_)));
+        let queue_replacement = matches!(replacement, Some(Replacement::Queue(..)));
         let checkout = self.paths.repository.as_ref().map(|repo| repo.primary);
         if let Some(old) = replacement
             .as_ref()
@@ -1114,7 +1118,7 @@ impl Proposal<'_> {
 
     fn reservation(&self) -> Option<&trk_core::execution::Execution> {
         self.admission.replacement.as_ref().map(|r| match r {
-            Replacement::Queue(request) => request.execution,
+            Replacement::Queue(request, _) => request.execution,
             Replacement::Human { execution, .. } => *execution,
         })
     }
@@ -1319,7 +1323,7 @@ impl Proposal<'_> {
                         attempt =
                             c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
                     }
-                    Replacement::Queue(request) => {
+                    Replacement::Queue(request, _) => {
                         attempt = c.claim_replacing_gate_wait(request, note, claim_opts)?;
                     }
                 }

@@ -330,14 +330,14 @@ enum Replacement<'a> {
         wait_id: &'a str,
         revision: i64,
     },
-    Queue(trk_core::ops::GateReplacement<'a>),
+    Queue(trk_core::ops::GateReplacement<'a>, Option<&'a Value>),
 }
 
 impl Replacement<'_> {
     fn previous(&self) -> &Claim {
         match self {
             Self::Human { previous, .. } => previous,
-            Self::Queue(request) => request.previous,
+            Self::Queue(request, _) => request.previous,
         }
     }
 }
@@ -1547,6 +1547,7 @@ pub(crate) fn replace_gate_session(
     store: &trk_core::Store,
     request: &trk_core::ops::GateReplacement<'_>,
     message: &str,
+    delivered: Option<&Value>,
 ) -> Result<Value> {
     let previous = request.previous;
     let id = previous.issue_id.as_str();
@@ -1576,7 +1577,7 @@ pub(crate) fn replace_gate_session(
         id,
         None,
         None,
-        Some(Replacement::Queue(*request)),
+        Some(Replacement::Queue(*request, delivered)),
     )?
     else {
         unreachable!("queue replacement requests a tracked start");

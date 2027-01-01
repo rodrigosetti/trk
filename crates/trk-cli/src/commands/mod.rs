@@ -155,7 +155,7 @@ pub(super) fn dispatch(
         Cmd::Queue { .. }
             | Cmd::Wait { .. }
             | Cmd::Gates { .. }
-            | Cmd::Adopt { .. }
+            | Cmd::Adopt(_)
             | Cmd::Server { .. }
             | Cmd::Dashboard { .. }
             | Cmd::Run { .. }
@@ -211,20 +211,7 @@ fn execute(
             verbose,
         } => fields::run(&env, checkout, issue_type, verbose),
         // Local maintenance, like import: never autostart automation for adoption.
-        Cmd::Adopt {
-            issue,
-            target,
-            branch,
-            base,
-            dry_run,
-        } => crate::adopt::run(
-            &env,
-            &issue,
-            target.as_deref(),
-            branch.as_deref(),
-            base.as_deref(),
-            dry_run,
-        ),
+        Cmd::Adopt(args) => crate::adopt::run(&env, &args),
         Cmd::Gates { issue } => crate::gates::run(&env, &issue),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
         Cmd::Tag {

@@ -213,23 +213,7 @@ enum Cmd {
         verbose: bool,
     },
     /// Bind an existing branch or delivery target to future runs. Only humans may apply.
-    Adopt {
-        /// Exact issue ID
-        #[arg(add = ArgValueCompleter::new(completion::issue_ids))]
-        issue: String,
-        /// Reference understood by the selected landing's read-only resolver
-        #[arg(long, alias = "pr", conflicts_with_all = ["branch", "base"], required_unless_present = "branch")]
-        target: Option<String>,
-        /// Existing local branch in the issue's repository
-        #[arg(long, required_unless_present = "target", requires = "base")]
-        branch: Option<String>,
-        /// Destination branch; must match the selected workflow's base
-        #[arg(long, requires = "branch")]
-        base: Option<String>,
-        /// Inspect without preparing a workspace or publishing a binding
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Adopt(adopt::AdoptArgs),
     /// Discover waiting gates for an issue without probing or running handlers
     Gates {
         /// Exact issue ID

@@ -134,11 +134,38 @@ async fn preview(
 }
 
 fn prepare_gate(
-    env: &Env,
-    store: &trk_core::Store,
-    wait: &Wait,
-    gate: &str,
-) -> Result<(discovery::Admission, Option<Env>)> {
+    op: &Action,
+    session: &Session,
+) -> Result<(discovery::Admission, trk_core::StoreOpts)> {
+    let Action::Wait(
+        wait @ Wait {
+            gate: Some(gate), ..
+        },
+    ) = op
+    else {
+        unreachable!("only named waits require admission")
+    };
+    let principal = &session.principal;
+    let actor = op.actor(principal)?;
+    let mut env = Env::installation(&crate::Global::default())?;
+    env.actor = Some(actor.to_owned());
+    let store = Store::open_read_only(&env.loc.home.db, env.installation_opts()?)?;
+    store.read(None, |c| {
+        if !session.active() {
+            return Err(Error::new(Code::NotPermitted, "session ended"));
+        }
+        principal.validate(c)?;
+        let issue = c.issue(&c.resolve_id(&wait.issue)?)?;
+        if !can_wait(
+            principal,
+            &wait.issue,
+            issue.state,
+            c.active_claim(&wait.issue)?.as_ref(),
+        ) {
+            return Err(Error::new(Code::NotPermitted, "not the claimant"));
+        }
+        Ok(())
+    })?;
     let params = discovery::Parameters {
         inputs: wait
             .params
@@ -151,15 +178,20 @@ fn prepare_gate(
         Pass::Wake => GateOnPass::Wake,
         Pass::Close => GateOnPass::Close,
     });
-    discovery::accept(
-        env,
-        store,
+    let (gate, selected) = discovery::accept(
+        &env,
+        &store,
         &wait.issue,
         gate,
         params,
         pass,
         wait.every.as_deref(),
-    )
+    )?;
+    let opts = match selected {
+        Some(selected) => selected.installation_opts()?,
+        None => store.opts,
+    };
+    Ok((gate, opts))
 }
 
 async fn action(
@@ -169,6 +201,25 @@ async fn action(
     Json(op): Json<Action>,
 ) -> Result<Json<Value>, Failure> {
     let id = request_id(&headers)?;
+    // Resolver I/O must not stall the reader, worker polls or revocation. Keep
+    // the slot and drain guard with the blocking job even on client disconnect.
+    let (op, session, prepared) = if matches!(&op, Action::Wait(wait) if wait.gate.is_some()) {
+        let slot = service
+            .gate_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
+        let work = service.drain.job();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let admission = work.with_launcher(|| prepare_gate(&op, &session));
+            (op, session, Some(admission))
+        })
+        .await
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?
+    } else {
+        (op, session, None)
+    };
     service
         .call(move |r| {
             let principal = &session.principal;
@@ -180,36 +231,13 @@ async fn action(
             let (writer, base) = r.writer()?;
             let mut env = base.reload()?;
             env.actor = Some(actor.to_owned());
-            // Resolve only authorized gate submissions, outside the write lock. A
-            // committed receipt still wins if today's catalog no longer admits it.
-            let admission = if let Action::Wait(wait) = &op
-                && let Some(gate) = &wait.gate
-            {
-                Some(
-                    writer
-                        .read(None, |c| {
-                            principal.validate(c)?;
-                            let issue = c.issue(&c.resolve_id(&wait.issue)?)?;
-                            if !can_wait(
-                                principal,
-                                &wait.issue,
-                                issue.state,
-                                c.active_claim(&wait.issue)?.as_ref(),
-                            ) {
-                                return Err(Error::new(Code::NotPermitted, "not the claimant"));
-                            }
-                            Ok(())
-                        })
-                        .and_then(|()| prepare_gate(&env, writer, wait, gate)),
-                )
-            } else {
-                None
+            // Reauthorize and check the submitted revision and prepared origin
+            // under the write lock. A committed receipt still wins on replay.
+            let (admission, opts) = match prepared {
+                Some(Ok((gate, opts))) => (Some(Ok(gate)), opts),
+                Some(Err(error)) => (Some(Err(error)), env.installation_opts()?),
+                None => (None, env.installation_opts()?),
             };
-            let selected = admission
-                .as_ref()
-                .and_then(|a| a.as_ref().ok())
-                .and_then(|(_, selected)| selected.as_ref());
-            let opts = selected.unwrap_or(&env).installation_opts()?;
             let prior = std::mem::replace(&mut writer.opts, opts);
             let result = op.reserve(
                 writer,
@@ -217,7 +245,7 @@ async fn action(
                 id,
                 || session.active(),
                 |c, reason| {
-                    let (gate, _) = admission.ok_or_else(|| {
+                    let gate = admission.ok_or_else(|| {
                         Error::new(Code::Internal, "named wait has no admission")
                     })??;
                     gate.write(c, reason)

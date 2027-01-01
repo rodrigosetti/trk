@@ -107,6 +107,31 @@ fn workspace_exists(primary: &Path, path: &Path) -> Result<bool> {
     Err(unsafe_path())
 }
 
+/// A stale (even detached or prunable) registration still reserves its path.
+pub(super) fn require_removed(primary: &Path, path: &Path) -> Result<()> {
+    if workspace_exists(primary, path)?
+        || output(
+            git(primary).args(["worktree", "list", "--porcelain", "-z"]),
+            "cannot verify removal of the previous workspace",
+        )?
+        .split(|b| *b == 0)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+        .any(|registered| Path::new(OsStr::from_bytes(registered)) == path)
+    {
+        return Err(Error::new(
+            Code::InvalidState,
+            format!(
+                "previous workspace still exists or is registered: {}",
+                path.display()
+            ),
+        )
+        .with_hint(
+            "inspect and preserve the existing checkout; trk will not overwrite or prune it",
+        ));
+    }
+    Ok(())
+}
+
 fn clean(path: &Path) -> Result<bool> {
     Ok(output(
         git(path).args([

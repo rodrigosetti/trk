@@ -430,6 +430,14 @@ validated inputs, the actual local `head_oid` and the run’s binding. Changing
 the executable invalidates the binding. Resolution never supplies completion
 evidence; the normal broker and receipt checks still apply.
 
+On an `adopt` request, `delivered: true` indicates a replacement launch
+following a satisfied **completion** gate with `on_pass = "wake"` and a
+validated receipt for this binding. The resolver may then accept the same
+delivered target, never a replacement target. trk requires the original
+workspace at the accepted local commit even when the completion policy
+allows a later upstream head. Ordinary adoption and launch, prerequisite
+wakes and repair attempts do not receive this exception.
+
 The handler reads one JSON object from stdin with `protocol: "resolve-v1"`,
 `operation`, `issue`, `primary_worktree`, `worktree`, `branch`, `base`,
 `head_oid`, `reference`, `work_binding`, `inputs`, trusted handler `context`

@@ -11,6 +11,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "adoption/preparation.rs"]
+mod preparation;
 mod support;
 
 const URL: &str = "https://github.com/owner/repo/pull/42";
@@ -78,6 +80,11 @@ root = pathlib.Path(__file__).resolve().parent.parent
 assert sys.argv[1:] == ['api','graphql','--hostname','github.com','--input','-']
 r = json.load(sys.stdin)
 assert r['query'].startswith('query ') and 'mutation' not in r['query']
+if 'GateHeadChecks(' in r['query']:
+    oid = json.loads((root / 'response').read_text())['data']['repository']['pullRequest']['headRefOid']
+    assert r['variables'] == {'owner':'owner','name':'repo','oid':oid}
+    print(json.dumps({'data':{'repository':{'nameWithOwner':'owner/repo','object':{'oid':oid}}}}))
+    sys.exit()
 assert r['variables'] == {'owner':'owner','name':'repo','number':42}
 with (root / 'reads').open('a') as log: log.write('read\n')
 if (root / 'fail').exists(): sys.exit(1)
@@ -291,6 +298,66 @@ fn preview_adopt_launch_and_observe_exact_pr_without_rewriting_the_old_run() {
             .unwrap()
             .contains("wait")
     );
+}
+
+#[test]
+fn delivered_target_allows_only_the_receipted_replacement_on_the_accepted_checkout() {
+    let f = Fixture::new("github");
+    let path = f.dir.path().join("tracker/config.toml");
+    let mut config = fs::read_to_string(&path).unwrap();
+    config.push_str(
+        r#"
+[launcher]
+use = ["gone"]
+send_delay = 0
+[launcher.profiles.gone]
+available = ["/usr/bin/true"]
+start = ["/bin/sh", "-c", "echo {name}"]
+exists = ["/usr/bin/false"]
+send = ["/usr/bin/true"]
+"#,
+    );
+    fs::write(path, config).unwrap();
+    let binding = f.ok(&f.adopt())["binding"].clone();
+    let mut merged = f.pr.clone();
+    merged["state"] = json!("MERGED");
+    merged["merged"] = json!(true);
+    merged["mergedAt"] = json!("2026-12-08T00:00:00Z");
+    merged["mergeCommit"] = json!({"oid":"a".repeat(40)});
+    merged["headRef"] = Value::Null;
+    // The accepted policy permits an upstream rebase, not a local checkout switch.
+    merged["headRefOid"] = json!("b".repeat(40));
+    f.snapshot(&merged);
+    f.refuse(&["run", &f.id, "--dry-run"]);
+    f.snapshot(&f.pr);
+    let launch = f.ok(&["run", &f.id, "--full"]);
+    let run = &launch["plan"];
+    f.session(
+        run,
+        &[
+            "wait",
+            &f.id,
+            "--gate",
+            "pr-merged",
+            "--on-pass",
+            "wake",
+            "--reason",
+            "continue",
+        ],
+        true,
+    );
+    f.snapshot(&merged);
+    let observed = f.ok(&["queue", "run", &f.id, "--no-gc"]);
+    assert_eq!(
+        observed["results"][0]["result"], "pass_replaced",
+        "{observed}"
+    );
+    let issue = f.show();
+    assert_eq!(issue["state"], "claimed");
+    assert_ne!(issue["claim"]["run_id"], run["run_id"]);
+    assert_eq!(issue["claim"]["worktree"], binding["worktree"]);
+    assert_eq!(issue["work_binding"], binding);
+    assert_eq!(issue["launches"][1]["plan"]["work_binding"], binding);
 }
 
 #[test]

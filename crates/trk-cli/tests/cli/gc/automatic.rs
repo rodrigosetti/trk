@@ -426,6 +426,61 @@ fn check_gc_collected_targets_skip_resource_probes_until_reopened_and_closed() {
 }
 
 #[test]
+fn check_gc_finishes_owned_cleanup_without_collecting_adopted_git_resources() {
+    let fixture = GcEnv::new();
+    check_gc_config(&fixture, "gc_grace = \"0\"");
+    let outside = fixture
+        .e
+        .dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("worktrees");
+    fixture.e.configure(|config| {
+        config["run"]["worktrees"] = outside.to_str().unwrap().into();
+    });
+    let id = fixture.e.create(&["Continue existing work"]);
+    let old = fixture.worktree(&id);
+    fixture.claim(&id, Some(&old), "term-history", &fixture.host);
+    fixture.e.ok(&["release", &id, "--force"]);
+
+    let repo = fixture.e.repo();
+    let branch = "feature/existing";
+    fixture.git_at(&repo, &["branch", branch]);
+    let head = fixture.git_at(&repo, &["rev-parse", branch]);
+    let adopted = fixture
+        .e
+        .ok(&["adopt", &id, "--branch", branch, "--base", "main"]);
+    let path = Path::new(adopted["binding"]["worktree"].as_str().unwrap());
+    fixture.claim(&id, Some(path), "term-target", &fixture.host);
+    fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
+
+    let first = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
+    let issue = gc_issue(&first["gc"], &id);
+    gc_status(issue, "session_dir", "removed");
+    assert!(!old.exists());
+    assert!(!fixture.branch_exists(&id));
+    let current = fixture.git_at(path, &["branch", "--show-current"]);
+    assert_eq!(current.trim(), branch);
+    assert_eq!(fixture.git_at(&repo, &["rev-parse", branch]), head);
+
+    let marked: i64 = fixture
+        .store_at("2026-11-20T12:00:01Z")
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM issue i JOIN run r ON r.issue_id = i.id
+             WHERE i.id = ?1 AND i.gc_collected_at IS NOT NULL
+               AND r.ended_at IS NOT NULL AND r.resources_collected_at IS NOT NULL",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(marked, 2, "{issue:#}");
+    let second = check_gc_at(&fixture, "2026-11-20T12:00:02Z", &["queue", "run"]);
+    assert!(second.get("gc").is_none(), "{second:#}");
+}
+
+#[test]
 fn check_gc_mixed_removed_and_skipped_items_remain_eligible_for_collection() {
     let fixture = GcEnv::new();
     check_gc_config(&fixture, "gc_grace = \"0\"");

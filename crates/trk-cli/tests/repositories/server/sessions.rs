@@ -685,6 +685,110 @@ fn standalone_chat_resume_preview_does_not_start_the_listener() {
 }
 
 #[test]
+fn gate_resolution_leaves_dashboard_responsive_and_rechecks_the_wait_revision() {
+    let e = fixture();
+    let home = e.root.join("tracker");
+    let config = home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str(
+        r#"
+[bindings.landing]
+"std.workflows.repository_change" = "landings.review"
+[landings.review]
+kind = "external_review"
+description = "Review a tracked change"
+gate = "gates.ship"
+[gates.ship]
+purpose = "completion"
+description = "Observe ticket"
+completion_policy = "ticket_status"
+permissions = ["tickets:read"]
+parameters.ticket = { type = "string", required = true, description = "Ticket key" }
+display = { fields = [], link_hosts = [] }
+receipt = { bindings = ["wait_id","revision","repository","base","head"], evidence = { shipped = "string" }, attestations = ["tickets:read"] }
+[gates.ship.handler]
+kind = "executable"
+protocol = "gate-v1"
+argv = ["./tickets"]
+resolver = { args = ["inspect"], capability = "tickets:read" }
+brokers."tickets:read".argv = ["./tickets", "observe"]
+"#,
+    );
+    fs::write(config, text).unwrap();
+    let handler = home.join("tickets");
+    fs::write(
+        &handler,
+        r"#!/usr/bin/env python3
+import json, pathlib, sys, time
+r = json.load(sys.stdin)
+assert sys.argv[1:] == ['inspect'] and r['operation'] == 'admit'
+pathlib.Path('resolving').touch()
+deadline = time.monotonic() + 7
+while not pathlib.Path('continue').exists():
+    assert time.monotonic() < deadline
+    time.sleep(0.01)
+print(json.dumps(dict(protocol='resolve-v1', branch=r['branch'], base=r['base'],
+    source_repository='team/service', destination_repository='team/service', provider={})))
+",
+    )
+    .unwrap();
+    fs::set_permissions(handler, fs::Permissions::from_mode(0o755)).unwrap();
+    let (_server, owner) = server(&e);
+    let destination = json!({"profile":"tmux"});
+    let preview = post(
+        &e,
+        &owner,
+        "run-preview",
+        &json!({"issue":ISSUE,"destination":destination}),
+        200,
+    );
+    let launch =
+        json!({"launch":{"issue":ISSUE,"destination":destination,"approval":preview["approval"]}});
+    let run = action(&e, &owner, &key(), &launch, 200);
+    let delegated = operation(
+        &e,
+        &owner,
+        &key(),
+        &json!({"delegate":{"run_id":run["run_id"],"generation":1}}),
+        200,
+    );
+    let agent = delegated["token"].as_str().unwrap();
+    let revision = local(&e, "issues/00001")["revision"].take();
+    let mut wait = json!({"wait":{"issue":ISSUE,"revision":revision,"reason":"Observe ticket",
+        "gate":"ship","params":{"ticket":"A"}}});
+    let resolving = home.join("resolving");
+    action(&e, &owner, &key(), &wait, 403);
+    assert!(!resolving.exists());
+    let id = key();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| action(&e, agent, &id, &wait, 409));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while !resolving.exists() {
+            assert!(!pending.is_finished() && std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(local(&e, "dashboard")["issues"][0]["id"], ISSUE);
+        operation(
+            &e,
+            &owner,
+            &key(),
+            &json!({"note":{"issue":ISSUE,"body":"Reconsider this wait"}}),
+            200,
+        );
+        fs::write(home.join("continue"), "").unwrap();
+        assert_eq!(pending.join().unwrap()["error"]["code"], "stale_issue");
+    });
+    let issue = local(&e, "issues/00001");
+    assert_eq!(issue["claim"]["run_id"], run["run_id"]);
+    wait["wait"]["revision"] = issue["revision"].clone();
+    action(&e, agent, &id, &wait, 200);
+    assert_eq!(
+        local(&e, "issues/00001")["waiting"]["inputs"]["ticket"],
+        "A"
+    );
+}
+
+#[test]
 fn wait_is_generation_bound_and_only_a_human_may_resume_the_exact_accepted_wait() {
     let e = fixture();
     let (_server, owner) = server(&e);

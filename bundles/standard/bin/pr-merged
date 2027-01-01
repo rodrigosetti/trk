@@ -165,7 +165,12 @@ def origin(cwd, push):
     if push:
         argv.append("--push")
     try:
-        value = read_client(argv + ["--all", "origin"], cwd=cwd).decode("ascii").removesuffix("\n")
+        raw = read_client(argv + ["--all", "origin"], cwd=cwd).removesuffix(b"\n")
+        if b"\n" in raw:
+            role = "push" if push else "fetch"
+            raise Refusal("PR_ORIGIN_MISMATCH", f"Multiple origin {role} URLs are ambiguous",
+                          f"Configure exactly one origin {role} URL and retry.")
+        value = raw.decode("ascii")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         value = ""
     if value.startswith("https://"):
@@ -181,7 +186,8 @@ def origin(cwd, push):
     if not (len(host) <= 253 and HOST.fullmatch(host) and valid_repository(path)):
         role = "issue" if push else "destination"
         raise Refusal("PR_ORIGIN_MISMATCH", role + " origin is not a supported GitHub remote")
-    return value, host, path
+    # GitHub treats ASCII owner and repository names case-insensitively.
+    return value, host, path.lower()
 
 
 def origins(request):
@@ -268,9 +274,26 @@ def admit(request, expected, observed):
                       observed=observed)
 
 
+def bound_pr(binding, result):
+    if not isinstance(binding, dict) or any(binding.get(k) != result[k] for k in (
+            "provider", "source_repository", "destination_repository")):
+        raise Refusal("PR_ORIGIN_MISMATCH", "GitHub origin does not match the adopted source and destination",
+                      "Restore the adopted origin before continuing.")
+    target = binding.get("target")
+    if target is None:
+        return None
+    if (not isinstance(target, dict) or not clean_name(target.get("id"))
+            or not clean_name(target.get("reference")) or not isinstance(target.get("inputs"), dict)
+            or set(target["inputs"]) != {"pr"} or type(target["inputs"]["pr"]) is not int):
+        raise Refusal("PR_IDENTITY_MISMATCH", "Launch binding has no valid PR identity")
+    return {"id": target["id"], "number": target["inputs"]["pr"], "url": target["reference"]}
+
+
 def resolve(request):
     if (not isinstance(request, dict) or request.get("protocol") != "resolve-v1"
             or request.get("operation") not in ("adopt", "admit")
+            or type(request.get("delivered", False)) is not bool
+            or (request.get("delivered") and request["operation"] != "adopt")
             or not isinstance(request.get("link_hosts"), list)
             or not isinstance(request.get("inputs"), dict)
             or (request.get("operation") == "admit" and not clean_name(request.get("branch")))
@@ -283,7 +306,17 @@ def resolve(request):
     result = {"source_repository": source, "destination_repository": destination, "provider": provider,
               "link_host": host, "base": request["base"], "branch": request.get("branch"), "target": None, "head_oid": None}
     prefix = f"https://{host}/{destination}/pull/"
-    expected = None
+    binding = request.get("work_binding")
+    delivered = request.get("delivered", False)
+    expected = bound_pr(binding, result) if delivered or (not adopting and binding is not None) else None
+    if delivered:
+        # Rust verifies the checkout identity and local HEAD. A successful wait
+        # only permits re-resolving its existing binding, never a new adoption.
+        if (not clean_name(binding.get("worktree_identity")) or binding.get("worktree") != request["worktree"]
+                or not clean_name(binding.get("repository_id")) or binding["repository_id"] != request.get("repository_id")
+                or not clean_name(binding.get("branch")) or request.get("branch") not in (None, binding["branch"])
+                or binding.get("base") != request["base"] or (expected is None) != (request.get("reference") is None)):
+            raise Refusal("PR_IDENTITY_MISMATCH", "Delivered work does not match the adopted checkout or target")
     if adopting:
         if destination != source:
             raise Refusal("FORK_NOT_ALLOWED", "adoption does not grant authority to a fork")
@@ -292,24 +325,12 @@ def resolve(request):
             if not clean_name(result["branch"]):
                 raise Refusal("PR_POLICY", "Branch adoption requires a source branch")
             return result
-        match = re.fullmatch(re.escape(prefix) + r"([1-9][0-9]{0,18})/?", reference) if isinstance(reference, str) else None
+        match = (re.fullmatch(re.escape(prefix) + r"([1-9][0-9]{0,18})/?", reference, re.ASCII | re.IGNORECASE)
+                 if isinstance(reference, str) else None)
         if not match:
             raise Refusal("PR_REPOSITORY_MISMATCH", f"expected a PR URL of the form {prefix}NUMBER")
         number = int(match[1])
     else:
-        binding = request.get("work_binding")
-        if binding is not None:
-            if not isinstance(binding, dict) or any(binding.get(k) != result[k] for k in (
-                    "provider", "source_repository", "destination_repository")):
-                raise Refusal("PR_ORIGIN_MISMATCH", "GitHub origin does not match the adopted source and destination",
-                              "Restore the adopted origin before waiting. No wait created.")
-            target = binding.get("target")
-            if target is not None:
-                if (not isinstance(target, dict) or not clean_name(target.get("id"))
-                        or not clean_name(target.get("reference")) or not isinstance(target.get("inputs"), dict)
-                        or type(target["inputs"].get("pr")) is not int):
-                    raise Refusal("PR_IDENTITY_MISMATCH", "Launch binding has no valid PR identity")
-                expected = {"id": target["id"], "number": target["inputs"]["pr"], "url": target["reference"]}
         number = request["inputs"].get("pr")
     if type(number) is not int or not 0 < number <= 2147483647:
         raise Refusal("PR_POLICY", "expected a positive GitHub PR number within the GraphQL integer range")
@@ -318,7 +339,11 @@ def resolve(request):
         if expected is not None and expected["number"] != number:
             raise Refusal("PR_IDENTITY_MISMATCH", "Explicit PR number differs from the launch binding")
         observed = lookup(provider, number, url)
-        if adopting:
+        if delivered:
+            if observed["state"] != "MERGED":
+                raise Refusal("PR_NOT_MERGED", "Delivered PR is not merged", observed=observed)
+            admit(binding, expected, observed)
+        elif adopting:
             if observed["state"] != "OPEN":
                 raise Refusal("PR_NOT_OPEN", f'PR is {observed["state"]}; only open PRs can be adopted. No replacement is authorized',
                               state=observed["state"], pr=observed["pr"])
@@ -482,7 +507,7 @@ def ancestry(client, expected_repo, current, accepted):
 def check_identity(pr, target):
     # Older gate-v1 waits have no resolved target.
     if target is not None and (not isinstance(target, dict) or not clean_name(target.get("id"))
-                               or pr.get("id") != target["id"]):
+                               or not isinstance(pr, dict) or pr.get("id") != target["id"]):
         raise ObservationError("PR identity differs from the accepted landing")
 
 
@@ -505,9 +530,9 @@ def threads(client, pr, expected_repo, number, oid, target):
         seen.add(cursor)
         owner, name = expected_repo.split("/")
         next_pr = repository(client.query(THREAD_QUERY, owner=owner, name=name, number=number, cursor=cursor), expected_repo).get("pullRequest")
+        check_identity(next_pr, target)
         if not isinstance(next_pr, dict) or next_pr.get("number") != number or next_pr.get("headRefOid") != oid:
             return None
-        check_identity(next_pr, target)
         connection = next_pr.get("reviewThreads")
 
 

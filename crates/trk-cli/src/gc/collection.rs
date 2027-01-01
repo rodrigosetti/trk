@@ -157,17 +157,18 @@ impl Collection<'_> {
             let resource = if let Some(reason) = blocked {
                 Resource::new("skipped", reason)
             } else if let Some(git) = super::GitOwner::recorded(owner) {
+                // Adoption proves use, not disposal rights. Neither Git resource
+                // is pending cleanup, even when this run owned its session.
+                if targets.adopted_branches.contains(git.name) {
+                    continue;
+                }
                 if seen_branches.insert(git.name) {
                     branch_owners.push((owner, git));
                 }
-                if targets.adopted_branches.contains(git.name) {
-                    Resource::new("skipped", "adopted worktree is not disposable launch state")
-                } else {
-                    capture(
-                        worktree(git, targets, self.env, self.cwd, self.dry_run),
-                        &mut self.errors,
-                    )
-                }
+                capture(
+                    worktree(git, targets, self.env, self.cwd, self.dry_run),
+                    &mut self.errors,
+                )
             } else if std::fs::symlink_metadata(path)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             {
@@ -185,16 +186,12 @@ impl Collection<'_> {
             entry["path"] = json!(path);
             paths.push(entry);
         }
-        let worktree = Resource::summary(paths, "no recorded worktrees");
+        let worktree = Resource::summary(paths, "no disposable worktrees");
         for (owner, git) in branch_owners {
-            let resource = if targets.adopted_branches.contains(git.name) {
-                Resource::new("skipped", "adopted branch is not disposable launch state")
-            } else {
-                capture(
-                    branch(git, worktree.collected(), &planned_paths, self.dry_run),
-                    &mut self.errors,
-                )
-            };
+            let resource = capture(
+                branch(git, worktree.collected(), &planned_paths, self.dry_run),
+                &mut self.errors,
+            );
             let mut entry = item(owner, resource, removed)?;
             entry["branch"] = json!(git.name);
             branches.push(entry);
@@ -202,7 +199,7 @@ impl Collection<'_> {
         let branch = if branches.is_empty() && !worktree.collected() {
             Resource::new("skipped", "no verified branch owner")
         } else {
-            Resource::summary(branches, "no recorded worktrees or associated branch")
+            Resource::summary(branches, "no disposable branches")
         };
         Ok(IssueResult {
             id,
