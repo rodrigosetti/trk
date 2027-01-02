@@ -16,7 +16,7 @@ path = "src/main.rs"
 trk-core.workspace = true
 trk-app.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
-tokio-tungstenite = "=0.29.0"
+tokio-tungstenite = "=0.30.0"
 percent-encoding = "=2.3.2"
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "signal", "process"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
