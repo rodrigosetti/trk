@@ -57,6 +57,27 @@ fn choose(label: &str, choices: &[String]) -> Result<Option<usize>> {
     }
 }
 
+fn choose_landing(dir: &Path) -> Result<Option<&'static str>> {
+    let mut presets = trk_core::seed::PRESETS.to_vec();
+    presets.sort_by_key(|name| *name != "local");
+    let config = trk_core::config::ConfigDir::new(dir);
+    let mut labels = Vec::with_capacity(presets.len());
+    for &name in &presets {
+        let source = trk_core::seed::BUNDLE_CONFIG
+            .replace("{{COMPOSITION}}", name)
+            .replace("{{EMAIL_LINE}}", "");
+        let schema = crate::schema2::Schema2::from_text(&config, &source)?;
+        let label = schema
+            .catalog
+            .resources
+            .landings
+            .into_values()
+            .find_map(|landing| landing.setup?.value.label);
+        labels.push(label.unwrap_or_else(|| name.into()));
+    }
+    Ok(choose("Landing", &labels)?.map(|index| presets[index]))
+}
+
 pub(super) fn run(g: &Global) -> Result<Out> {
     if g.json
         || matches!(g.format.as_deref(), Some("json" | "jsonl"))
@@ -133,25 +154,11 @@ pub(super) fn run(g: &Global) -> Result<Out> {
         let Some(launcher) = choose("Launcher", &launchers)? else {
             return Ok(cancelled());
         };
-        let Some(landing) = choose(
-            "Landing",
-            &[
-                "Local merge (no review or approval)".into(),
-                "GitHub PR (requires authenticated gh)".into(),
-            ],
-        )?
-        else {
+        let Some(landing) = choose_landing(&loc.home.dir)? else {
             return Ok(cancelled());
         };
-        composition = if landing == 0 { "local" } else { "github" };
-        if landing == 1 && !trk_agent::harness::installed("gh") {
-            println!(
-                "GitHub CLI `gh` is not on PATH; install it and authenticate before PR landing."
-            );
-        }
-        println!(
-            "Empty verification skips verification, NOT the merge; local landing needs no review or approval."
-        );
+        composition = landing;
+        println!("Empty verification skips verification, not the selected landing.");
         println!(
             "The command runs in the issue worktree during landing, not during setup. Include dependency setup if needed."
         );
@@ -175,7 +182,7 @@ pub(super) fn run(g: &Global) -> Result<Out> {
 
 fn verification(command: &str) -> &str {
     if command.trim().is_empty() {
-        "empty: skips verification, NOT the merge"
+        "empty: skips verification, not landing"
     } else {
         command
     }
@@ -232,7 +239,7 @@ impl Setup {
         );
         println!(
             "Landing: {}; verification: {}",
-            super::landing_mode(schema),
+            super::landing_modes(schema),
             verification(&user.run.verify)
         );
         if self.agents {

@@ -15,6 +15,22 @@ fn item(owner: &Owner, resource: Resource, removed: &mut Vec<String>) -> Result<
     Ok(item)
 }
 
+// Manual cwd observations neither authorize nor veto a proven owner.
+fn manual_observation(
+    owner: &Owner,
+    targets: &Targets,
+    path: &Path,
+    primary: Option<&Path>,
+) -> bool {
+    owner.run.is_none()
+        && (primary.is_some_and(|root| resolved(path).is_ok_and(|p| p == root))
+            || targets.owners.iter().any(|o| {
+                o.resources
+                    .as_ref()
+                    .is_some_and(|r| r.worktree == owner.claim.worktree)
+            }))
+}
+
 impl Collection<'_> {
     pub(super) fn collect_targets(
         &mut self,
@@ -132,15 +148,7 @@ impl Collection<'_> {
             let Some(path) = claim.worktree.as_deref().map(Path::new) else {
                 continue;
             };
-            // Manual cwd observations neither authorize nor veto a proven owner.
-            if owner.run.is_none()
-                && (primary.is_some_and(|root| resolved(path).is_ok_and(|p| p == root))
-                    || targets.owners.iter().any(|o| {
-                        o.resources
-                            .as_ref()
-                            .is_some_and(|r| r.worktree == claim.worktree)
-                    }))
-            {
+            if manual_observation(owner, targets, path, primary) {
                 continue;
             }
             if !seen_paths.insert((&claim.host, path)) {
@@ -149,6 +157,11 @@ impl Collection<'_> {
             let resource = if let Some(reason) = blocked {
                 Resource::new("skipped", reason)
             } else if let Some(git) = super::GitOwner::recorded(owner) {
+                // Adoption proves use, not disposal rights. Neither Git resource
+                // is pending cleanup, even when this run owned its session.
+                if targets.adopted_branches.contains(git.name) {
+                    continue;
+                }
                 if seen_branches.insert(git.name) {
                     branch_owners.push((owner, git));
                 }
@@ -173,7 +186,7 @@ impl Collection<'_> {
             entry["path"] = json!(path);
             paths.push(entry);
         }
-        let worktree = Resource::summary(paths, "no recorded worktrees");
+        let worktree = Resource::summary(paths, "no disposable worktrees");
         for (owner, git) in branch_owners {
             let resource = capture(
                 branch(git, worktree.collected(), &planned_paths, self.dry_run),
@@ -186,7 +199,7 @@ impl Collection<'_> {
         let branch = if branches.is_empty() && !worktree.collected() {
             Resource::new("skipped", "no verified branch owner")
         } else {
-            Resource::summary(branches, "no recorded worktrees or associated branch")
+            Resource::summary(branches, "no disposable branches")
         };
         Ok(IssueResult {
             id,

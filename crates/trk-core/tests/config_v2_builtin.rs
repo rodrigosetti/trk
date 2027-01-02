@@ -322,7 +322,7 @@ fn packaged_assets_ignore_project_and_cwd_filename_shadows() {
 
 #[test]
 fn packaged_pr_policy_survives_imported_handler_and_display_overrides() {
-    use trk_core::config_v2::gates::{GateCompletionPolicy, GateFactType};
+    use trk_core::config_v2::gates::GateFactType;
 
     let dir = tempfile::tempdir().unwrap();
     let path = write(
@@ -346,17 +346,17 @@ completion_policy = "strict_ancestry"
     let resolver = Resolver::new(&graph);
     let mut standard_policy_origin = None;
     for (name, expected, origins) in [
-        ("std.gates.pr-merged", GateCompletionPolicy::PrLevel, 1),
-        ("gates.display", GateCompletionPolicy::PrLevel, 1),
-        ("gates.handler", GateCompletionPolicy::PrLevel, 1),
-        ("gates.strict", GateCompletionPolicy::StrictAncestry, 2),
+        ("std.gates.pr-merged", "pr_level", 1),
+        ("gates.display", "pr_level", 1),
+        ("gates.handler", "pr_level", 1),
+        ("gates.strict", "strict_ancestry", 2),
     ] {
         let reference = graph
             .resolve(&graph.root, ResourceKind::Gate, name, &[])
             .unwrap();
         let gate = resolver.gate(&reference).unwrap();
         let policy = gate.completion_policy.as_ref().unwrap();
-        assert_eq!(policy.value, expected, "{name}");
+        assert_eq!(policy.value.as_str(), expected, "{name}");
         assert_eq!(policy.origins.len(), origins, "{name}");
         if let Some(origin) = &standard_policy_origin {
             assert_eq!(&policy.origins[0], origin, "{name}");

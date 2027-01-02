@@ -1,5 +1,7 @@
 //! Policy-bound gate discovery, acceptance and execution-pin revalidation.
 
+pub(crate) mod resolver;
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -9,12 +11,16 @@ use sha2::{Digest, Sha256};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use trk_app::tracking::lifecycle::{Gate, GateOrigin, Read as LifecycleRead, ScriptInput};
+use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::gate_discovery::{self, DiscoveredGate, GateDiscovery, GateWorkspace};
 use trk_core::config_v2::gates::{
     GateFirstCheck, GateHandler, GateOnPass, GateParameter, MAX_SCRIPT_BYTES, ScriptSubmission,
 };
-use trk_core::config_v2::graph::BundleId;
-use trk_core::config_v2::resources::{PreLockResources, ResourceProvider, Standard300Resources};
+use trk_core::config_v2::graph::{BundleId, ResourceId};
+use trk_core::config_v2::resources::{
+    PreLockResources, ResourceProvider, Standard300Resources, Standard330Resources,
+    standard_provider,
+};
 use trk_core::error::{Code, Error, Result};
 use trk_core::view::With;
 use trk_core::waits::{GateSchedule, GatedWait};
@@ -43,6 +49,8 @@ pub(crate) fn current(
 ) -> Result<GateDiscovery> {
     let id = shown_id(issue)?;
     let schema = &env.schema2;
+    let binding = &issue["work_binding"];
+    let worktree = worktree.or_else(|| binding["worktree"].as_str().map(Path::new));
     let default_worktree = issue["repository"]["id"]
         .as_str()
         .filter(|_| worktree.is_none())
@@ -51,10 +59,30 @@ pub(crate) fn current(
     let workspace = workspace(
         issue["repository"]["git_common_dir"].as_str(),
         worktree.or(default_worktree.as_deref()),
-        env.user.run.base.clone(),
-        branch.unwrap_or_default(),
+        binding["base"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| env.user.run.base.clone()),
+        branch
+            .or_else(|| binding["branch"].as_str())
+            .unwrap_or_default(),
     );
-    discover_type(env, id, issue["type"].as_str(), &workspace)
+    let mut discovery = discover_type(env, id, issue["type"].as_str(), &workspace)?;
+    show_bound_inputs(&mut discovery, binding)?;
+    Ok(discovery)
+}
+
+// Discovery is offline. Only the selected completion gate can inherit inputs.
+fn show_bound_inputs(discovery: &mut GateDiscovery, binding: &Value) -> Result<()> {
+    if let Some(inputs) = binding["target"]["inputs"].as_object()
+        && discovery
+            .gates
+            .iter()
+            .any(|gate| gate.definition_fingerprint == binding["policy"])
+    {
+        discovery.apply_bound_defaults(inputs).map_err(invalid)?;
+    }
+    Ok(())
 }
 
 fn discover_type(
@@ -91,7 +119,7 @@ pub(crate) fn for_issue_from_store(
     store: &trk_core::Store,
 ) -> Result<GateDiscovery> {
     let origin = Origin::read(env, id, store)?;
-    let selected = origin.environment(env)?;
+    let (selected, _) = origin.environment(env)?;
     let env = selected.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     discover_origin(env, &origin, workflow)
@@ -164,17 +192,40 @@ impl Origin {
         })
     }
 
-    fn environment(&self, env: &Env) -> Result<Option<Env>> {
-        let mut selected = env.for_issue(&self.issue)?;
-        if self.plan.as_ref().is_some_and(uses_standard_300) {
-            let mut prior = match selected {
-                Some(env) => env,
-                None => env.reload()?,
-            };
-            resolve_prior_catalog(&mut prior, &Standard300Resources)?;
-            selected = Some(prior);
-        }
-        Ok(selected)
+    fn workspace(&self, env: &Env, worktree: Option<&Path>) -> GateWorkspace {
+        workspace(
+            self.issue["repository"]["git_common_dir"].as_str(),
+            worktree,
+            self.plan
+                .as_ref()
+                .and_then(|plan| plan["base"].as_str())
+                .map(str::to_owned)
+                .or_else(|| env.user.run.base.clone()),
+            &self.branch,
+        )
+    }
+
+    // Only the originating launch, never a later issue binding, supplies
+    // defaults or workspace and delivery authority for a live session.
+    fn binding(&self) -> &Value {
+        self.plan
+            .as_ref()
+            .map_or(&Value::Null, |plan| &plan["work_binding"])
+    }
+
+    // When replaying a launch, keep the issue's current catalog for admission
+    // checks only. The recorded policy still supplies every execution pin.
+    fn environment(&self, env: &Env) -> Result<(Option<Env>, Option<Catalog>)> {
+        let selected = env.for_issue(&self.issue)?;
+        let Some(provider) = self.plan.as_ref().and_then(prior_policy) else {
+            return Ok((selected, None));
+        };
+        let mut prior = match selected {
+            Some(env) => env,
+            None => env.reload()?,
+        };
+        let current = resolve_prior_catalog(&mut prior, provider)?;
+        Ok((Some(prior), Some(current)))
     }
 
     fn workflow<'a>(
@@ -204,32 +255,43 @@ impl Origin {
 
 // A recorded reference selects a compatibility tree, never an authorization.
 // discover_plan still requires exact workflow, landing and gate fingerprints.
-fn uses_standard_300(plan: &Value) -> bool {
-    let prior = |reference: &Value| {
+fn prior_policy(plan: &Value) -> Option<&'static dyn ResourceProvider> {
+    let origins = plan["gates"]["gates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|gate| gate["origins"].as_array().into_iter().flatten());
+    [
+        &plan["workflow"]["reference"],
+        &plan["landing"]["reference"],
+    ]
+    .into_iter()
+    .chain(origins)
+    .find_map(|reference| {
         let builtin = &reference["identity"]["bundle"]["Builtin"];
-        builtin["identifier"] == "builtin:standard@1" && builtin["binary"] == "trk/3.0.0"
-    };
-    prior(&plan["workflow"]["reference"])
-        || prior(&plan["landing"]["reference"])
-        || plan["gates"]["gates"].as_array().is_some_and(|gates| {
-            gates.iter().any(|gate| {
-                gate["origins"]
-                    .as_array()
-                    .is_some_and(|origins| origins.iter().any(prior))
-            })
-        })
+        if builtin["identifier"] != "builtin:standard@1" {
+            return None;
+        }
+        match builtin["binary"].as_str()? {
+            "trk/3.0.0" => Some(&Standard300Resources as &dyn ResourceProvider),
+            "trk/3.3.0" => Some(&Standard330Resources as &dyn ResourceProvider),
+            _ => None,
+        }
+    })
 }
 
 // Reuse the validated installation and repository graphs, including unrelated
 // current exports. Never execute recorded TOML or drop gates from a selection.
-fn resolve_prior_catalog(env: &mut Env, provider: &'static dyn ResourceProvider) -> Result<()> {
-    use trk_core::config_v2::catalog::Catalog;
+fn resolve_prior_catalog(
+    env: &mut Env,
+    provider: &'static dyn ResourceProvider,
+) -> Result<Catalog> {
     let schema = &mut env.schema2;
     schema
         .project
         .use_prior_gate_policy(provider)
         .map_err(invalid)?;
-    schema.catalog = match &mut schema.user {
+    let prior = match &mut schema.user {
         Some(user) => {
             user.use_prior_gate_policy(provider).map_err(invalid)?;
             Catalog::for_repository(user, &schema.project)
@@ -237,7 +299,28 @@ fn resolve_prior_catalog(env: &mut Env, provider: &'static dyn ResourceProvider)
         None => Catalog::resolve(None, &schema.project),
     }
     .map_err(invalid)?;
-    Ok(())
+    Ok(std::mem::replace(&mut schema.catalog, prior))
+}
+
+// The compatibility overlay preserves qualified exports. Check the current
+// effective handler for that export, including inheritance, not its permissions.
+fn requires_resolver(current: Option<&Catalog>, selected: &DiscoveredGate) -> Result<bool> {
+    let Some(current) = current else {
+        return Ok(false);
+    };
+    let handler = current
+        .gate_references
+        .get(&selected.reference)
+        .and_then(|gate| current.resources.gates.get(&gate.identity))
+        .and_then(|gate| gate.handler.as_ref())
+        .ok_or_else(|| admission_error("recorded landing has no current gate handler"))?;
+    Ok(matches!(
+        handler.value,
+        GateHandler::Executable {
+            resolver: Some(_),
+            ..
+        }
+    ))
 }
 
 fn recorded_workflow<'a>(
@@ -274,19 +357,23 @@ fn discover_origin(
                 "The live session has no recorded workflow/landing plan; select current policy in a new session",
             ));
         }
-        return current(env, issue, worktree.map(Path::new), Some(&origin.branch));
+        let mut discovery = current(env, issue, worktree.map(Path::new), Some(&origin.branch))?;
+        if claim.is_some() && !issue["work_binding"].is_null() {
+            for gate in &mut discovery.gates {
+                if gate.purpose == trk_core::config_v2::gates::GatePurpose::Completion {
+                    gate.availability = "disabled".into();
+                    gate.disabled_reason = Some(format!(
+                        "Adopted work requires its own launch; end the ordinary claim and use trk run {id}"
+                    ));
+                }
+            }
+        }
+        return Ok(discovery);
     };
-    let base = plan["base"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| env.user.run.base.clone());
-    let workspace = workspace(
-        issue["repository"]["git_common_dir"].as_str(),
-        worktree.map(Path::new),
-        base,
-        &origin.branch,
-    );
-    discover_plan(env, id, plan, definition, &workspace)
+    let workspace = origin.workspace(env, worktree.map(Path::new));
+    let mut discovery = discover_plan(env, id, plan, definition, &workspace)?;
+    show_bound_inputs(&mut discovery, origin.binding())?;
+    Ok(discovery)
 }
 
 fn discover_plan(
@@ -333,7 +420,7 @@ fn discover_plan(
     let landing_kind = serde_json::to_value(
         landing
             .and_then(|reference| schema.catalog.resources.landings.get(&reference.identity))
-            .and_then(|definition| definition.kind.as_ref().map(|field| field.value)),
+            .and_then(|definition| definition.kind.as_ref().map(|field| &field.value)),
     )?;
     if plan["workspace"]["kind"] != workspace_kind
         || plan["workspace"]["deliverable"] != deliverable
@@ -346,9 +433,7 @@ fn discover_plan(
     }
     let discovery = gate_discovery::discover(&schema.catalog, id, workflow, landing, workspace)
         .map_err(invalid)?;
-    let current = serde_json::to_value(&discovery)?;
-    let recorded_policy = policy(&plan["gates"]["gates"]);
-    if recorded_policy.is_none() || recorded_policy != policy(&current["gates"]) {
+    if !matches_policy(&plan["gates"]["gates"], &discovery.gates) {
         return Ok(GateDiscovery::manual_only(
             id,
             "The selected session's gate policy changed or was not recorded; select changed policy in a new session",
@@ -357,18 +442,33 @@ fn discover_plan(
     Ok(discovery)
 }
 
-fn policy(gates: &Value) -> Option<BTreeMap<String, String>> {
-    gates
-        .as_array()?
-        .iter()
-        .map(|gate| {
-            let identity = gate["origins"].as_array()?.last()?.get("identity")?;
-            Some((
-                identity.to_string(),
-                gate["definition_fingerprint"].as_str()?.to_owned(),
-            ))
-        })
-        .collect()
+// Recorded JSON field order is not part of a resource's identity. Require
+// each pinned origin and fingerprint exactly once, independent of gate order.
+fn matches_policy(recorded: &Value, current: &[DiscoveredGate]) -> bool {
+    let Some(recorded) = recorded.as_array() else {
+        return false;
+    };
+    if recorded.len() != current.len() {
+        return false;
+    }
+    let mut remaining = BTreeMap::new();
+    for gate in current {
+        let Some(origin) = gate.origins.last() else {
+            return false;
+        };
+        remaining.insert(&origin.identity, gate.definition_fingerprint.as_str());
+    }
+    recorded.iter().all(|gate| {
+        let Some(origin) = gate["origins"].as_array().and_then(|a| a.last()) else {
+            return false;
+        };
+        let Ok(id) = ResourceId::deserialize(&origin["identity"]) else {
+            return false;
+        };
+        remaining
+            .remove(&id)
+            .is_some_and(|pin| gate["definition_fingerprint"] == pin)
+    })
 }
 
 fn admission_error(error: impl std::fmt::Display) -> Error {
@@ -384,7 +484,7 @@ pub(crate) fn gate_origin(
     name: &str,
 ) -> Result<GateOrigin> {
     let origin = Origin::read(env, id, store)?;
-    let selected = origin.environment(env)?;
+    let (selected, _) = origin.environment(env)?;
     let env = selected.as_ref().unwrap_or(env);
     let discovery = discover_origin(env, &origin, origin.workflow(env)?)?;
     let gate = discovery.select(name).map_err(admission_error)?;
@@ -405,21 +505,76 @@ fn origin_changed(id: &str) -> Error {
 
 /// Prepared outside the write transaction; consumed only if its origin is still current.
 pub(crate) struct Admission {
-    issue: String,
-    revision: i64,
-    claim: Option<i64>,
+    origin: Origin,
     gate: GatedWait,
 }
 
 impl Admission {
-    pub(crate) fn write(self, c: &trk_core::Ctx<'_>, reason: &str) -> Result<()> {
-        let issue = c.show(&self.issue, With::default())?;
-        if c.issue_revision(&self.issue)? != self.revision
-            || originating_claim(c, &issue)?.map(|claim| claim.id) != self.claim
+    // After blocking resolution, rediscover from the same launch and a fresh
+    // catalog. Never call the provider again or substitute new execution pins.
+    // Keep this fallible preparation outside SQLite; a recorded receipt wins.
+    pub(crate) fn recheck(self, fresh: &Env) -> Result<Self> {
+        let (selected, current) = self.origin.environment(fresh)?;
+        let env = selected.as_ref().unwrap_or(fresh);
+        let discovery = discover_origin(env, &self.origin, self.origin.workflow(env)?)?;
+        let stale = || {
+            Error::new(
+                Code::StaleCatalog,
+                "gate policy changed during admission; rediscover the gate",
+            )
+        };
+        let gate = discovery.select(&self.gate.gate).map_err(|_| stale())?;
+        let context = &self.gate.context;
+        if context["workflow"] != discovery.workflow
+            || context["landing"].as_str() != discovery.landing.as_deref()
+            || gate.definition_fingerprint != self.gate.definition_fingerprint
+            || (self.gate.purpose == trk_core::waits::GatePurpose::Completion
+                && (context["verify"] != env.user.run.verify
+                    || context["base"].as_str()
+                        != self
+                            .origin
+                            .workspace(env, context["worktree"].as_str().map(Path::new))
+                            .base
+                            .as_deref()
+                    || (!resolver::enabled(gate) && requires_resolver(current.as_ref(), gate)?)))
+            || pin_handler(
+                gate_definition(env, gate)?,
+                gate,
+                &env.loc.home.checks_dir().join("artifacts"),
+                false,
+            )? != self.gate.handler
         {
-            return Err(origin_changed(&self.issue));
+            return Err(stale());
         }
-        c.wait_gated(&self.issue, reason, self.gate)
+        Ok(self)
+    }
+
+    pub(crate) fn write(self, c: &trk_core::Ctx<'_>, reason: &str) -> Result<()> {
+        let id = shown_id(&self.origin.issue)?;
+        let issue = c.show(id, With::default())?;
+        if c.issue_revision(id)? != self.origin.revision
+            || originating_claim(c, &issue)?.map(|claim| claim.id)
+                != self.origin.claim.as_ref().map(|claim| claim.id)
+        {
+            return Err(origin_changed(id));
+        }
+        let context = &self.gate.context;
+        if self.gate.purpose == trk_core::waits::GatePurpose::Completion {
+            // The checkout may have changed while resolution or the writer
+            // was queued. Recheck only local state, never replay the resolver.
+            let path = Path::new(
+                context["worktree"]
+                    .as_str()
+                    .ok_or_else(|| origin_changed(id))?,
+            );
+            if issue["work_binding"] != context["work_binding"]
+                || context["worktree_identity"] != trk_core::repository::file_identity(path)?
+                || context["head_oid"] != completion_head(&self.origin, path)?
+            {
+                return Err(origin_changed(id));
+            }
+        }
+        c.wait_gated(id, reason, self.gate)
     }
 }
 
@@ -463,7 +618,7 @@ fn gate_definition<'a>(
         .ok_or_else(|| admission_error("gate definition is no longer available"))
 }
 
-/// Validate and freeze an eligible gate without invoking its executable.
+/// Resolve admission if declared, then freeze the gate without observing completion.
 pub(crate) fn accept(
     env: &Env,
     store: &trk_core::Store,
@@ -480,7 +635,7 @@ pub(crate) fn accept(
     {
         return Err(origin_changed(id));
     }
-    let selected_env = origin.environment(env)?;
+    let (selected_env, current) = origin.environment(env)?;
     let env = selected_env.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     let discovery = discover_origin(env, &origin, workflow)?;
@@ -491,7 +646,24 @@ pub(crate) fn accept(
         return Err(origin_changed(id));
     }
     let schema = &env.schema2;
-    let inputs = submission_inputs(&selected.parameters, params)?;
+    let mut inputs = submission_inputs(&selected.parameters, params)?;
+    if selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion {
+        if origin.binding() != &origin.issue["work_binding"]
+            || (!origin.binding().is_null()
+                && origin.claim.as_ref().is_none_or(|c| c.run_id.is_none()))
+        {
+            return Err(origin_changed(id).with_hint(format!(
+                 "Adopted work requires a matching managed launch; use trk run {id} after ending the current claim."
+             )));
+        }
+        if let Some(defaults) = origin.binding()["target"]["inputs"].as_object() {
+            for (key, value) in defaults {
+                if !inputs.iter().any(|(name, _)| name == key) {
+                    inputs.push((key.clone(), value.clone()));
+                }
+            }
+        }
+    }
     let inputs = discovery
         .validate_inputs(&schema.catalog, name, inputs, requested_on_pass)
         .map_err(admission_error)?;
@@ -557,28 +729,32 @@ pub(crate) fn accept(
     }
     let current_workflow =
         workflow.ok_or_else(|| admission_error("selected workflow is no longer active"))?;
-    let context = gate_context(env, id, &origin, &discovery, selected, deadline)?;
-    serde_json::to_writer(RequestBytes(0), &(&inputs, &context)).map_err(admission_error)?;
+    let mut context = gate_context(env, id, &origin, &discovery, selected, deadline)?;
+    let artifacts = env.loc.home.checks_dir().join("artifacts");
+    let handler = pin_handler(definition, selected, &artifacts, true)?;
     let mut display = serde_json::from_value::<trk_core::gate::DisplaySchema>(
         serde_json::to_value(&selected.display)?,
     )?;
-    if let Some(host) = context["provider"]["host"].as_str() {
-        // Display links have the same authority as this accepted observation,
-        // not every host that might be permitted for a future wait.
-        display.link_hosts = vec![host.to_owned()];
+    if resolver::enabled(selected) {
+        if let Some(host) = resolver::admit(env, selected, &handler, &mut context, &inputs)? {
+            display.link_hosts = vec![host];
+        }
+    } else if selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion
+        && (origin.binding()["resolver_digest"].is_string()
+            || requires_resolver(current.as_ref(), selected)?)
+    {
+        return Err(admission_error(
+            "The recorded landing has no current read-only resolver; start a new run to select current policy.",
+        ));
     }
+    serde_json::to_writer(RequestBytes(0), &(&inputs, &context)).map_err(admission_error)?;
     let display = display.validated().map_err(admission_error)?;
     let gate = GatedWait {
         gate: selected.reference.clone(),
         definition_fingerprint: selected.definition_fingerprint.clone(),
         inputs: serde_json::to_value(inputs)?,
         context,
-        handler: pin_handler(
-            definition,
-            selected,
-            &env.loc.home.checks_dir().join("artifacts"),
-            true,
-        )?,
+        handler,
         display,
         schedule: GateSchedule {
             interval_seconds: i64::try_from(interval_ms / 1000)
@@ -607,15 +783,7 @@ pub(crate) fn accept(
         }),
     };
     gate.validate()?;
-    Ok((
-        Admission {
-            issue: discovery.issue,
-            revision: origin.revision,
-            claim: claim.as_ref().map(|claim| claim.id),
-            gate,
-        },
-        selected_env,
-    ))
+    Ok((Admission { origin, gate }, selected_env))
 }
 
 fn gate_context(
@@ -640,19 +808,9 @@ fn gate_context(
         .and_then(|claim| claim.worktree.as_deref())
         .map(Path::new)
         .or(default_worktree.as_deref());
-    let base = plan
-        .as_ref()
-        .and_then(|plan| plan["base"].as_str())
-        .map(str::to_owned)
-        .or_else(|| env.user.run.base.clone());
     let repository = &issue["repository"];
     let worktree = worktree.filter(|_| !repository.is_null());
-    let workspace = workspace(
-        repository["git_common_dir"].as_str(),
-        worktree,
-        base,
-        &origin.branch,
-    );
+    let workspace = origin.workspace(env, worktree);
     if workspace.repository.is_some()
         && workspace.repository.as_deref() != repository["git_common_dir"].as_str()
     {
@@ -718,17 +876,71 @@ fn gate_context(
             &origin.branch,
         )
         .map_err(admission_error)?;
-        let (head_oid, provider) = completion_target(origin, recorded, primary, selected)?;
-        branch_context.insert(
-            "worktree_identity".into(),
-            json!(trk_core::repository::file_identity(recorded)?),
+        let head_oid = completion_head(origin, recorded)?;
+        branch_context = completion_fields(
+            env,
+            &std::fs::canonicalize(recorded)?,
+            &trk_core::repository::file_identity(recorded)?,
+            workspace.branch.as_deref(),
+            &head_oid,
         );
-        branch_context.insert("worktree".into(), json!(std::fs::canonicalize(recorded)?));
-        branch_context.insert("head".into(), json!(workspace.branch));
-        branch_context.insert("head_oid".into(), Value::String(head_oid));
-        branch_context.insert("verify".into(), json!(env.user.run.verify));
-        branch_context.insert("provider".into(), provider);
     }
+    let scope = GateScope {
+        repository,
+        cwd: plan
+            .as_ref()
+            .and_then(|plan| plan["workspace"]["cwd"].as_str())
+            .map(Path::new)
+            .or(worktree),
+        worktree: worktree.filter(|path| path.is_dir()),
+        branch: workspace.branch.as_deref(),
+        base: workspace.base.as_deref(),
+        run_id: claim.as_ref().and_then(|claim| claim.run_id.as_deref()),
+        deadline,
+    };
+    assemble_context(
+        discovery,
+        selected,
+        &scope,
+        branch_context,
+        origin.binding(),
+    )
+}
+
+fn completion_fields(
+    env: &Env,
+    worktree: &Path,
+    identity: &str,
+    branch: Option<&str>,
+    head: &str,
+) -> serde_json::Map<String, Value> {
+    serde_json::Map::from_iter([
+        ("worktree_identity".into(), json!(identity)),
+        ("worktree".into(), json!(worktree)),
+        ("head".into(), json!(branch)),
+        ("head_oid".into(), json!(head)),
+        ("verify".into(), json!(env.user.run.verify)),
+    ])
+}
+
+struct GateScope<'a> {
+    repository: &'a Value,
+    cwd: Option<&'a Path>,
+    worktree: Option<&'a Path>,
+    branch: Option<&'a str>,
+    base: Option<&'a str>,
+    run_id: Option<&'a str>,
+    deadline: Option<jiff::Timestamp>,
+}
+
+fn assemble_context(
+    discovery: &GateDiscovery,
+    selected: &DiscoveredGate,
+    scope: &GateScope<'_>,
+    branch_context: serde_json::Map<String, Value>,
+    binding: &Value,
+) -> Result<Value> {
+    let repository = scope.repository;
     let mut context: serde_json::Map<_, _> = match &selected.handler {
         GateHandler::Executable { context, .. } => context
             .iter()
@@ -741,19 +953,24 @@ fn gate_context(
         "landing": discovery.landing, "repository": repository["git_common_dir"],
         "repository_id": repository["id"], "git_identity": repository["git_identity"],
         "primary_worktree": repository["primary_root"],
-        "workspace": plan.as_ref().and_then(|plan| plan["workspace"]["cwd"].as_str())
-            .map(Path::new).or(worktree),
-        "worktree": worktree.filter(|path| path.is_dir()),
-        "branch": workspace.branch, "base": workspace.base,
-        "run_id": claim.as_ref().and_then(|claim| claim.run_id.as_deref()),
+        "workspace": scope.cwd, "worktree": scope.worktree,
+        "branch": scope.branch, "base": scope.base,
+        "run_id": scope.run_id,
         "definition_fingerprint": selected.definition_fingerprint,
-        "deadline": deadline.map(|deadline| deadline.to_string()),
+        "deadline": scope.deadline.map(|deadline| deadline.to_string()),
     }) else {
         return Err(Error::new(Code::Internal, "invalid trusted gate context"));
     };
     context.extend(trusted);
     context.extend(branch_context);
-    if let Some(policy) = selected.completion_policy {
+    context.remove("work_binding");
+    if !binding.is_null() {
+        if selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion {
+            check_binding(&discovery.issue, binding, &context)?;
+        }
+        context.insert("work_binding".into(), binding.clone());
+    }
+    if let Some(policy) = &selected.completion_policy {
         context.insert("completion_policy".into(), serde_json::to_value(policy)?);
     }
     let mut display_fields = serde_json::Map::new();
@@ -770,26 +987,103 @@ fn gate_context(
     Ok(Value::Object(context))
 }
 
-fn completion_target(
-    origin: &Origin,
-    recorded: &Path,
-    primary: &crate::env::GitInfo,
-    selected: &DiscoveredGate,
-) -> Result<(String, Value)> {
-    let git = |cwd: &Path, args: &[&str]| -> Result<String> {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .env_clear()
-            .envs(
-                std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
-            )
-            .output()?;
-        if !output.status.success() {
-            return Err(admission_error(String::from_utf8_lossy(&output.stderr)));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+/// Size the known completion request before reserving a checkout. The frozen
+/// binding and the resolver's top-level fields both travel to the handler.
+pub(crate) fn check_adoption_size(
+    env: &Env,
+    repository: &Value,
+    discovery: &GateDiscovery,
+    binding: &trk_core::adoption::WorkBinding,
+) -> Result<()> {
+    let gate = discovery
+        .gates
+        .last()
+        .ok_or_else(|| admission_error("missing completion gate"))?;
+    let path = Path::new(&binding.worktree);
+    let scope = GateScope {
+        repository,
+        cwd: Some(path),
+        worktree: Some(path),
+        branch: Some(&binding.branch),
+        base: Some(&binding.base),
+        run_id: None,
+        deadline: None,
     };
+    let fields = completion_fields(
+        env,
+        path,
+        &binding.worktree_identity,
+        scope.branch,
+        &binding.observed_head,
+    );
+    let mut snapshot = json!(binding);
+    snapshot["actor"] = json!(env.actor.as_deref().unwrap_or_default());
+    let mut context = assemble_context(discovery, gate, &scope, fields, &snapshot)?;
+    if resolver::enabled(gate) {
+        for key in [
+            "provider",
+            "target",
+            "source_repository",
+            "destination_repository",
+        ] {
+            context[key] = snapshot[key].take();
+        }
+    }
+    // Discovery already includes validated target defaults. Additional
+    // caller-supplied values are checked at actual submission.
+    let inputs = gate
+        .parameters
+        .iter()
+        .filter_map(|(name, param)| param.default_value().map(|value| (name.as_str(), value)))
+        .collect::<BTreeMap<_, _>>();
+    // Leave room for the run UUID, publication time, optional deadline
+    // and two copies of a not-yet-created checkout's dev:ino:birth identity.
+    serde_json::to_writer(RequestBytes(256), &(&inputs, &context)).map_err(admission_error)
+}
+
+fn check_binding(
+    id: &str,
+    binding: &Value,
+    context: &serde_json::Map<String, Value>,
+) -> Result<()> {
+    if [
+        "repository_id",
+        "git_identity",
+        "worktree",
+        "worktree_identity",
+        "branch",
+        "base",
+        "workflow",
+        "landing",
+    ]
+    .iter()
+    .any(|key| context.get(*key) != binding.get(*key))
+        || context.get("definition_fingerprint") != binding.get("policy")
+    {
+        return Err(origin_changed(id)
+            .with_hint("Restore the adopted worktree and launch policy; no wait created."));
+    }
+    Ok(())
+}
+
+fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+    let output = std::process::Command::new("git")
+        .args(["--no-replace-objects", "-c", "core.fsmonitor=false"])
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")))
+        .output()?;
+    if !output.status.success() {
+        return Err(admission_error(String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn completion_head(origin: &Origin, recorded: &Path) -> Result<String> {
     if git(recorded, &["branch", "--show-current"])? != origin.branch
         || !git(
             recorded,
@@ -801,40 +1095,7 @@ fn completion_target(
             "branch completion requires the clean recorded issue branch",
         ));
     }
-    let head_oid = git(recorded, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    // Only trusted gate configuration may authorize a provider host. Neither
-    // wait parameters nor the queue user's GH_HOST participates in binding.
-    let provider = if selected.permissions.iter().any(|p| p == "provider:read") {
-        let (host, repository) =
-            github_repository(&git(&primary.primary, &["remote", "get-url", "origin"])?)
-                .ok_or_else(|| {
-                    admission_error("destination origin is not a supported GitHub remote")
-                })?;
-        if !selected
-            .display
-            .link_hosts
-            .iter()
-            .any(|allowed| allowed == &host)
-        {
-            return Err(admission_error(
-                "destination GitHub host is not configured in gate display.link_hosts",
-            ));
-        }
-        // The destination uses origin's fetch URL; the issue head lives at
-        // origin's push URL, which may be a same-host fork.
-        let (head_host, head_repository) =
-            github_repository(&git(recorded, &["remote", "get-url", "--push", "origin"])?)
-                .ok_or_else(|| admission_error("issue origin is not a supported GitHub remote"))?;
-        if head_host != host {
-            return Err(admission_error(
-                "issue and destination GitHub hosts must match",
-            ));
-        }
-        json!({"host":host, "repository":repository, "head_repository":head_repository})
-    } else {
-        Value::Null
-    };
-    Ok((head_oid, provider))
+    git(recorded, &["rev-parse", "--verify", "HEAD^{commit}"])
 }
 
 /// CLI input is local: the service receives typed values and immutable bytes,
@@ -1045,15 +1306,14 @@ fn pin_executable(
                 manifest,
                 ..
             } => {
-                use trk_core::config_v2::resources::{
-                    BuiltinResources, ResourceContext, read_asset,
-                };
+                use trk_core::config_v2::resources::{ResourceContext, read_asset};
                 let asset = read_asset(
                     &ResourceContext::Embedded {
                         identifier: identifier.clone(),
                         manifest: manifest.clone(),
                     },
-                    &BuiltinResources,
+                    standard_provider(origin)
+                        .ok_or_else(|| admission_error("unknown embedded gate bundle"))?,
                     program,
                 )
                 .map_err(admission_error)?;
@@ -1191,8 +1451,8 @@ pub(crate) fn check_pins(
     let plan = &accepted.obligations["selected_plan"];
     if requirements.is_none() {
         resolve_prior_catalog(&mut fresh, &PreLockResources)?;
-    } else if uses_standard_300(plan) {
-        resolve_prior_catalog(&mut fresh, &Standard300Resources)?;
+    } else if let Some(provider) = prior_policy(plan) {
+        resolve_prior_catalog(&mut fresh, provider)?;
     }
     let workspace = if gate.purpose == trk_core::waits::GatePurpose::Completion
         || requirements.as_ref().is_some_and(|r| r.needs("worktree"))
@@ -1235,8 +1495,16 @@ pub(crate) fn check_pins(
                 selected.definition_fingerprint != gate.definition_fingerprint
             })
         {
-            resolve_prior_catalog(&mut fresh, &Standard300Resources)?;
-            discover_type(&fresh, &issue.id, issue_type, &workspace)?
+            resolve_prior_catalog(&mut fresh, &Standard330Resources)?;
+            let previous = discover_type(&fresh, &issue.id, issue_type, &workspace)?;
+            if previous.select(&gate.gate).is_ok_and(|selected| {
+                selected.definition_fingerprint == gate.definition_fingerprint
+            }) {
+                previous
+            } else {
+                resolve_prior_catalog(&mut fresh, &Standard300Resources)?;
+                discover_type(&fresh, &issue.id, issue_type, &workspace)?
+            }
         } else {
             current
         }
@@ -1282,53 +1550,6 @@ pub(crate) fn check_pins(
         return Err(admission_error("accepted gate execution context changed"));
     }
     Ok(())
-}
-
-fn github_repository(url: &str) -> Option<(String, String)> {
-    let (host, repository) = if let Some(remote) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("ssh://git@"))
-    {
-        remote.split_once('/')?
-    } else {
-        url.strip_prefix("git@")?.split_once(':')?
-    };
-    if host.len() > 253
-        || !host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && label
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_alphanumeric)
-                && label
-                    .as_bytes()
-                    .last()
-                    .is_some_and(u8::is_ascii_alphanumeric)
-                && label
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        })
-    {
-        return None;
-    }
-    let repository = repository
-        .trim_end_matches('/')
-        .strip_suffix(".git")
-        .unwrap_or(repository.trim_end_matches('/'));
-    let (owner, name) = repository.split_once('/')?;
-    if owner.is_empty()
-        || name.is_empty()
-        || matches!(owner, "." | "..")
-        || matches!(name, "." | "..")
-        || name.contains('/')
-        || !repository
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"/-._".contains(&c))
-    {
-        return None;
-    }
-    Some((host.to_ascii_lowercase(), repository.to_owned()))
 }
 
 /// Inspect only the actual issue worktree's metadata. Never run Git, handlers,

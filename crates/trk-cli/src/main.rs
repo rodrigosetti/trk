@@ -1,5 +1,6 @@
 //! `trk`: a local issue tracker and agent launcher.
 
+mod adopt;
 mod check;
 mod commands;
 mod completion;
@@ -211,6 +212,8 @@ enum Cmd {
         #[arg(long)]
         verbose: bool,
     },
+    /// Bind an existing branch or delivery target to future runs. Only humans may apply.
+    Adopt(adopt::AdoptArgs),
     /// Discover waiting gates for an issue without probing or running handlers
     Gates {
         /// Exact issue ID

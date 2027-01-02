@@ -189,7 +189,9 @@ impl Fixture {
             "repository": {
                 "nameWithOwner": "owner/repo",
                 "pullRequest": {
+                    "id": "PR_42", "url": format!("https://{host}/owner/repo/pull/42"),
                     "number": 42, "state": state, "merged": state == "MERGED",
+                    "headRef": {"name": format!("trk/{}", self.id)},
                     "mergedAt": if state == "MERGED" { json!("2026-12-08T00:00:00Z") } else { Value::Null },
                     "mergeCommit": if state == "MERGED" { json!({"oid": "a".repeat(40)}) } else { Value::Null },
                     "mergeable": mergeability, "baseRefName": "main",
@@ -216,7 +218,9 @@ import json, pathlib, sys
 assert sys.argv[1:] == ['api', 'graphql', '--hostname', (pathlib.Path(__file__).resolve().parent / 'hostname').read_text(), '--input', '-']
 p = pathlib.Path(__file__).resolve().parent
 r = json.load(sys.stdin)
-if r['variables'].get('number') == 43 or (p / 'hold').exists():
+number = r['variables'].get('number')
+admission = 'TrkPullRequest(' in r['query']
+if not admission and (number in (43, 44) or (p / 'hold').exists()):
     import time
     with (p / 'slow-read').open('a') as f:
         f.write('entered\n')
@@ -224,23 +228,70 @@ if r['variables'].get('number') == 43 or (p / 'hold').exists():
     while not (p / 'release').exists():
         if time.monotonic() >= deadline: sys.exit('provider barrier timed out')
         time.sleep(0.02)
-s = json.loads((p / 'snapshot.json').read_text())
-expected = s['repository']['pullRequest']['headRepository']['nameWithOwner'] if 'GateHeadChecks(' in r['query'] else s['repository']['nameWithOwner']
+s = json.loads((p / (f'{number}.json' if number in (43, 44) else 'snapshot.json')).read_text())
+expected = s['repository']['pullRequest']['headRepository']['nameWithOwner'] if 'GateHeadChecks(' in r['query'] else 'owner/repo'
 assert r['variables']['owner'] + '/' + r['variables']['name'] == expected
-if 'GatePullRequest(' in r['query']:
-    assert r['variables']['number'] == 42
+if admission:
+    assert r['query'].startswith('query ') and 'mutation' not in r['query']
+    assert number in (42, 43, 44)
+elif 'GatePullRequest(' in r['query']:
+    assert number == s['repository']['pullRequest']['number']
 elif 'GateHeadChecks(' in r['query']:
     assert r['variables']['oid'] == s['repository']['pullRequest']['headRefOid']
     s['repository']['nameWithOwner'] = expected
 else:
     raise AssertionError('unexpected provider operation')
-with (p / 'requests.jsonl').open('a') as f:
+with (p / ('admissions.jsonl' if admission else 'requests.jsonl')).open('a') as f:
     f.write(json.dumps(r) + '\n')
+if (p / 'denied').exists():
+    sys.exit('authorization failed')
 print(json.dumps({'data': s}))
 ",
         )
         .unwrap();
         std::fs::set_permissions(gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // File origins include the canonical fixture path. Resolve the launch
+    // directly against 3.3.0, independently of the CLI's compatibility overlay.
+    fn record_330_launch(&self, gate: &str) -> String {
+        use trk_core::config_v2::catalog::Catalog;
+        use trk_core::config_v2::gate_discovery::{GateWorkspace, discover};
+        use trk_core::config_v2::graph::ImportGraph;
+        use trk_core::config_v2::resources::Standard330Resources;
+
+        let config = self.dir.path().join(".trk/config.toml");
+        let graph = ImportGraph::load(&config, &Standard330Resources).unwrap();
+        let catalog = Catalog::resolve(None, &graph).unwrap();
+        let (active, _) = catalog.select_type(Some("change")).unwrap();
+        let workflow = &active.route.value.workflow;
+        let landing = &catalog.bindings[&workflow.identity].value.landing;
+        let kind = &catalog.resources.landings[&landing.identity].kind;
+        let workspace = GateWorkspace {
+            issue_worktree: true,
+            branch: Some(format!("trk/{}", self.id)),
+            base: Some("main".into()),
+            repository: Some(self.dir.path().join(".git").to_string_lossy().into_owned()),
+        };
+        let gates = discover(&catalog, &self.id, workflow, Some(landing), &workspace).unwrap();
+        let plan = json!({
+            "workflow": {"reference": workflow},
+            "landing": {"reference": landing},
+            "workspace": {"kind": "issue_worktree", "deliverable": "branch"},
+            "landing_kind": kind.as_ref().unwrap().value,
+            "gates": gates,
+        });
+        self.store()
+            .write(ACTOR, false, |c| {
+                let claim = c.active_claim(&self.id)?.unwrap();
+                c.event(
+                    Some(&self.id),
+                    "set",
+                    json!({"claim": claim.id, "launch_plan": plan}),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        gates.select(gate).unwrap().definition_fingerprint.clone()
     }
     fn accept_github(&self) -> Value {
         self.ok(&[
@@ -288,6 +339,84 @@ gate = 'gates.enterprise'
             &self.worktree,
             &["remote", "set-url", "--push", "origin", source],
         );
+    }
+}
+
+#[test]
+fn manual_completion_uses_the_inferred_base_through_final_admission() {
+    let f = Fixture::new("local", "");
+    let config = f.dir.path().join(".trk/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(config, text.replace("base = 'main'\n", "")).unwrap();
+    for expected in ["main", "integration"] {
+        if expected == "integration" {
+            f.git(
+                f.dir.path(),
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/integration",
+                ],
+            );
+        }
+        let wait = f.accept();
+        assert_eq!(wait["waiting"]["context"]["base"], expected);
+    }
+}
+
+#[test]
+fn final_completion_admission_refuses_drift_after_the_first_head_read() {
+    for drift in ["commit", "branch", "dirty"] {
+        let f = Fixture::new("local", "");
+        let bin = f.dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = bin.join("git");
+        // Return the real result of the first checkout inspection, then
+        // change only Git state, not the claim or the directory identity.
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+set -eu
+marker=$(dirname "$0")/drift
+case "$*" in
+  *"rev-parse --verify HEAD^{commit}")
+    if [ -f "$marker" ]; then
+        /usr/bin/git "$@"
+        mode=$(cat "$marker")
+        rm "$marker"
+        case "$mode" in
+          commit) /usr/bin/git commit -q --allow-empty -m advanced ;;
+          branch) /usr/bin/git switch -q -c changed ;;
+          dirty) echo modified >> issue ;;
+        esac
+        exit 0
+    fi ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(bin.join("drift"), drift).unwrap();
+        let output = f
+            .command()
+            .args([
+                "wait",
+                &f.id,
+                "--gate",
+                "local-merged",
+                "--reason",
+                "land",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!bin.join("drift").exists(), "{drift}: {result}");
+        assert!(!output.status.success(), "{drift}: {result}");
+        let issue = f.ok(&["show", &f.id]);
+        assert_eq!(issue["claim"]["actor"], ACTOR, "{drift}: {result}");
+        assert!(issue["waiting"].is_null());
     }
 }
 
@@ -419,6 +548,141 @@ gates = ["std.gates.blockers-satisfied"]
     std::fs::write(config, local).unwrap();
     assert_eq!(f.run()["result"], "passed");
     assert_eq!(f.ok(&["show", &f.id])["state"], "closed");
+}
+
+#[test]
+fn retained_standard_330_launch_accepts_and_executes_its_original_policy() {
+    let f = Fixture::new("local", "test -f issue");
+    // Recorded with the released 3.3.0 binary (7f484eae), not the provider under test.
+    let origin = |manifest, kind, name| {
+        json!({"identity":{
+            "bundle":{"Builtin":{
+                "identifier":"builtin:standard@1", "binary":"trk/3.3.0", "manifest":manifest,
+                "version":"sha256:c4a328cf99c80a986d370d30c06b40f8eaf563c8a40649f677429568d9380fed"
+            }},
+            "kind":kind, "name":name,
+        }})
+    };
+    let local = "sha256:8975ed75f4fb23dda83f51c2a0c9e6754aa2ef95bea3387ecc1f60d3fb6cdabc";
+    let plan = json!({
+        "workflow":{"reference":origin("workflows.toml", "Workflow", "repository_change")},
+        "landing":{"reference":origin("landings.toml", "Landing", "local_merge")},
+        "workspace":{"kind":"issue_worktree","deliverable":"branch"},
+        "landing_kind":"local_merge",
+        "gates":{"gates":[
+            {"origins":[origin("gates.toml","Gate","timer")],
+             "definition_fingerprint":"sha256:807a9b4e9cad9319b31faa66e231fb1b24d99b6b308cb4acffb02ffa41eae766"},
+            {"origins":[origin("gates.toml","Gate","blockers_satisfied")],
+             "definition_fingerprint":"sha256:9380254def2e741cd8a7aaaea0b754a4dfd1ff0c819c5c639fc399c8a16cc919"},
+            {"origins":[origin("gates.toml","Gate","local_merged")],"definition_fingerprint":local}
+        ]}
+    });
+    f.store()
+        .write(ACTOR, false, |c| {
+            let claim = c.active_claim(&f.id)?.unwrap();
+            c.event(
+                Some(&f.id),
+                "set",
+                json!({"claim":claim.id,"launch_plan":plan}),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(f.accept()["waiting"]["definition_fingerprint"], local);
+    assert_eq!(f.run()["result"], "passed");
+    assert_eq!(f.ok(&["show", &f.id])["state"], "closed");
+}
+
+#[test]
+fn retained_standard_330_custom_read_gate_accepts_its_pinned_wait() {
+    let f = Fixture::new("local", "");
+    let path = f.dir.path().join(".trk/config.toml");
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    config.push_str(
+        r#"
+[bindings.landing]
+"std.workflows.repository_change" = "landings.review"
+[landings.review]
+kind = "external_review"
+description = "Review a tracked change"
+gate = "gates.ship"
+[gates.ship]
+purpose = "completion"
+description = "Observe ticket"
+permissions = ["tickets:read"]
+parameters.ticket = { type = "string", required = true, description = "Ticket key" }
+display = { fields = [], link_hosts = [] }
+receipt = { bindings = ["wait_id","revision","repository","base","head"], evidence = { shipped = "string" }, attestations = ["tickets:read"] }
+[gates.ship.handler]
+kind = "executable"
+protocol = "gate-v1"
+argv = ["./tickets"]
+brokers."tickets:read".argv = ["./tickets", "observe"]
+"#,
+    );
+    std::fs::write(path, config).unwrap();
+    let executable = f.dir.path().join(".trk/tickets");
+    std::fs::write(
+        &executable,
+        r"#!/usr/bin/env python3
+import json, sys
+r = json.load(sys.stdin)
+assert r['inputs'] == {'ticket': 'A'}
+c, ex = r['context'], r['execution']
+if sys.argv[1:] == ['observe']:
+    bindings = dict(wait_id=ex['wait_id'], revision=ex['revision'], repository=c['repository'], base=c['base'], head=c['head'])
+    print(json.dumps(dict(bindings=bindings, evidence={'shipped':'A'})))
+else:
+    proof = ex['capabilities']['tickets:read']
+    receipt = dict(bindings=proof['bindings'], attestations=[proof['reference']], evidence={'shipped':dict(type='string', value='A')})
+    print(json.dumps(dict(protocol='gate-v1', outcome='satisfied', summary='Ticket shipped', facts={}, receipt=receipt)))
+",
+    )
+    .unwrap();
+    std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let pin = f.record_330_launch("ship");
+    let accepted = f.ok(&[
+        "wait",
+        &f.id,
+        "--gate",
+        "ship",
+        "--param",
+        r#"ticket="A""#,
+        "--reason",
+        "Observe ticket",
+    ]);
+    assert_eq!(accepted["waiting"]["definition_fingerprint"], pin);
+    let result = f.run();
+    assert_eq!(result["result"], "passed", "{result:#}");
+    assert_eq!(f.ok(&["show", &f.id])["state"], "closed");
+}
+
+#[test]
+fn retained_standard_330_gate_cannot_bypass_a_new_or_inherited_resolver() {
+    for gate in ["pr-merged", "enterprise"] {
+        let f = Fixture::new("github", "");
+        if gate == "enterprise" {
+            f.configure_github_host("git.example.test");
+        }
+        f.record_330_launch(gate);
+        let output = f
+            .command()
+            .args([
+                "--json", "wait", &f.id, "--gate", gate, "--param", "pr=42", "--reason", "land",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{gate}");
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no current read-only resolver"),
+            "{gate}: {response}"
+        );
+        assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+    }
 }
 
 #[test]
@@ -897,18 +1161,29 @@ send = ["/usr/bin/true", "{{name}}", "{{text}}"]
 send_delay = 0"#
     )
     .unwrap();
-    let (slow, _) = f.claim_branch(f.dir.path(), "slow");
-    let (another, _) = f.claim_branch(f.dir.path(), "another");
+    let (slow, slow_path) = f.claim_branch(f.dir.path(), "slow");
+    let (another, another_path) = f.claim_branch(f.dir.path(), "another");
     let timer = f.deadline_claim();
     f.github_snapshot("OPEN", "UNKNOWN", None);
-    let block = |id: &str| {
+    let block = |id: &str, path: &Path, number: i64| {
+        let bin = f.dir.path().join("bin");
+        let mut snapshot: Value =
+            serde_json::from_slice(&std::fs::read(bin.join("snapshot.json")).unwrap()).unwrap();
+        let pr = &mut snapshot["repository"]["pullRequest"];
+        pr["number"] = json!(number);
+        pr["id"] = json!(format!("PR_{number}"));
+        pr["url"] = json!(format!("https://github.com/owner/repo/pull/{number}"));
+        pr["headRefName"] = json!(format!("trk/{id}"));
+        pr["headRef"]["name"] = json!(format!("trk/{id}"));
+        pr["headRefOid"] = json!(f.git(path, &["rev-parse", "HEAD"]));
+        std::fs::write(bin.join(format!("{number}.json")), snapshot.to_string()).unwrap();
         f.ok(&[
             "wait",
             id,
             "--gate",
             "pr-merged",
             "--param",
-            "pr=43",
+            &format!("pr={number}"),
             "--reason",
             "Blocked provider",
         ])
@@ -920,7 +1195,7 @@ send_delay = 0"#
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    block(&slow);
+    block(&slow, &slow_path, 43);
     f.ok(&["queue", "start", "--no-gc"]);
     until(&|| f.dir.path().join("bin/slow-read").exists());
     f.accept_github();
@@ -928,7 +1203,7 @@ send_delay = 0"#
         f.ok(&["show", &f.id])["waiting"]["result"]["evidence"]["observation"]["outcome"]
             == "pending"
     });
-    block(&another);
+    block(&another, &another_path, 44);
     until(&|| {
         std::fs::read_to_string(f.dir.path().join("bin/slow-read"))
             .unwrap()
@@ -1139,6 +1414,9 @@ fn verification_retry_exit_is_attention_not_pending_and_never_lands() {
 fn agent_parameters_and_dirty_or_absent_recorded_worktree_cannot_override_context() {
     for composition in ["local", "github"] {
         let f = Fixture::new(composition, "");
+        if composition == "github" {
+            f.github_snapshot("OPEN", "UNKNOWN", None);
+        }
         let gate = if composition == "local" {
             "local-merged"
         } else {
@@ -1301,7 +1579,9 @@ fn github_unknown_status_is_visible_until_authenticated_merge_completes() {
         .find(|gate| gate["reference"] == "std.gates.pr-merged")
         .unwrap();
     assert_eq!(selected["completion_policy"], "pr_level");
+    assert!(!f.dir.path().join("bin/admissions.jsonl").exists());
     f.accept_github();
+    assert!(f.dir.path().join("bin/admissions.jsonl").exists());
     assert!(!f.dir.path().join("bin/requests.jsonl").exists());
     assert_eq!(f.run()["result"], "retry");
     let shown = f.ok(&["show", &f.id]);
@@ -1553,6 +1833,7 @@ fn unconfigured_mismatched_and_malformed_hosts_are_rejected_without_provider_cal
             .output()
             .unwrap();
         assert!(!output.status.success(), "{destination}, {source}");
+        assert!(!f.dir.path().join("bin/admissions.jsonl").exists());
         assert!(!f.dir.path().join("bin/requests.jsonl").exists());
         assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
     }
@@ -1602,7 +1883,90 @@ fn enterprise_wait_inputs_cannot_replace_trusted_host_repository_branch_or_commi
             .unwrap();
         assert!(!output.status.success(), "{param}");
     }
+    assert!(!f.dir.path().join("bin/admissions.jsonl").exists());
     assert!(!f.dir.path().join("bin/requests.jsonl").exists());
+}
+
+#[test]
+fn pr_identity_is_required_before_preview_or_wait_and_provider_failure_is_not_absence() {
+    let f = Fixture::new("github", "");
+    f.github_snapshot("OPEN", "UNKNOWN", None);
+    let bin = f.dir.path().join("bin");
+    let path = bin.join("snapshot.json");
+    let original: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let wait = [
+        "wait",
+        &f.id,
+        "--gate",
+        "pr-merged",
+        "--param",
+        "pr=42",
+        "--reason",
+        "observe",
+    ];
+    let refuse = |preview: bool, reason: &str| {
+        let mut command = f.command();
+        command.arg("--json").args(wait);
+        if preview {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success(), "{reason}");
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let error = &response["error"];
+        assert_eq!(error["reason"], reason, "{response}");
+        if reason == "PR_SOURCE_MISMATCH" {
+            assert!(error["hint"].as_str().unwrap().contains(&format!(
+                "trk adopt {} --pr https://github.com/owner/repo/pull/42 --dry-run",
+                f.id
+            )));
+            assert_eq!(error["expected"]["branch"], format!("trk/{}", f.id));
+        }
+        let issue = f.ok(&["show", &f.id]);
+        assert_eq!(issue["state"], "claimed");
+        assert!(issue["waiting"].is_null());
+    };
+    for (field, value, reason) in [
+        ("headRefName", json!("feature/other"), "PR_SOURCE_MISMATCH"),
+        (
+            "headRepository",
+            json!({"nameWithOwner": "other/repo"}),
+            "PR_SOURCE_MISMATCH",
+        ),
+        ("baseRefName", json!("other"), "PR_BASE_MISMATCH"),
+        (
+            "repository",
+            json!({"nameWithOwner": "owner/other"}),
+            "PR_DESTINATION_MISMATCH",
+        ),
+        ("number", json!(41), "PR_IDENTITY_MISMATCH"),
+        (
+            "url",
+            json!("https://other.example/owner/repo/pull/42"),
+            "PR_IDENTITY_MISMATCH",
+        ),
+        ("headRef", Value::Null, "PR_HEAD_MISSING"),
+        ("headRepository", Value::Null, "PR_HEAD_MISSING"),
+        ("headRefOid", json!("malformed"), "PR_HEAD_MISSING"),
+        ("state", json!("CLOSED"), "PR_CLOSED"),
+    ] {
+        let mut snapshot = original.clone();
+        let pr = &mut snapshot["repository"]["pullRequest"];
+        if field == "headRefName" {
+            pr["headRef"]["name"] = value.clone();
+        }
+        pr[field] = value;
+        std::fs::write(&path, snapshot.to_string()).unwrap();
+        if field == "headRefName" {
+            refuse(true, reason);
+        }
+        refuse(false, reason);
+    }
+    std::fs::write(&path, original.to_string()).unwrap();
+    std::fs::write(bin.join("denied"), "").unwrap();
+    refuse(true, "PR_LOOKUP_FAILED");
+    refuse(false, "PR_LOOKUP_FAILED");
+    assert!(!bin.join("requests.jsonl").exists());
 }
 
 #[test]
@@ -1635,7 +1999,6 @@ fn enterprise_observations_still_enforce_repository_branch_and_commit_bindings()
             "headRefOid" => json!("not-a-commit"),
             _ => json!("other"),
         };
-        std::fs::write(path, snapshot.to_string()).unwrap();
         f.ok(&[
             "wait",
             &f.id,
@@ -1646,6 +2009,9 @@ fn enterprise_observations_still_enforce_repository_branch_and_commit_bindings()
             "--reason",
             "observe",
         ]);
+        // The provider can change after admission; the broker must still
+        // independently validate identity when producing evidence.
+        std::fs::write(path, snapshot.to_string()).unwrap();
         assert_eq!(f.run()["result"], "failed", "{field}");
         assert_eq!(f.ok(&["show", &f.id])["state"], "open");
     }

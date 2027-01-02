@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Read-only GitHub observation broker and gate-v1 presentation policy."""
+"""Read-only GitHub resolver, observation broker and gate-v1 presentation policy."""
 
 # Standalone snapshot of bundles/standard/bin/pr-merged: the runner pins the
 # executable, not adjacent Python modules. Keep provider/receipt fixes in sync.
 
 import datetime
 import json
+import os
 import re
+import select
 import subprocess
 import sys
 import time
@@ -14,11 +16,22 @@ import unicodedata
 
 
 COPILOT_REVIEWER = "BOT_kgDOCnlnWA"
+RESOLVE_QUERY = """query TrkPullRequest($owner:String!,$name:String!,$number:Int!) {
+  repository(owner:$owner,name:$name) {
+    nameWithOwner
+    pullRequest(number:$number) {
+      id number url state baseRefName headRefName headRefOid
+      headRef { name }
+      repository { nameWithOwner }
+      headRepository { nameWithOwner }
+    }
+  }
+}"""
 PR_QUERY = """query GatePullRequest($owner:String!,$name:String!,$number:Int!) {
   repository(owner:$owner,name:$name) {
     nameWithOwner
     pullRequest(number:$number) {
-      number state merged mergedAt mergeable baseRefName headRefName headRefOid
+      id number state merged mergedAt mergeable baseRefName headRefName headRefOid
       repository { nameWithOwner }
       headRepository { nameWithOwner }
       mergeCommit { oid }
@@ -33,7 +46,7 @@ THREAD_QUERY = """query GateReviewThreads($owner:String!,$name:String!,$number:I
   repository(owner:$owner,name:$name) {
     nameWithOwner
     pullRequest(number:$number) {
-      number headRefOid
+      id number headRefOid
       reviewThreads(first:100,after:$cursor) {
         nodes { isResolved comments(first:1) { nodes { author { ... on Bot { id } } } } }
         pageInfo { hasNextPage endCursor }
@@ -105,6 +118,276 @@ def unique_object(pairs):
     return result
 
 
+def valid_repository(value):
+    return (isinstance(value, str) and REPOSITORY.fullmatch(value)
+            and all(part not in (".", "..") for part in value.split("/")))
+
+
+class Refusal(Exception):
+    def __init__(self, reason, message, hint=None, **details):
+        super().__init__(message)
+        self.reason, self.hint, self.details = reason, hint, details
+
+
+def unavailable(message):
+    return Refusal("PR_LOOKUP_FAILED", message,
+                   "Check gh authentication, repository access and network connectivity, then retry.")
+
+
+def read_client(argv, cwd=None, payload=None):
+    # Bound both time and output even for a stuck client. Never echo a remote
+    # URL or client stderr: either could contain credentials.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "GH_HOST"}
+    env.update(GIT_OPTIONAL_LOCKS="0", GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1")
+    deadline = time.monotonic() + 15
+    with subprocess.Popen(argv, cwd=cwd, env=env, stderr=subprocess.DEVNULL,
+                          stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE) as client:
+        try:
+            if payload:
+                client.stdin.write(payload)
+                client.stdin.close()
+            output = bytearray()
+            while len(output) < 65536:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([client.stdout], [], [], remaining)[0]:
+                    raise TimeoutError()
+                chunk = os.read(client.stdout.fileno(), 65536 - len(output))
+                if not chunk:
+                    if client.wait(timeout=deadline - time.monotonic()) != 0:
+                        raise OSError("client failed")
+                    return output
+                output.extend(chunk)
+            raise ValueError("oversized client response")
+        finally:
+            if client.poll() is None:
+                client.kill()
+
+
+def origin(cwd, push):
+    argv = ["git", "remote", "get-url"]
+    if push:
+        argv.append("--push")
+    try:
+        raw = read_client(argv + ["--all", "origin"], cwd=cwd).removesuffix(b"\n")
+        if b"\n" in raw:
+            role = "push" if push else "fetch"
+            raise Refusal("PR_ORIGIN_MISMATCH", f"Multiple origin {role} URLs are ambiguous",
+                          f"Configure exactly one origin {role} URL and retry.")
+        value = raw.decode("ascii")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        value = ""
+    if value.startswith("https://"):
+        host, _, path = value[len("https://"):].partition("/")
+    elif value.startswith("ssh://git@"):
+        host, _, path = value[len("ssh://git@"):].partition("/")
+    elif value.startswith("git@"):
+        host, _, path = value[4:].partition(":")
+    else:
+        host, path = "", ""
+    host = host.lower()
+    path = path.rstrip("/").removesuffix(".git")
+    if not (len(host) <= 253 and HOST.fullmatch(host) and valid_repository(path)):
+        role = "issue" if push else "destination"
+        raise Refusal("PR_ORIGIN_MISMATCH", role + " origin is not a supported GitHub remote")
+    # GitHub treats ASCII owner and repository names case-insensitively.
+    return value, host, path.lower()
+
+
+def origins(request):
+    fetch, host, destination = origin(request["primary_worktree"], False)
+    if host not in request["link_hosts"]:
+        raise Refusal("PR_ORIGIN_MISMATCH", "destination GitHub host is not configured in gate display.link_hosts")
+    push, head_host, source = origin(request["worktree"], True)
+    if head_host != host:
+        raise Refusal("PR_ORIGIN_MISMATCH", "issue and destination GitHub hosts must match")
+    return (fetch, push), {"host": host, "repository": destination, "head_repository": source}
+
+
+def clean_name(value):
+    return (isinstance(value, str) and value.strip()
+            and not any(unicodedata.category(c) in ("Cc", "Cs") for c in value))
+
+
+def lookup(provider, number, url):
+    destination, source = provider["repository"], provider["head_repository"]
+    owner, name = destination.split("/")
+    variables = {"owner": owner, "name": name, "number": number}
+    payload = json.dumps({"query": RESOLVE_QUERY, "variables": variables}).encode()
+    if len(payload) > 4096:
+        raise Refusal("PR_POLICY", "GitHub repository name exceeds the PR lookup limit")
+    try:
+        raw = read_client(["gh", "api", "graphql", "--hostname", provider["host"], "--input", "-"], payload=payload)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise unavailable("GitHub PR lookup failed") from error
+    try:
+        response = json.loads(raw.decode(), object_pairs_hook=unique_object)
+        if response.get("errors", []) != []:
+            raise unavailable("GitHub returned errors during PR lookup")
+        repo = response["data"]["repository"]
+        pr = repo.get("pullRequest")
+        if pr is None:
+            raise unavailable("PR unavailable in the selected repository")
+        if not isinstance(pr, dict):
+            raise unavailable("Incomplete or malformed GitHub PR response")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise unavailable("Incomplete or malformed GitHub PR response") from error
+    if not same_repository(repo, destination) or not same_repository(pr.get("repository"), destination):
+        raise Refusal("PR_DESTINATION_MISMATCH", "PR destination differs from the trusted repository")
+    if (type(pr.get("number")) is not int or pr["number"] != number or not clean_name(pr.get("id"))
+            or not isinstance(pr.get("url"), str) or not pr["url"].isascii() or pr["url"].lower() != url.lower()):
+        raise Refusal("PR_IDENTITY_MISMATCH", "GitHub returned a different PR number, host or URL, or no stable ID")
+    state, base = pr.get("state"), pr.get("baseRefName")
+    if state not in ("OPEN", "CLOSED", "MERGED") or not clean_name(base):
+        raise unavailable("Malformed GitHub PR state or base")
+    head_repo = pr.get("headRepository")
+    if head_repo is None:
+        raise Refusal("PR_HEAD_MISSING", "PR source repository was deleted or is unavailable")
+    if not isinstance(head_repo, dict) or not clean_name(head_repo.get("nameWithOwner")):
+        raise unavailable("Malformed GitHub PR source repository")
+    if not same_repository(head_repo, source):
+        raise Refusal("PR_SOURCE_MISMATCH", "PR source repository differs from the configured push repository",
+                      source_repository=head_repo["nameWithOwner"], expected_source_repository=source)
+    branch, oid, head = pr.get("headRefName"), pr.get("headRefOid"), pr.get("headRef")
+    if head is not None and (not isinstance(head, dict) or head.get("name") != branch):
+        raise Refusal("PR_SOURCE_MISMATCH", "PR source branch changed during lookup")
+    if (not clean_name(branch) or (state == "OPEN" and head is None)
+            or not isinstance(oid, str) or not OID.fullmatch(oid)):
+        raise Refusal("PR_HEAD_MISSING", "PR source branch or commit was deleted, changed or is unavailable")
+    return {"pr": {"id": pr["id"], "number": number, "url": url}, "state": state,
+            "branch": branch, "base": base, "head": oid}
+
+
+def admit(request, expected, observed):
+    # Only the broker can prove a merge or enforce the accepted-head policy.
+    pr, branch, base = observed["pr"], observed["branch"], observed["base"]
+    number = pr["number"]
+    if expected is not None and expected != pr:
+        raise Refusal("PR_IDENTITY_MISMATCH", "GitHub PR identity differs from the launch binding", observed=observed)
+    if request["branch"] != branch:
+        raise Refusal("PR_SOURCE_MISMATCH",
+                      f'PR #{number} source branch {json.dumps(branch)} differs from the issue branch {json.dumps(request["branch"])}',
+                      observed=observed)
+    if request["base"] != base:
+        raise Refusal("PR_BASE_MISMATCH",
+                      f'PR #{number} targets {json.dumps(base)}, not the bound base {json.dumps(request["base"])}',
+                      observed=observed)
+    if observed["state"] == "CLOSED":
+        raise Refusal("PR_CLOSED", "PR closed without merging; inspect its status before continuing",
+                      "No wait created. Resolve the closed PR with its owner; do not create a replacement automatically.",
+                      observed=observed)
+
+
+def bound_pr(binding, result):
+    if not isinstance(binding, dict) or any(binding.get(k) != result[k] for k in (
+            "provider", "source_repository", "destination_repository")):
+        raise Refusal("PR_ORIGIN_MISMATCH", "GitHub origin does not match the adopted source and destination",
+                      "Restore the adopted origin before continuing.")
+    target = binding.get("target")
+    if target is None:
+        return None
+    if (not isinstance(target, dict) or not clean_name(target.get("id"))
+            or not clean_name(target.get("reference")) or not isinstance(target.get("inputs"), dict)
+            or set(target["inputs"]) != {"pr"} or type(target["inputs"]["pr"]) is not int):
+        raise Refusal("PR_IDENTITY_MISMATCH", "Launch binding has no valid PR identity")
+    return {"id": target["id"], "number": target["inputs"]["pr"], "url": target["reference"]}
+
+
+COMPLETION_POLICIES = ("pr_level", "strict_ancestry")
+
+
+def resolve(request):
+    if (not isinstance(request, dict) or request.get("protocol") != "resolve-v1"
+            or request.get("operation") not in ("adopt", "admit")
+            or type(request.get("delivered", False)) is not bool
+            or (request.get("delivered") and request["operation"] != "adopt")
+            or not isinstance(request.get("link_hosts"), list)
+            or not isinstance(request.get("inputs"), dict)
+            or (request.get("operation") == "admit" and not clean_name(request.get("branch")))
+            or not all(isinstance(request.get(k), str) and request[k]
+                       for k in ("primary_worktree", "worktree", "issue", "base"))):
+        raise Refusal("PR_POLICY", "Invalid GitHub resolution request")
+    if request.get("completion_policy", "strict_ancestry") not in COMPLETION_POLICIES:
+        raise Refusal("PR_POLICY", "Unsupported GitHub completion policy; use pr_level or strict_ancestry")
+    adopting = request["operation"] == "adopt"
+    remotes, provider = origins(request)
+    host, source, destination = provider["host"], provider["head_repository"], provider["repository"]
+    result = {"source_repository": source, "destination_repository": destination, "provider": provider,
+              "link_host": host, "base": request["base"], "branch": request.get("branch"), "target": None, "head_oid": None}
+    prefix = f"https://{host}/{destination}/pull/"
+    binding = request.get("work_binding")
+    delivered = request.get("delivered", False)
+    expected = bound_pr(binding, result) if delivered or (not adopting and binding is not None) else None
+    if delivered:
+        # Rust verifies the checkout identity and local HEAD. A successful wait
+        # only permits re-resolving its existing binding, never a new adoption.
+        if (not clean_name(binding.get("worktree_identity")) or binding.get("worktree") != request["worktree"]
+                or not clean_name(binding.get("repository_id")) or binding["repository_id"] != request.get("repository_id")
+                or not clean_name(binding.get("branch")) or request.get("branch") not in (None, binding["branch"])
+                or binding.get("base") != request["base"] or (expected is None) != (request.get("reference") is None)):
+            raise Refusal("PR_IDENTITY_MISMATCH", "Delivered work does not match the adopted checkout or target")
+    if adopting:
+        if destination != source:
+            raise Refusal("FORK_NOT_ALLOWED", "adoption does not grant authority to a fork")
+        reference = request.get("reference")
+        if reference is None:
+            if not clean_name(result["branch"]):
+                raise Refusal("PR_POLICY", "Branch adoption requires a source branch")
+            return result
+        match = (re.fullmatch(re.escape(prefix) + r"([1-9][0-9]{0,18})/?", reference, re.ASCII | re.IGNORECASE)
+                 if isinstance(reference, str) else None)
+        if not match:
+            raise Refusal("PR_REPOSITORY_MISMATCH", f"expected a PR URL of the form {prefix}NUMBER")
+        number = int(match[1])
+    else:
+        number = request["inputs"].get("pr")
+    if type(number) is not int or not 0 < number <= 2147483647:
+        raise Refusal("PR_POLICY", "expected a positive GitHub PR number within the GraphQL integer range")
+    url = prefix + str(number)
+    try:
+        if expected is not None and expected["number"] != number:
+            raise Refusal("PR_IDENTITY_MISMATCH", "Explicit PR number differs from the launch binding")
+        observed = lookup(provider, number, url)
+        if delivered:
+            if observed["state"] != "MERGED":
+                raise Refusal("PR_NOT_MERGED", "Delivered PR is not merged", observed=observed)
+            admit(binding, expected, observed)
+        elif adopting:
+            if observed["state"] != "OPEN":
+                raise Refusal("PR_NOT_OPEN", f'PR is {observed["state"]}; only open PRs can be adopted. No replacement is authorized',
+                              state=observed["state"], pr=observed["pr"])
+        else:
+            admit(request, expected, observed)
+    except Refusal as error:
+        if not adopting:
+            error.details.update(pr=number, expected={"provider": provider, "branch": request["branch"],
+                                                      "base": request["base"], "pr": expected})
+            if not error.hint:
+                error.hint = f'No wait created. To preserve this PR, preview adoption: trk adopt {request["issue"]} --pr {url} --dry-run --json'
+        raise
+    if origins(request)[0] != remotes:
+        raise Refusal("PR_ORIGIN_MISMATCH", "GitHub origin changed during PR lookup")
+    result.update(branch=observed["branch"], base=observed["base"], head_oid=observed["head"],
+                  target={"id": observed["pr"]["id"], "reference": url, "label": f"PR #{number}",
+                          "state": observed["state"], "inputs": {"pr": number}})
+    return result
+
+
+def resolve_stdin():
+    try:
+        request = json.load(sys.stdin, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        return {"error": {"reason": "PR_POLICY", "message": "Invalid GitHub resolution request",
+                          "hint": "Check the selected landing and work binding.", "details": {}}}
+
+
+    try:
+        return resolve(request)
+    except Refusal as error:
+        return {"error": {"reason": error.reason, "message": str(error), "details": error.details,
+                          "hint": error.hint or "Inspect the selected checkout and landing policy, then retry."}}
+
+
 def bindings(request):
     context, execution = request["context"], request["execution"]
     return {"wait_id": execution["wait_id"], "revision": execution["revision"],
@@ -124,15 +407,14 @@ def validate(request):
     if not isinstance(provider, dict) or not isinstance(provider.get("host"), str) or len(provider["host"]) > 253 or not HOST.fullmatch(provider["host"]):
         raise ObservationError("Trusted provider must be a normalized bare DNS hostname")
     for key in ("repository", "head_repository"):
-        value = provider.get(key)
-        if not isinstance(value, str) or not REPOSITORY.fullmatch(value) or any(part in (".", "..") for part in value.split("/")):
+        if not valid_repository(provider.get(key)):
             raise ObservationError("Invalid trusted provider repository")
     for key in ("repository_id", "repository", "base", "head"):
         if not isinstance(context.get(key), str) or not context[key]:
             raise ObservationError("Missing trusted " + key)
     if not isinstance(context.get("head_oid"), str) or not OID.fullmatch(context["head_oid"]):
         raise ObservationError("Missing accepted commit identity")
-    if context.get("completion_policy", "strict_ancestry") not in ("pr_level", "strict_ancestry"):
+    if context.get("completion_policy", "strict_ancestry") not in COMPLETION_POLICIES:
         raise ObservationError("Invalid trusted completion policy")
     display_fields = context.get("display_fields", FIELDS)
     if not isinstance(display_fields, dict) or any(key not in FIELDS or kind != FIELDS[key] for key, kind in display_fields.items()):
@@ -189,7 +471,8 @@ class GitHub:
 
 
 def same_repository(value, expected):
-    return isinstance(value, dict) and isinstance(value.get("nameWithOwner"), str) and value["nameWithOwner"].casefold() == expected.casefold()
+    return (isinstance(value, dict) and isinstance(value.get("nameWithOwner"), str)
+            and value["nameWithOwner"].isascii() and value["nameWithOwner"].lower() == expected.lower())
 
 
 def repository(data, expected):
@@ -240,7 +523,14 @@ def copilot_root(thread):
     return isinstance(author, dict) and author.get("id") == COPILOT_REVIEWER
 
 
-def threads(client, pr, expected_repo, number, oid):
+def check_identity(pr, target):
+    # Older gate-v1 waits have no resolved target.
+    if target is not None and (not isinstance(target, dict) or not clean_name(target.get("id"))
+                               or not isinstance(pr, dict) or pr.get("id") != target["id"]):
+        raise ObservationError("PR identity differs from the accepted landing")
+
+
+def threads(client, pr, expected_repo, number, oid, target):
     connection, total, seen = pr.get("reviewThreads"), 0, set()
     copilot = False
     while True:
@@ -263,6 +553,7 @@ def threads(client, pr, expected_repo, number, oid):
         seen.add(cursor)
         owner, name = expected_repo.split("/")
         next_pr = repository(client.query(THREAD_QUERY, owner=owner, name=name, number=number, cursor=cursor), expected_repo).get("pullRequest")
+        check_identity(next_pr, target)
         if not isinstance(next_pr, dict) or next_pr.get("number") != number or next_pr.get("headRefOid") != oid:
             return None, False
         connection = next_pr.get("reviewThreads")
@@ -336,6 +627,7 @@ def observe(request):
         pr = repository(client.query(PR_QUERY, owner=owner, name=name, number=number), expected_repo).get("pullRequest")
         if not isinstance(pr, dict) or type(pr.get("number")) is not int or pr["number"] != number:
             raise ObservationError("PR not found in bound repository")
+        check_identity(pr, context.get("target"))
         state, oid = pr.get("state"), pr.get("headRefOid")
         if state not in ("OPEN", "CLOSED", "MERGED") or type(pr.get("merged")) is not bool or pr["merged"] != (state == "MERGED"):
             raise ObservationError("Malformed provider PR state")
@@ -361,7 +653,7 @@ def observe(request):
         # Query this exact commit, never PR.commits(last:1) or a mutable branch ref.
         head = commit(client, COMMIT_QUERY, provider["head_repository"], oid)
         observation["head_ci"] = head_checks(head)
-        observation["unresolved_threads"], copilot = threads(client, pr, expected_repo, number, oid)
+        observation["unresolved_threads"], copilot = threads(client, pr, expected_repo, number, oid, context.get("target"))
         evidence = {}
         if state == "MERGED":
             merge = pr.get("mergeCommit")
@@ -457,7 +749,7 @@ def handle(request):
     return result
 
 
-def main():
+def gate_result():
     observer = sys.argv[1:] == ["--observe"]
     try:
         if sys.argv[1:] not in ([], ["--observe"]):
@@ -466,6 +758,11 @@ def main():
         result = observe(request) if observer else handle(request)
     except (ValueError, ObservationError) as error:
         result = {"error": text(error)} if observer else {"protocol": "gate-v1", "outcome": "needs_attention", "summary": text(error), "facts": facts({})}
+    return result
+
+
+def main():
+    result = {"protocol": "resolve-v1", **resolve_stdin()} if sys.argv[1:] == ["--resolve"] else gate_result()
     json.dump(result, sys.stdout, ensure_ascii=True, separators=(",", ":"))
     sys.stdout.write("\n")
 

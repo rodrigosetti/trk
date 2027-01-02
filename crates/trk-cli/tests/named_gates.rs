@@ -1648,7 +1648,10 @@ fn legacy_wait_survives_upgrade_and_an_owner_lost_before_launch() {
     // Reproduce the previous installation shape with its real pinned wait.
     f.store()
         .conn()
-        .execute_batch("DROP TABLE queue_execution; PRAGMA user_version=30")
+        .execute_batch(
+            "DROP TABLE work_binding; DROP TABLE adoption_intent;
+                        DROP TABLE queue_execution; PRAGMA user_version=30",
+        )
         .unwrap();
     let child = Command::new(std::env::current_exe().unwrap())
         .args([

@@ -14,12 +14,14 @@ github_pr_landing = "prompts.github_pr_landing"
 [landings.local_merge]
 description = "Land the issue branch by serialized base integration and worktree verification, then guarded primary-checkout fast-forward"
 kind = "local_merge"
+setup = { label = "Local merge (no review or approval)", mode = "merge", empty_verify_warning = "local landing needs no review or approval and [run] verify is empty: merges will skip verification; configure it before running agents" }
 guidance = ["prompts.local_merge_landing"]
 gate = "gates.gates.local-merged"
 
 [landings.github_pr]
 description = "Create or reuse and link a GitHub PR, then wait for merge while surfacing conflicts, failed head CI and query errors; no merge authority"
 kind = "github_pr"
+setup = { label = "GitHub PR (requires authenticated gh)", mode = "pr", authentication = "github", command = "gh", notice = "GitHub landing requires authenticated `gh`; run `gh auth login` before running agents" }
 guidance = ["prompts.github_pr_landing"]
 gate = "gates.gates.pr-merged"
 

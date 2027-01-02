@@ -240,7 +240,7 @@ fn strict_keys_shapes_kinds_and_enums_are_rejected_by_both_contracts() {
         "[agents.writer.integrations.server]\ntransport = 'stdio'\ncommand = 'server'\nurl = 'https://invalid'",
         "[workflows.notes]\nworkspace = 'main'",
         "[workflows.notes]\ndeliverable = 'pr'",
-        "[landings.merge]\nkind = 'shell'",
+        "[landings.merge]\nkind = 'invalid.kind'",
         "[prompts.evidence]\nsource = 'inline'\ntext = 'evidence'\npath = 'private.md'",
         "[compute]\ndefault = 'harnesses.local'",
         "[compute.by_difficulty]\nnormal = 'compute.normal'",

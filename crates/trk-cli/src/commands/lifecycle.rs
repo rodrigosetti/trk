@@ -60,7 +60,7 @@ pub(super) fn prepare(
                 gate.on_pass,
                 gate.every.as_deref(),
             )?;
-            return Ok((Some(admission), selected));
+            return Ok((Some(admission.recheck(&env.reload()?)?), selected));
         }
         _ => {}
     }

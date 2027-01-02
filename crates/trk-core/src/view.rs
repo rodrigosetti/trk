@@ -220,7 +220,11 @@ impl Ctx<'_> {
     pub fn show(&self, id: &str, with: With) -> Result<Value> {
         let id = self.resolve_id(id)?;
         let issue = self.issue(&id)?;
-        Ok(serde_json::to_value(self.issue_view(&issue, with)?)?)
+        let mut value = serde_json::to_value(self.issue_view(&issue, with)?)?;
+        if let Some(binding) = self.work_binding(&id)? {
+            value["work_binding"] = json!(binding);
+        }
+        Ok(value)
     }
 
     /// Read notes and amendments in event order.

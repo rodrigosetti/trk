@@ -155,6 +155,77 @@ Any failed attempt makes the command exit nonzero using the first failure's exit
 code; all outcomes remain available in `error.results` (or in pretty output).
 A limit of one returns the single receipt or full result without a batch wrapper.
 
+### Continue an existing branch or pull request
+
+An imported link or historical run is not a checkout selection. Preview the
+work explicitly against the issue’s stored repository, even from another directory:
+
+```sh
+trk adopt 04kq7 --pr https://github.com/owner/repo/pull/42 --dry-run --json
+trk adopt 04kq7 --pr https://github.com/owner/repo/pull/42 --json
+trk show 04kq7 --with runs --json
+trk run 04kq7 --dry-run --json
+trk run 04kq7 --json
+```
+
+`--target REF` passes a reference to the selected landing’s read-only
+[resolver](config-schema-2.md#delivery-target-resolvers). The reference need
+not be a URL. The example uses the standard GitHub bundle and the `--pr`
+spelling of `--target`. Other bundles can use different references, inputs
+and identity rules. A landing without a resolver supports only branch adoption.
+
+For an existing **local branch without a PR**, use `trk adopt 04kq7 --branch
+feature/existing --base main --dry-run` instead, then omit `--dry-run` to apply.
+The base must match the selected branch workflow. A PR URL takes no overrides:
+the trusted GitHub host, repository, open PR, source branch and head must agree.
+Authenticate `gh` for that host first. Fork adoption is not supported. An
+advertised PR branch absent locally can be fetched on apply. A divergent local
+branch must be reconciled manually, never reset by adoption.
+
+Anyone can preview. Only a human outside a managed run can apply to ready,
+open, unclaimed work. Finish existing waits, resolve uncertain starts and
+release active ownership first. Applying prepares a dedicated linked worktree
+beside the conventional one. Another issue cannot claim that checkout, a
+subdirectory or a parent, even during preparation. Conversely, an overlapping
+active claim blocks adoption. A branch already checked out elsewhere is refused
+with its path: inspect it and release the branch manually only if safe. No
+checkout is borrowed, moved or cleaned. Preserve partial preparations; after an
+interruption preview and repeat the same command. Recovery rechecks the registered
+checkout, clean index, branch and provider before publishing. If they disagree,
+resolve the reported discrepancy first. A previous binding remains in effect
+until publication. Repeating the same adoption does not create another revision.
+Returning to an earlier branch still requires its original delivery target;
+switching branches cannot remove or replace that target. If inspection of the
+outgoing workspace fails, the preview reports the error. You can still switch
+away, but trk always checks the destination, even when reusing a checkout.
+
+If a **published checkout is gone**, inspect `git worktree list --porcelain`
+in the issue’s repository. Only after the old path is absent and unregistered,
+preview the original adoption with `--reprepare --dry-run`. A human can omit
+`--dry-run` to prepare a fresh path and publish a new revision. This does not
+prune registrations, replace directories or erase history. After an interruption,
+repeat the same command including `--reprepare`.
+
+If an **interrupted preparation** cannot be finished, for example because the
+target was closed, preview `trk adopt 04kq7 --abandon-preparation feature/existing
+--dry-run`. Check the reported path and preserve any work there. With the issue
+open and inactive, a human can omit `--dry-run` to release just that branch’s
+pending reservation. This is recorded in the issue’s events. It does not contact
+the provider, delete a checkout or remove any published binding. Git still
+protects branches checked out elsewhere.
+
+Adoption neither starts automation nor modifies a PR or upstream branch. Launch
+normally for a fresh claim. Verify the actual work before submitting the selected
+gate. Old tests, PR links, waits and receipts remain history. A new launch
+will refuse a missing or replaced checkout, policy drift or an incompatible PR;
+it will not silently fall back to `trk/04kq7` or open a replacement PR.
+
+A replacement session following a prerequisite wait may continue local edits
+and unpublished commits in the same registered checkout, even if the remote
+head moved. This does not relax admission checks for a new adoption or grant
+delivery credit. A successful completion wake still requires the accepted
+local commit.
+
 ### Workspaces and configuration targets
 
 The agent for a run is `--agent` (a one-off override), else the catalog route's agent.

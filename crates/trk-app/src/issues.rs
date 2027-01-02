@@ -60,9 +60,13 @@ impl VersionedIssue {
     }
 }
 
-// updated_at is only second-resolution. Include the event cursor (also catches
-// ABA), plus changes from other issues: epic renames, moves and blocker state.
-fn revision(c: &Ctx, issue: &IssueView) -> Result<String> {
+/// Compute the browser revision from a view loaded with dependencies in this
+/// transaction. The event cursor catches changes within a single clock tick
+/// and ABA; related records also capture epic renames, moves and blocker state.
+///
+/// # Errors
+/// Returns an error if the event cursor or fingerprint cannot be computed.
+pub fn revision(c: &Ctx, issue: &IssueView) -> Result<String> {
     let seq: i64 = c.conn.query_row(
         "SELECT coalesce(max(seq), 0) FROM event WHERE issue_id = ?1",
         [&issue.id],
@@ -511,7 +515,11 @@ impl IssueChange {
     }
 }
 
-pub(crate) fn checked_issue(c: &Ctx, id: &str, expected: &str) -> Result<IssueView> {
+/// Reload the issue and dependencies only if its browser revision still matches.
+///
+/// # Errors
+/// Returns an error for a stale revision or an unreadable issue.
+pub fn checked_issue(c: &Ctx, id: &str, expected: &str) -> Result<IssueView> {
     let current = crate::detail(
         c,
         id,

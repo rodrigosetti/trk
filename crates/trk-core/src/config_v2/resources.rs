@@ -96,6 +96,16 @@ pub struct BuiltinResources;
 static STANDARD_BUNDLE: LazyLock<EmbeddedBundle> =
     LazyLock::new(|| standard_bundle(Release::Current));
 
+/// The standard tree used by sessions recorded before provider resolution.
+pub struct Standard330Resources;
+
+impl ResourceProvider for Standard330Resources {
+    fn bundle(&self, identifier: &str) -> Option<&EmbeddedBundle> {
+        static PRIOR: LazyLock<EmbeddedBundle> = LazyLock::new(|| standard_bundle(Release::V330));
+        (identifier == "builtin:standard@1").then(|| &*PRIOR)
+    }
+}
+
 /// Resolve only previously recorded gates and sessions against the standard
 /// tree shipped before the additive blockers-satisfied workflow change.
 pub struct Standard300Resources;
@@ -123,6 +133,7 @@ impl ResourceProvider for PreLockResources {
 #[derive(Clone, Copy)]
 enum Release {
     Current,
+    V330,
     V300,
     PreLock,
 }
@@ -149,6 +160,15 @@ fn before_blockers(path: &str, text: &str) -> String {
     }
 }
 
+// Only the files replaced since 3.3.0 are archived. All predecessor trees
+// start with those exact bytes, including the executable and its declaration.
+fn prior_text(path: &str, current: &'static str) -> &'static str {
+    STANDARD_330_OVERRIDES
+        .iter()
+        .find_map(|&(name, text)| (name == path).then_some(text))
+        .unwrap_or(current)
+}
+
 fn standard_bundle(release: Release) -> EmbeddedBundle {
     let mut files = BTreeMap::new();
     let mut digest = Sha256::new();
@@ -156,11 +176,14 @@ fn standard_bundle(release: Release) -> EmbeddedBundle {
     for &(path, text) in STANDARD_TREE {
         let text = match release {
             Release::Current => text.to_owned(),
-            Release::PreLock if path == "gates.toml" => before_blockers(path, text)
-                .split_inclusive('\n')
-                .filter(|line| !line.starts_with("locks = ") && !line.starts_with("pool = "))
-                .collect(),
-            Release::V300 | Release::PreLock => before_blockers(path, text),
+            Release::V330 => prior_text(path, text).to_owned(),
+            Release::PreLock if path == "gates.toml" => {
+                before_blockers(path, prior_text(path, text))
+                    .split_inclusive('\n')
+                    .filter(|line| !line.starts_with("locks = ") && !line.starts_with("pool = "))
+                    .collect()
+            }
+            Release::V300 | Release::PreLock => before_blockers(path, prior_text(path, text)),
         };
         // Length-prefix both fields so file boundaries cannot alias the digest.
         digest.update((path.len() as u64).to_le_bytes());
@@ -177,6 +200,7 @@ fn standard_bundle(release: Release) -> EmbeddedBundle {
         version,
         binary: match release {
             Release::Current => concat!("trk/", env!("CARGO_PKG_VERSION")),
+            Release::V330 => "trk/3.3.0",
             Release::V300 | Release::PreLock => "trk/3.0.0",
         }
         .to_owned(),
@@ -192,6 +216,32 @@ impl ResourceProvider for BuiltinResources {
             _ => None,
         }
     }
+}
+
+/// Select executable bytes by the exact embedded identity resolved from the
+/// catalog. Do not silently substitute the installed release for an older pin.
+#[must_use]
+pub fn standard_provider(origin: &BundleId) -> Option<&'static dyn ResourceProvider> {
+    let BundleId::Builtin {
+        identifier,
+        version,
+        binary,
+        ..
+    } = origin
+    else {
+        return None;
+    };
+    let providers: [&dyn ResourceProvider; 4] = [
+        &BuiltinResources,
+        &Standard330Resources,
+        &Standard300Resources,
+        &PreLockResources,
+    ];
+    providers.into_iter().find(|provider| {
+        provider
+            .bundle(identifier)
+            .is_some_and(|bundle| &bundle.version == version && &bundle.binary == binary)
+    })
 }
 
 impl ResourceProvider for BTreeMap<String, EmbeddedBundle> {

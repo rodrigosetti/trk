@@ -494,7 +494,7 @@ forced migration is part of these checks.
 ### Adding a SQLite migration
 
 Configuration grammar **2** is a separate contract from SQLite. The installation
-floor is **30** and the current version is **31**, with SQLite application ID `TRKU`.
+floor is **30** and the current version is **32**, with SQLite application ID `TRKU`.
 New installations execute the current schema directly. Project versions 26–29
 are historical inputs, not an in-place migration path. Exercise offline import,
 historical migrations and backup tests on disposable databases only.

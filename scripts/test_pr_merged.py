@@ -25,6 +25,7 @@ def load_gate(path):
 
 
 gate = load_gate(ROOT / "bundles/standard/bin/pr-merged")
+project_gate = load_gate(ROOT / "bundles/trk/bin/pr-merged")
 ACCEPTED, ADVANCED, MERGE, OTHER = (character * 40 for character in "abcd")
 HEAD_BRANCH = "trk/08md2"
 
@@ -111,18 +112,18 @@ class PrGateFixture(unittest.TestCase):
         fake.chmod(0o755)
         self.environment = {**os.environ, "PATH": str(self.directory) + os.pathsep + os.environ.get("PATH", ""), "FAKE_GH_DIR": str(self.directory), "FAKE_GH_HOST": "github.com"}
 
-    def invoke(self, value, observe=False):
-        completed = subprocess.run([self.executable] + (["--observe"] if observe else []),
+    def invoke(self, value, *args):
+        completed = subprocess.run([self.executable, *args],
                                    input=json.dumps(value), capture_output=True, text=True,
                                    cwd=self.directory, env=self.environment, timeout=5, check=True)
         self.assertEqual(completed.stderr, "")
         return json.loads(completed.stdout)
 
-    def broker(self, events, value=None):
+    def broker(self, events, value=None, mode="--observe"):
         (self.directory / "plan.json").write_text(json.dumps(events))
         (self.directory / "index").unlink(missing_ok=True)
         (self.directory / "calls.jsonl").unlink(missing_ok=True)
-        result = self.invoke(value or request(), observe=True)
+        result = self.invoke(value or request(), mode)
         count = int((self.directory / "index").read_text()) if (self.directory / "index").exists() else 0
         self.assertEqual(count, len(events), result)
         return result
@@ -151,9 +152,146 @@ class PrGateFixture(unittest.TestCase):
         return result
 
 
+class PrIdentityTests(PrGateFixture):
+    modules = (gate, project_gate)
+    url = "https://github.com/owner/repo/pull/42"
+    fetch = "https://GitHub.com/Owner/REPO.git"
+    push = "git@github.com:OWNER/Repo.git"
+
+    def adoption(self):
+        return {"protocol": "resolve-v1", "operation": "adopt", "inputs": {}, "issue": "test",
+                "link_hosts": ["github.com"], "primary_worktree": str(self.directory),
+                "worktree": str(self.directory), "repository_id": "local-checkout",
+                "reference": "https://GITHUB.com/oWnEr/rePo/pull/42/", "base": "main", "branch": None}
+
+    def resolution_pr(self, **changes):
+        return pull_request(id="PR_42", url="https://github.com/Owner/Repo/pull/42",
+                            headRef={"name": HEAD_BRANCH}, **changes)
+
+    def test_resolve_v1_canonicalizes_origins_reference_and_admission(self):
+        self.environment = {k: v for k, v in self.environment.items() if not k.startswith("GIT_")}
+        self.environment.update(HOME=str(self.directory), XDG_CONFIG_HOME=str(self.directory))
+        for args in (["init", "--quiet"], ["remote", "add", "origin", self.fetch],
+                     ["remote", "set-url", "--push", "origin", self.push]):
+            subprocess.run(["git", *args], cwd=self.directory, env=self.environment, check=True)
+        for module in self.modules:
+            with self.subTest(bundle=module.__file__):
+                self.executable = module.__file__
+                pr = self.resolution_pr(repository={"nameWithOwner": "Owner/Repo"},
+                                        headRepository={"nameWithOwner": "OWNER/REPO"})
+                events = [event(module.RESOLVE_QUERY, {"pullRequest": pr}, owner="owner", name="repo", number=42)]
+                value = self.adoption()
+                binding = self.broker(events, value, "--resolve")
+                self.assertEqual(binding["protocol"], "resolve-v1")
+                self.assertEqual(binding["provider"], request()["context"]["provider"])
+                self.assertEqual(binding["source_repository"], "owner/repo")
+                self.assertEqual(binding["destination_repository"], "owner/repo")
+                self.assertEqual(binding["target"]["reference"], self.url)
+                value.update(operation="admit", branch=HEAD_BRANCH, inputs={"pr": 42}, work_binding=binding)
+                self.assertEqual(self.broker(events, value, "--resolve"), binding)
+
+    def resolve(self, module, value, pr, fetch=None, push=None):
+        def read(argv, cwd=None, payload=None):
+            if argv[0] == "git":
+                url = (push or self.push) if "--push" in argv else (fetch or self.fetch)
+                return (url + "\n").encode()
+            self.assertIsNotNone(pr, "untrusted reference reached provider lookup")
+            return json.dumps({"data": {"repository": {"nameWithOwner": "owner/repo", "pullRequest": pr}}}).encode()
+        with mock.patch.object(module, "read_client", side_effect=read):
+            return module.resolve(value)
+
+    def test_unsupported_completion_policy_refuses_before_lookup(self):
+        for module in self.modules:
+            for operation in ("adopt", "admit"):
+                value = dict(self.adoption(), operation=operation, branch=HEAD_BRANCH,
+                             inputs={"pr": 42}, completion_policy="strict_ancestry_typo")
+                with self.subTest(bundle=module.__file__, operation=operation), self.assertRaises(module.Refusal) as refusal:
+                    self.resolve(module, value, None)
+                self.assertEqual(refusal.exception.reason, "PR_POLICY")
+                self.assertIn("completion policy", str(refusal.exception))
+
+    def test_origin_ambiguity_and_untrusted_references_fail_before_lookup(self):
+        for module in self.modules:
+            for role in ("fetch", "push"):
+                for op in ("adopt", "admit"):
+                    with self.subTest(bundle=module.__file__, role=role, op=op):
+                        value = dict(self.adoption(), operation=op, branch=HEAD_BRANCH, inputs={"pr": 42})
+                        urls = self.fetch + "\nhttps://secret@example.com/other/repo"
+                        with self.assertRaises(module.Refusal) as refusal:
+                            self.resolve(module, value, None, **{role: urls})
+                        self.assertEqual(refusal.exception.reason, "PR_ORIGIN_MISMATCH")
+                        self.assertIn(f"exactly one origin {role} URL", refusal.exception.hint)
+                        self.assertNotIn("secret", str(refusal.exception))
+            with self.assertRaises(module.Refusal) as fork:
+                self.resolve(module, self.adoption(), None, push="git@github.com:fork/Repo.git")
+            self.assertEqual(fork.exception.reason, "FORK_NOT_ALLOWED")
+            for reference in (self.url.replace("owner", "fork"), self.url.replace("github.com", "github.com.example"),
+                              self.url + "?x", self.url + "/files", self.url.replace("42", "042"),
+                              self.url.replace("42", "４２"), self.url.replace("github", "gİthub")):
+                with self.subTest(bundle=module.__file__, reference=reference):
+                    with self.assertRaises(module.Refusal) as refusal:
+                        self.resolve(module, dict(self.adoption(), reference=reference), None)
+                    self.assertEqual(refusal.exception.reason, "PR_REPOSITORY_MISMATCH")
+
+    def test_only_delivered_exact_binding_can_resolve_merged_pr(self):
+        for module in self.modules:
+            value = self.adoption()
+            binding = self.resolve(module, value, self.resolution_pr())
+            binding.update(worktree=value["worktree"], worktree_identity="stable", repository_id="local-checkout")
+            merged = dict(self.resolution_pr(), state="MERGED", headRef=None, headRefOid=ADVANCED)
+            delivered = dict(value, delivered=True, work_binding=binding, reference=self.url)
+            result = self.resolve(module, delivered, merged)
+            self.assertEqual(result["target"], dict(binding["target"], state="MERGED"))
+            self.assertEqual(result["head_oid"], ADVANCED)
+            for changes in ({"id": "PR_replacement"}, {"url": self.url + "1"}, {"number": 41},
+                            {"headRefName": "other"}, {"baseRefName": "release"}, {"state": "CLOSED"},
+                            {"state": "OPEN", "headRef": {"name": HEAD_BRANCH}},
+                            {"headRepository": {"nameWithOwner": "fork/repo"}},
+                            {"repository": {"nameWithOwner": "owner/elsewhere"}}):
+                with self.subTest(bundle=module.__file__, observed=changes), self.assertRaises(module.Refusal):
+                    self.resolve(module, delivered, dict(merged, **changes))
+            for changes in ({"delivered": False}, {"delivered": 1}, {"delivered": "true"}, {"work_binding": None},
+                            {"worktree": "/other"}, {"repository_id": "replacement"}, {"base": "release"},
+                            {"reference": None, "branch": HEAD_BRANCH}, {"operation": "admit", "branch": HEAD_BRANCH,
+                                                                       "inputs": {"pr": 42}}):
+                with self.subTest(bundle=module.__file__, request=changes), self.assertRaises(module.Refusal):
+                    self.resolve(module, dict(delivered, **changes), merged)
+            for changes in ({"target": None}, {"target": dict(binding["target"], reference=self.url + "1")},
+                            {"target": dict(binding["target"], inputs={"pr": 41})}, {"worktree_identity": ""},
+                            {"branch": "another"}, {"source_repository": "fork/repo"},
+                            {"destination_repository": "other/repo"}):
+                with self.subTest(bundle=module.__file__, binding=changes), self.assertRaises(module.Refusal):
+                    self.resolve(module, dict(delivered, work_binding=dict(binding, **changes)), merged)
+            with self.assertRaises(module.Refusal) as initial:
+                self.resolve(module, value, merged)
+            self.assertEqual(initial.exception.reason, "PR_NOT_OPEN")
+
+    def test_accepted_id_is_required_on_first_and_subsequent_pages(self):
+        value = request("pr_level")
+        value["context"]["target"] = {"id": "PR_42", "inputs": {"pr": 42}, "reference": self.url}
+        for module in self.modules:
+            self.executable = module.__file__
+            for first, second, oid in [(None, None, ACCEPTED), ("replacement", None, ACCEPTED),
+                                       ("PR_42", None, ACCEPTED), ("PR_42", "replacement", ADVANCED),
+                                       ("PR_42", "PR_42", ACCEPTED)]:
+                with self.subTest(bundle=module.__file__, first=first, second=second, oid=oid):
+                    pr = pull_request(id=first, state="MERGED", merged=True, mergedAt="2026-12-05T21:00:00Z",
+                                      mergeCommit={"oid": MERGE}, reviewThreads=connection([{"isResolved": True}], True, "next"))
+                    events = [event(module.PR_QUERY, {"pullRequest": pr}, owner="owner", name="repo", number=42)]
+                    if first == "PR_42":
+                        page = {"id": second, "number": 42, "headRefOid": oid, "reviewThreads": connection()}
+                        events.extend([checks_event(), event(module.THREAD_QUERY, {"pullRequest": page},
+                                                             owner="owner", name="repo", number=42, cursor="next")])
+                    broker = self.broker(events, value)
+                    if second == "PR_42":
+                        self.assertEqual(self.handle(broker, value)["outcome"], "satisfied")
+                    else:
+                        self.assertIn("identity", self.assert_attention(broker, value)["summary"])
+
+
 class TrkReviewTests(PrGateFixture):
-    executable = ROOT / "bundles/trk/bin/pr-merged"
-    project = load_gate(executable)
+    executable = project_gate.__file__
+    project = project_gate
     copilot = {"id": "BOT_kgDOCnlnWA"}
 
     @staticmethod

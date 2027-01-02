@@ -230,17 +230,16 @@ fn detect_bundle_profiles(config: &mut toml_edit::DocumentMut) -> Result<Detecte
     Ok(detected)
 }
 
-fn landing_mode(schema: &crate::schema2::Schema2) -> &str {
-    use trk_core::config_v2::LandingKind;
-    for landing in schema.catalog.resources.landings.values() {
-        if let Some(kind) = &landing.kind {
-            return match kind.value {
-                LandingKind::LocalMerge => "merge",
-                LandingKind::GithubPr => "pr",
-            };
-        }
-    }
-    ""
+fn landing_modes(schema: &crate::schema2::Schema2) -> String {
+    schema
+        .catalog
+        .resources
+        .landings
+        .values()
+        .filter_map(trk_core::config_v2::effective::EffectiveLanding::mode)
+        .map(trk_core::config_v2::Name::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 /// Compare authored settings, excluding identity and detected machine choices.
 pub(super) fn config_bytes(bytes: &[u8], builtin: bool) -> Option<toml::Table> {
@@ -377,23 +376,32 @@ fn publish_files(
     })
 }
 
-fn agent_warnings(env: &Env, detected: Option<&DetectedProfiles>, warnings: &mut Vec<String>) {
-    match landing_mode(&env.schema2) {
-            "merge" if env.user.run.verify.trim().is_empty() => warnings.push(
-                "local landing needs no review or approval and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
-            ),
-            "pr" => {
-                warnings.push(
-                    "GitHub landing requires authenticated `gh`; run `gh auth login` before running agents".to_owned(),
-                );
-                if !trk_agent::harness::installed("gh") {
-                    warnings.push(
-                        "`gh` is not on PATH: install the GitHub CLI for pull-request landing".to_owned(),
-                    );
-                }
-            }
-            _ => {}
+fn landing_warnings(schema: &crate::schema2::Schema2, verify: &str, warnings: &mut Vec<String>) {
+    for landing in schema.catalog.resources.landings.values() {
+        let Some(setup) = landing.setup.as_ref().map(|field| &field.value) else {
+            continue;
+        };
+        if let Some(notice) = &setup.notice {
+            warnings.push(notice.clone());
         }
+        if let Some(command) = &setup.command
+            && !trk_agent::harness::installed(command.as_str())
+        {
+            warnings.push(format!(
+                "`{}` is not on PATH: install it before running agents",
+                command.as_str()
+            ));
+        }
+        if let Some(warning) = &setup.empty_verify_warning
+            && verify.trim().is_empty()
+        {
+            warnings.push(warning.clone());
+        }
+    }
+}
+
+fn agent_warnings(env: &Env, detected: Option<&DetectedProfiles>, warnings: &mut Vec<String>) {
+    landing_warnings(&env.schema2, &env.user.run.verify, warnings);
     if let Some(detected) = detected {
         if detected.launchers.is_empty() {
             warnings.push(
@@ -444,9 +452,11 @@ fn install(
     let dir = loc.home.dir.clone();
     let user_home = env::user_home()?;
     let config_path = dir.join("config.toml");
-    if config_path.exists() {
-        crate::schema2::Schema2::load(&trk_core::config::ConfigDir::new(&dir))?;
-    }
+    let record_source = !config_path.exists();
+    let config = trk_core::config::ConfigDir::new(&dir);
+    let mut preview_schema = (!record_source)
+        .then(|| crate::schema2::Schema2::load(&config))
+        .transpose()?;
     if loc.home.db.exists() {
         super::show_snapshot::check_upgrade(&loc.home.db)?;
     }
@@ -464,7 +474,6 @@ fn install(
             composition: preset.to_owned(),
         }
     };
-    let record_source = !config_path.exists();
     let email = g
         .actor
         .as_deref()
@@ -474,7 +483,6 @@ fn install(
             env::git(&loc.root, &["config", "--global", "user.email"]).filter(|e| !e.is_empty())
         });
     let mut detected = None;
-    let mut preview_schema = None;
     if let Some(content) = files.get_mut(Path::new("config.toml")) {
         let template = std::str::from_utf8(content)
             .map_err(|e| bad_args(format!("install source config.toml is not UTF-8: {e}")))?;
@@ -492,25 +500,19 @@ fn install(
             detected = Some(detect_bundle_profiles(&mut document)?);
         }
         if let Some(setup) = guided
-            && !config_path.exists()
+            && record_source
         {
             setup.apply(&mut document);
         }
         let rendered = document.to_string();
         if record_source {
-            let config = trk_core::config::ConfigDir::new(&dir);
-            let schema2 = crate::schema2::Schema2::from_text(&config, &rendered)?;
-            preview_schema = Some(schema2);
+            preview_schema = Some(crate::schema2::Schema2::from_text(&config, &rendered)?);
         }
         *content = Cow::Owned(rendered.into_bytes());
     }
     if let Some(setup) = guided {
-        let schema = if config_path.exists() {
-            crate::schema2::Schema2::load(&trk_core::config::ConfigDir::new(&dir))?
-        } else {
-            preview_schema
-                .ok_or_else(|| bad_args("no validated configuration available for guided setup"))?
-        };
+        let schema = preview_schema
+            .ok_or_else(|| bad_args("no validated configuration available for guided setup"))?;
         let user = schema.user_config(loc.project_git.is_some())?;
         trk_core::config::parse_duration(&user.claims.agent_lease)?;
         trk_core::config::parse_duration(&user.check.interval)?;
@@ -523,6 +525,13 @@ fn install(
                 "preserve existing provenance"
             }
         );
+        if setup.agents {
+            let start = warnings.len();
+            landing_warnings(&schema, &user.run.verify, &mut warnings);
+            for warning in &warnings[start..] {
+                println!("Warning: {warning}");
+            }
+        }
         if !setup.confirm(&dir, &files, &user, &schema)? {
             return Ok(guided::cancelled());
         }
@@ -595,7 +604,7 @@ fn install(
         );
     }
     warnings.extend(skill.warnings);
-    if !minimal && from.is_none() && guided.is_none_or(|setup| setup.agents) {
+    if !minimal && guided.is_none() {
         agent_warnings(&env, detected.as_ref(), &mut warnings);
     }
     if env.actor.is_none() {

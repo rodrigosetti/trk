@@ -208,6 +208,7 @@ impl Store {
             let tx = conn.transaction()?;
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.execute_batch(include_str!("migration_v31.sql"))?;
+            tx.execute_batch(include_str!("migration_v32.sql"))?;
             tx.execute_batch(&format!(
                 "CREATE VIEW ready AS SELECT i.* FROM issue i WHERE {}",
                 crate::query::ready_predicate()
@@ -217,13 +218,20 @@ impl Store {
             tx.commit()?;
         } else {
             validate_database(&conn, path)?;
-            if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? == 30 {
+            if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?
+                < schema_version()
+            {
                 let backup = migration_backup(&conn, path)?;
                 let migrated = (|| -> Result<()> {
                     let tx = conn.transaction()?;
                     validate_database(&tx, path)?;
-                    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? == 30 {
+                    let version =
+                        tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
+                    if version < 31 {
                         tx.execute_batch(include_str!("migration_v31.sql"))?;
+                    }
+                    if version < 32 {
+                        tx.execute_batch(include_str!("migration_v32.sql"))?;
                         tx.pragma_update(None, "user_version", schema_version())?;
                     }
                     tx.commit()?;
@@ -395,7 +403,7 @@ fn validate_database(conn: &Connection, path: &Path) -> Result<()> {
 /// Latest `SQLite` migration version supported by this binary; opens no database.
 #[must_use]
 pub fn schema_version() -> u32 {
-    31
+    32
 }
 
 // ----------------------------------------------------------------------
@@ -975,6 +983,98 @@ mod tests {
     use crate::ops::{ClaimOpts, NewIssue, WaitOpts};
     use crate::view::With;
     use rusqlite_migration::{M, MigrationDefinitionError, Migrations};
+
+    #[test]
+    fn adoption_upgrade_preserves_both_installation_baselines_and_recovery_copies() -> Result<()> {
+        let fresh = tempfile::tempdir()?;
+        let current = Store::install(&fresh.path().join("trk.db"), StoreOpts::default())?;
+        let schema = |db: &Connection| -> rusqlite::Result<Vec<String>> {
+            db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?
+                .query_map([], |row| row.get(0))?
+                .collect()
+        };
+        let expected = schema(current.conn())?;
+        for version in [30, 31] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("trk.db");
+            let mut store = Store::install(&path, StoreOpts::default())?;
+            let id = store.write("human:fixture@example.invalid", false, |c| {
+                c.create(NewIssue {
+                    title: "Retain the original issue".into(),
+                    ..NewIssue::default()
+                })
+            })?;
+            store
+                .conn()
+                .execute_batch("DROP TABLE work_binding; DROP TABLE adoption_intent;")?;
+            if version == 30 {
+                store.conn().execute_batch("DROP TABLE queue_execution;")?;
+            }
+            store.conn().pragma_update(None, "user_version", version)?;
+            drop(store);
+            let backups = dir.path().join("backups");
+            std::fs::write(&backups, b"occupied")?;
+            assert!(Store::open(&path, StoreOpts::default()).is_err());
+            let before = Store::open_read_only(&path, StoreOpts::default())?;
+            assert_eq!(
+                before
+                    .conn()
+                    .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+                version
+            );
+            let issue = before.read(None, |c| c.show(&id, With::default()))?;
+            drop(before);
+            std::fs::remove_file(&backups)?;
+            let upgraded = Store::open(&path, StoreOpts::default())?;
+            assert_eq!(schema(upgraded.conn())?, expected);
+            assert_eq!(
+                upgraded.read(None, |c| c.show(&id, With::default()))?,
+                issue
+            );
+            drop(upgraded);
+            let reopened = Store::open(&path, StoreOpts::default())?;
+            assert_eq!(
+                reopened.read(None, |c| c.show(&id, With::default()))?,
+                issue
+            );
+            let copies = std::fs::read_dir(&backups)?.collect::<std::io::Result<Vec<_>>>()?;
+            assert_eq!(copies.len(), 1);
+            let restored = dir.path().join("restore.db");
+            std::fs::copy(copies[0].path(), &restored)?;
+            let recovered = Store::open_read_only(&restored, StoreOpts::default())?;
+            assert_eq!(
+                recovered
+                    .conn()
+                    .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+                version
+            );
+            assert_eq!(
+                recovered.read(None, |c| c.show(&id, With::default()))?,
+                issue
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn adoption_migration_rolls_back_earlier_steps_on_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("trk.db");
+        let store = Store::install(&path, StoreOpts::default())?;
+        store.conn().execute_batch("DROP TABLE work_binding; DROP TABLE adoption_intent;
+            DROP TABLE queue_execution; CREATE TABLE work_binding(conflict); PRAGMA user_version=30;")?;
+        drop(store);
+        assert!(Store::open(&path, StoreOpts::default()).is_err());
+        for original in [path, dir.path().join("backups/trk.db.migration-pending.db")] {
+            let db = Connection::open(original)?;
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+                30
+            );
+            assert!(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('queue_execution','adoption_intent')")?.exists([])?);
+        }
+        Ok(())
+    }
 
     // Frozen project migrations exercise disposable source fixtures only.
     // No runtime Store admission path may replay them into an installation.

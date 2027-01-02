@@ -370,7 +370,7 @@ fn agents_save_selected_harness_foreground_local_and_literal_verification() {
 }
 
 #[test]
-fn github_landing_and_empty_verification_keep_merging_enabled() {
+fn guided_landing_shows_bundle_requirements_before_confirmation() {
     let project = Project::fresh();
     let mut session = Session::start(&project);
     let explanation = agents_to_verification(&mut session, "2\n");
@@ -379,12 +379,10 @@ fn github_landing_and_empty_verification_keep_merging_enabled() {
         lower.contains("skip") && lower.contains("verification"),
         "{explanation}"
     );
-    assert!(
-        lower.contains("not") && lower.contains("merge"),
-        "{explanation}"
-    );
+    assert!(lower.contains("not the selected landing"), "{explanation}");
     session.answer("Verification command (empty skips verification):", "\n");
-    session.confirm("y\n");
+    let preview = session.confirm("y\n");
+    assert!(preview.contains("gh auth login"), "{preview}");
     assert_next_create(&session.success());
     let config = project.config();
     assert_eq!(config["use"].as_str(), Some("std.compositions.github"));

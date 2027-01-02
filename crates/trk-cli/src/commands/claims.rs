@@ -20,10 +20,10 @@ pub(super) fn run(env: &Env, cmd: Cmd, renderer: &Renderer) -> Result<Out> {
         } => {
             let worktree = match worktree {
                 Some(path) => Some(Worktree::Explicit(
-                    std::fs::canonicalize(&path)
-                        .unwrap_or(path)
-                        .to_string_lossy()
-                        .into_owned(),
+                    trk_core::repository::worktree_path(&std::path::absolute(path)?)?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| trk_core::error::bad_args("worktree path must be UTF-8"))?,
                 )),
                 None => env.loc.git.as_ref().map(|git| Worktree::Implicit {
                     primary: git.primary.to_string_lossy().into_owned(),

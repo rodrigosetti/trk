@@ -26,7 +26,7 @@ RUN = subprocess.run
 REAL_BINARY = os.environ.get('TRK_TEST_BINARY')
 REAL_PREVIOUS = os.environ.get('TRK_TEST_PREVIOUS')
 REAL_MIGRATION = REAL_BINARY and REAL_PREVIOUS
-MIGRATION_BUILDS = 'set TRK_TEST_BINARY and TRK_TEST_PREVIOUS to disposable SQLite 31 and 30 builds'
+MIGRATION_BUILDS = 'set TRK_TEST_BINARY and TRK_TEST_PREVIOUS to disposable SQLite 32 and 30 builds'
 LOCAL = 'build'
 REPO = 'repo:projects:build'
 DISABLED = 'repo:projects:other'
@@ -858,7 +858,7 @@ os._exit(0)
                     child.kill()
 
     @unittest.skipUnless(REAL_MIGRATION, MIGRATION_BUILDS)
-    def test_real_interrupted_30_to_31_upgrade(self):
+    def test_real_interrupted_30_to_32_upgrade(self):
         issue, archive, before = self.real_interrupted_upgrade()
         evidence = {p: installer.digest(p) for p in archive.iterdir()}
         config = (self.tracker / 'config.toml').read_bytes()
@@ -876,7 +876,7 @@ os._exit(0)
         self.assertEqual(code, 0, output)
         state = installer.cli(self.binary, 'server', 'status')
         self.assertTrue(state['running'])
-        self.assertEqual(state['storage'], 31)
+        self.assertEqual(state['storage'], 32)
         installer.verify_intent(state, before)
         self.assertEqual(installer.cli(self.binary, 'show', issue)['title'], 'preserve me')
         self.assertIn('after first backup', json.dumps(installer.cli(self.binary, 'show', issue, '--with', 'notes')))
@@ -897,7 +897,7 @@ os._exit(0)
         self.assertEqual(installer.cli(archive / 'trk', 'upgrade')['database']['status'], 'newer')
 
     @unittest.skipUnless(REAL_MIGRATION, MIGRATION_BUILDS)
-    def test_real_interrupted_30_to_31_upgrade_refuses_post_review_drift(self):
+    def test_real_interrupted_30_to_32_upgrade_refuses_post_review_drift(self):
         _, archive, before = self.real_interrupted_upgrade()
         evidence = {p: installer.digest(p) for p in archive.iterdir()}
 
@@ -913,7 +913,7 @@ os._exit(0)
         self.assertIn('SQLite files changed during migration verification', output)
         state = installer.cli(self.binary, 'server', 'status')
         self.assertFalse(state['running'])
-        self.assertEqual(state['storage'], 31)
+        self.assertEqual(state['storage'], 32)
         installer.verify_intent(state, before)
         self.assertEqual(evidence, {p: installer.digest(p) for p in archive.iterdir()})
         fresh = Path(self.pending.read_text())

@@ -97,6 +97,13 @@ or selecting different display facts changes trusted bundle resources, not trk.
 trk owns generic eligibility/schema validation, pinning/revocation, capability
 enforcement, bounded execution, provenance, scheduling, lifecycle and safe rendering.
 
+For target adoption and pre-wait validation a completion handler may declare
+a fixed, read-only [resolve-v1 operation](docs/config-schema-2.md#delivery-target-resolvers).
+The selected bundle owns target reference syntax, source/destination resolution,
+typed input defaults and provider-specific checks. Admission verifies the result
+against the run's bound identities. Discovery never executes the resolver, and
+resolution grants neither launch authority nor completion evidence.
+
 `purpose` is `completion` or `prerequisite`. Parameters are a small typed map:
 `integer` (with bounds), `string` (with byte limit), `duration` (positive, bounded,
 checked for overflow), `instant` (RFC3339 with explicit offset), or `script`
@@ -107,7 +114,8 @@ included in the acceptance snapshot.
 Unknown/duplicate inputs, wrong types and violated constraints are errors. Generic
 `constraints.exactly_one` is a list of parameter-name groups, each requiring exactly
 one supplied/effective value. These rules apply to every gate, not special timer
-validation. No executable validator runs during discovery or acceptance.
+validation. Discovery and static input validation execute nothing. Only a
+declared read-only resolver may inspect external identity before acceptance.
 
 Generic `schedule` may declare `deadline_from = { after = "PARAM", at = "PARAM" }`:
 the referenced optional duration/instant parameters must have an exactly-one
@@ -317,7 +325,7 @@ handler or execution-context overrides. Do not read a script or resolve a handle
 for a rejected manual request. Manual snapshots MUST NOT contain gate, definition,
 inputs, handler, deadline, interval, schedule, `on_pass`, continuation or result
 fields, even as null/default values. They inherit no execution defaults.
-Rejected requests leave the claim intact and execute nothing. Neither issue prose
+Rejected requests leave the claim intact and never run a gate attempt. Neither issue prose
 nor pending reasons are template source.
 
 These abbreviated `trk show 04kq7 --json` projections use the shared fields
@@ -584,7 +592,7 @@ completion_policy = "pr_level"
 permissions = ["provider:read"]
 interval = "5m"
 timeout = "30s"
-handler = { kind = "executable", argv = ["./bin/pr-merged"], protocol = "gate-v1", brokers = { "provider:read" = { argv = ["./bin/pr-merged", "--observe"] } }, context = { policy = { unresolved_threads = "pending", conflict = "needs_attention", failed_head_ci = "needs_attention" } } }
+handler = { kind = "executable", argv = ["./bin/pr-merged"], protocol = "gate-v1", resolver = { args = ["--resolve"], capability = "provider:read" }, brokers = { "provider:read" = { argv = ["./bin/pr-merged", "--observe"] } }, context = { policy = { unresolved_threads = "pending", conflict = "needs_attention", failed_head_ci = "needs_attention" } } }
 receipt = { bindings = ["wait_id", "revision", "repository_id", "repository", "base", "head"], evidence = { accepted_oid = "string", head_oid = "string", head_changed = "boolean", completion_policy = "string", merge_oid = "string", merged_at = "instant" }, attestations = ["provider:read"] }
 
 [gates.pr_merged.parameters.pr]
@@ -633,9 +641,10 @@ replace trusted identities. A matching pending result has no completion receipt:
 
 The generic renderer adds runner last checked; no handler timestamp is trusted for
 that column. A trusted bundle can change labels, host allowlist and outcome
-policy. Provider-specific admission still applies: `provider:read` requires
-supported GitHub origins. A different service must use a compatible capability,
-handler and evidence contract, not redirect an accepted GitHub wait.
+policy. This bundle's resolver requires supported GitHub origins. The
+`provider:read` permission itself implies no particular service or input schema.
+A different bundle may use a different resolver, handler and evidence contract;
+it cannot redirect a previously accepted wait.
 
 GitHub-composition example (not the worked local route):
 

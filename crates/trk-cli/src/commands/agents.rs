@@ -24,17 +24,21 @@ fn schema2_plan(
         .as_str()
         .ok_or_else(|| Error::new(Code::InvalidState, "agent preview requires an issue ID"))?;
     // Prospective paths and identities only: diagnostics never prepare a session.
-    let paths = env.loc.run_paths(
-        &env.schema2,
+    let binding = issue
+        .get("work_binding")
+        .map(serde::Deserialize::deserialize)
+        .transpose()?;
+    let (paths, base) = crate::run::launch_workspace(
+        env,
         id,
         issue["repository"]["id"].as_str(),
         "preview",
+        binding.as_ref(),
     )?;
     let worktree = paths
         .repository
         .as_ref()
         .map(|repo| repo.worktree.as_path());
-    let base = env.base();
     let terminal = format!("trk-{id}-preview");
     let trk_bin = std::env::current_exe()?;
     let trk_env = env.launch_env("preview");
@@ -54,12 +58,8 @@ fn schema2_plan(
                 if issue["claim"].is_object() || issue["state"] == "waiting" {
                     crate::gates::for_issue_from_store(env, id, store)?
                 } else {
-                    crate::gates::current(
-                        env,
-                        issue,
-                        worktree,
-                        Some(&crate::run::issue_branch(id)),
-                    )?
+                    let branch = binding.map_or_else(|| crate::run::issue_branch(id), |b| b.branch);
+                    crate::gates::current(env, issue, worktree, Some(&branch))?
                 },
             ),
         },

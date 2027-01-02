@@ -13,7 +13,7 @@ use trk_core::config_v2::effective::{
 };
 use trk_core::config_v2::graph::{BundleId, ImportGraph, ResolvedReference, ResourceKind};
 use trk_core::config_v2::{
-    ComputeSelection, Deliverable, LandingKind, Manifest, Reasoning, ToolPolicy, Workspace,
+    ComputeSelection, Deliverable, Manifest, Reasoning, ToolPolicy, Workspace,
 };
 
 struct Fixture(TempDir);
@@ -659,15 +659,16 @@ text = "wrong-local-prompt"
     ));
     let bindings = composition.bindings.unwrap();
     let binding = bindings.value.get(&route.workflow.identity).unwrap();
-    assert!(matches!(
+    assert_eq!(
         resolver
             .landing(&binding.landing)
             .unwrap()
             .kind
             .unwrap()
-            .value,
-        LandingKind::LocalMerge
-    ));
+            .value
+            .as_str(),
+        "local_merge"
+    );
     let compute = resolver
         .compute(&selected(&graph, ResourceKind::Compute, "compute.child"))
         .unwrap();

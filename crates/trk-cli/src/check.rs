@@ -882,8 +882,20 @@ fn run_gate(
             accepted.pending_work,
             run.output.trim_end(),
         );
+        // Observation validated the receipt. Only this completion, not a timer
+        // or repair wake, may re-open a delivered target for a replacement.
+        let delivered = (pass_wake && pinned.purpose == trk_core::waits::GatePurpose::Completion)
+            .then(|| Delivery {
+                context: &pinned.context,
+                // Only a required attestation was matched to the receipt. Other
+                // broker output and display facts cannot authorize a new HEAD.
+                publication: accepted.obligations["receipt"]["attestations"]
+                    .as_array()
+                    .is_some_and(|required| required.iter().any(|cap| cap == "branch:land"))
+                    .then_some(&record.attestations["branch:land"]["evidence"]),
+            });
         let (result, disposition) =
-            launch_gate_replacement(env, &store, &request, &message, pass_wake);
+            launch_gate_replacement(env, &store, &request, &message, pass_wake, delivered);
         wake = disposition;
         Some(result)
     } else {
@@ -1104,15 +1116,36 @@ fn finish_gate(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Delivery<'a> {
+    pub(crate) context: &'a Value,
+    publication: Option<&'a Value>,
+}
+
+impl<'a> Delivery<'a> {
+    /// Read-only completions can observe a different upstream revision, but
+    /// only an attested local publication can change the adopted checkout.
+    pub(crate) fn checkout_head(self) -> Option<&'a str> {
+        let accepted = self.context["head_oid"].as_str()?;
+        let Some(proof) = self.publication else {
+            return Some(accepted);
+        };
+        let published = proof["published_oid"].as_str()?;
+        (proof["accepted_oid"] == accepted && proof["verified_oid"] == published)
+            .then_some(published)
+    }
+}
+
 fn launch_gate_replacement(
     env: &Env,
     store: &trk_core::Store,
     request: &trk_core::ops::GateReplacement<'_>,
     message: &str,
     passed: bool,
+    delivered: Option<Delivery<'_>>,
 ) -> (CheckResult, WakeDisposition) {
     let id = &request.previous.issue_id;
-    match crate::run::replace_gate_session(env, store, request, message) {
+    match crate::run::replace_gate_session(env, store, request, message, delivered) {
         Ok(launch) => {
             let briefing_missing = launch["briefing_delivery"] == "not_delivered";
             let (Some(run), Some(terminal)) =

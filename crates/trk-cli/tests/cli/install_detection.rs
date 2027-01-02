@@ -396,6 +396,32 @@ fn install_pretty_output_reports_missing_commands_and_recovery() {
 }
 
 #[test]
+fn install_reports_declared_setup_not_assumptions_about_the_landing_kind() {
+    let (e, bin) = isolated();
+    install(&e, &bin, &["install"]);
+    let path = e.trk_dir().join("config.toml");
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    config.push_str(
+        r#"
+[landings.delivery]
+kind = "github_pr"
+setup = {command = "artifactctl", notice = "Authenticate to the artifact service"}
+[bindings.landing]
+"std.workflows.repository_change" = "landings.delivery"
+"#,
+    );
+    std::fs::write(path, config).unwrap();
+    let warnings = install(&e, &bin, &["install"])["warnings"].to_string();
+    assert!(warnings.contains("artifact service"), "{warnings}");
+    assert!(
+        warnings.contains("`artifactctl` is not on PATH"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("gh auth login"), "{warnings}");
+    assert!(!warnings.contains("skip verification"), "{warnings}");
+}
+
+#[test]
 fn install_landing_warnings_follow_effective_config_and_available_gh() {
     let (e, bin) = isolated();
     let local = install(&e, &bin, &["install", "--bundle", "local"]);

@@ -454,13 +454,26 @@ Configure the trusted gate's `display.link_hosts`, extend the GitHub landing and
 bind it to the selected workflow using the
 [complete configuration example](config-schema-2.md#github-host-configuration).
 The default allows only `github.com`. The configured hostname must match the
-primary `origin` fetch URL and issue worktree `origin` push URL; same-host forks
-are supported via origin's push URL. Acceptance binds the host and repositories
+primary `origin` fetch URL and issue worktree `origin` push URL. Configure
+exactly one effective URL in each direction. Check with `git remote get-url
+--all origin` and `git remote get-url --push --all origin` in the respective
+checkouts. Same-host forks are supported for observation via origin's push
+URL, not for adoption. Acceptance binds the host and repositories
 before any authenticated provider call, and
 displayed PR links are restricted to that accepted host. `GH_HOST` and gate
 parameters cannot redirect it. PR number remains the only input; this is
 read-only observation, not approval, merge, review submission, thread resolution
 or CI-rerun authority.
+
+Both `wait --dry-run` and actual submission make an authenticated read with
+`gh api graphql` before accepting a PR. Missing credentials, unavailable data,
+a closed unmerged PR or a different repository, branch or base leave the claim
+intact. `PR_SOURCE_MISMATCH` identifies the expected and observed source.
+To continue a different branch, finish the current session and have a human
+[adopt the work](sessions.md#continue-an-existing-branch-or-pull-request)
+before launching again. For an adopted PR, omit `--param pr=...`; if supplied,
+it must name that exact PR. A managed launch and fresh verification are still
+required. This read is not a merge observation or a completion receipt.
 
 #### PR completion policy and existing waits
 
@@ -533,9 +546,9 @@ nor `gh auth status` proves the queries work.
 
 #### Reproducing the GHES schema check
 
-All four actual query constants in `bundles/standard/bin/pr-merged`—
-`PR_QUERY`, `THREAD_QUERY`, `COMMIT_QUERY` and `HISTORY_QUERY`—passed GraphQL
-document validation against GitHub's versioned **GHES 3.13** public schema.
+The schema check validates the five queries in `bundles/standard/bin/pr-merged`—
+`RESOLVE_QUERY`, `PR_QUERY`, `THREAD_QUERY`, `COMMIT_QUERY` and `HISTORY_QUERY`—
+against GitHub's versioned **GHES 3.13** public schema.
 This covers PR identity/merge state, review-thread pagination, current-head
 check rollups and accepted-head ancestry, including field/argument types,
 variables and union fragments.

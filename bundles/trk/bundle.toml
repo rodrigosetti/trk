@@ -60,5 +60,6 @@ locks = []
 kind = "executable"
 protocol = "gate-v1"
 argv = ["./bin/pr-merged"]
+resolver = { args = ["--resolve"], capability = "provider:read" }
 brokers."provider:read".argv = ["./bin/pr-merged", "--observe"]
 context.policy = { unresolved_threads = "pending", conflict = "needs_attention", failed_head_ci = "needs_attention" }

@@ -282,6 +282,36 @@ under `error.tick`, plus `error.worker`, `error.results`, and `error.attempts`.
 Successful launches are not undone. Dry-run, full capacity, and no matches use
 the ordinary success envelope.
 
+### Adoption
+
+`adopt ID --target REF` and `adopt ID --branch NAME --base BASE` return `issue`,
+`dry_run`, `current_binding`, `current_workspace`, `action` (`prepare`, `fetch`,
+`reuse` or `unchanged`), `binding`, `observed_head`, `warnings`,
+`fresh_verification_required`, `applied`, `reprepare` and `recovery`. A new
+preview has no publication actor or timestamp. `applied` means a new revision
+was published, not that work was launched. `reprepare` requests a fresh path
+after removal of a previously published checkout; `recovery` identifies an
+interrupted preparation. If the outgoing workspace cannot be inspected,
+`current_workspace.error` describes the problem and `exists`, `branch`, `head`
+and `clean` are null. Destination errors still refuse adoption.
+Refusals use the error envelope with a hint and applicable identity, owner,
+registered path or partial preparation details.
+
+`adopt ID --abandon-preparation BRANCH` returns `action: "abandon_preparation"`,
+`issue`, `dry_run`, `applied`, `current_binding` and `preparation` (`repository_id`,
+`branch`, `worktree`, `actor`, `at`). Here `applied` means the pending reservation
+was released. No checkout or published binding changes. The issue event records
+the released preparation in `payload.changes.adoption_preparation.from`.
+
+`show` includes `work_binding` when adopted. It identifies the revision and
+previous revision, actor and time, local repository and Git identity, workflow,
+landing and policy, nullable `resolver_digest` and `provider` identity, source and
+destination repositories, branch and base, observed head, worktree and physical
+identity, plus nullable `target` (`id`, `reference`, `label`, `state`, `inputs`).
+For example, the standard GitHub resolver supplies a PR URL as `reference` and
+its number as `inputs.pr`. Run receipts and full plans expose the run’s own `work_binding`.
+An accepted gate retains its originating plan under `obligations.selected_plan`.
+
 ### Run receipts and full plans
 
 `trk run` returns a compact receipt by default, including read-only `--dry-run`

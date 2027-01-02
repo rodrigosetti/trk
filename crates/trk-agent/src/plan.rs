@@ -19,8 +19,7 @@ use trk_core::config_v2::graph::{
 };
 use trk_core::config_v2::resources::BundleId;
 use trk_core::config_v2::{
-    Deliverable, Harness, Integration, LandingKind, Reasoning, RepositoryPolicy, ToolPolicy,
-    Workspace,
+    Deliverable, Harness, Integration, Name, Reasoning, RepositoryPolicy, ToolPolicy, Workspace,
 };
 use trk_core::context::RunPaths;
 use trk_core::error::{Code, Error, Result};
@@ -151,7 +150,7 @@ pub struct RunPlan {
     pub agent: ResourceSelection,
     pub workflow: ResourceSelection,
     pub landing: Option<ResourceSelection>,
-    pub landing_kind: Option<LandingKind>,
+    pub landing_kind: Option<Name>,
     pub compute: ResourceSelection,
     pub harness: ResourceSelection,
     pub model: Option<String>,
@@ -213,7 +212,7 @@ impl RunPlan {
             };
             (name.as_str(), summary)
         }).collect();
-        json!({
+        let mut plan = json!({
             "issue_type": self.issue_type, "difficulty": self.difficulty, "issue": self.issue,
             "type": self.type_resource, "agent": self.agent, "workflow": self.workflow,
             "repository": self.repository,
@@ -232,7 +231,16 @@ impl RunPlan {
                 "file_paths": self.execution.files.keys().map(|path| redact(path)).collect::<Vec<_>>(),
                 "send_briefing": self.execution.send_briefing,
             },
-        })
+        });
+        // Retain one run-level snapshot, distinct from mutable issue details.
+        if let Some(binding) = plan["issue"]
+            .as_object_mut()
+            .and_then(|issue| issue.remove("work_binding"))
+        {
+            plan["work_binding"] = binding;
+            plan["fresh_verification_required"] = json!(true);
+        }
+        plan
     }
 }
 
@@ -275,7 +283,7 @@ pub struct RunSelection<'g> {
     workspace_plan: WorkspacePlan,
     binding: Option<&'g Field<EffectiveLandingBinding>>,
     landing: Option<(&'g ResolvedReference, &'g EffectiveLanding)>,
-    landing_kind: Option<LandingKind>,
+    landing_kind: Option<&'g Name>,
     gates: GateDiscovery,
     compute_selection: Option<&'g Field<ResolvedReference>>,
     compute_ref: ResolvedReference,
@@ -306,6 +314,30 @@ fn briefing_prefix(text: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+fn append_adopted_work(briefing: &mut String, binding: &Value) {
+    let _ = writeln!(
+        briefing,
+        "\n## Adopted work (binding revision {})\n\nWorkspace: {}\nSource repository: {}; branch: {}\nDestination repository: {}; base: {}\nHead observed at adoption: {}",
+        binding["revision"],
+        binding["worktree"],
+        binding["source_repository"],
+        binding["branch"],
+        binding["destination_repository"],
+        binding["base"],
+        binding["observed_head"]
+    );
+    if let Some(target) = binding.get("target").filter(|target| !target.is_null()) {
+        let _ = writeln!(
+            briefing,
+            "Bound target {}: {} (ID {}). Use this target only; do not create a duplicate or replacement.",
+            target["label"], target["reference"], target["id"]
+        );
+    }
+    briefing.push_str(
+        "Fresh verification is required for this run and the revision being delivered. Historical notes, commits, CI and receipts are not fresh evidence. Adoption grants no claim, launch, push, review, merge, queue or deployment authority. Follow the selected workflow and landing policy.\n",
+    );
 }
 
 fn append_briefing_history(briefing: &mut String, issue: &Value, epics: &[Epic]) {
@@ -624,7 +656,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
             })
             .transpose()?;
         let landing_kind =
-            landing.and_then(|(_, resource)| resource.kind.as_ref().map(|field| field.value));
+            landing.and_then(|(_, resource)| resource.kind.as_ref().map(|field| &field.value));
         let gates = match input.session.gate_discovery.clone() {
             Some(discovery) => discovery,
             None => gate_discovery::discover(
@@ -735,6 +767,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
         let base = repository.map(|_| session.base);
         let project = repository.map(|repo| repo.primary);
         let verify = repository.and(settings.run.verify.as_deref());
+        let landing_mode = landing.and_then(|(_, resource)| resource.mode());
         let mut context = prompt::rendering_context(
             input.issue,
             json!({
@@ -744,7 +777,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 "agent": { "name": agent_ref.identity.name, "description": agent_def.description.as_ref().map(|field| &field.value) },
                 "workflow": { "name": workflow_ref.identity.name, "workspace": workspace, "deliverable": deliverable, "configuration": workspace_plan.configuration },
                 "landing": landing_kind,
-                "config": { "queue": settings.queue, "wait": settings.wait, "claims": settings.claims, "run": { "base": base, "worktrees": repository.and(settings.run.worktrees.as_deref()), "verify": verify, "landing": match landing_kind { Some(LandingKind::LocalMerge) => Some("merge"), Some(LandingKind::GithubPr) => Some("pr"), None => None } } },
+                "config": { "queue": settings.queue, "wait": settings.wait, "claims": settings.claims, "run": { "base": base, "worktrees": repository.and(settings.run.worktrees.as_deref()), "verify": verify, "landing": landing_mode } },
                 "worktree": workspace_plan.worktree, "cwd": workspace_plan.cwd,
                 "session_dir": paths.session_dir, "base": base,
                 "verify": repository.map(|_| verify.unwrap_or_default()),
@@ -805,6 +838,9 @@ impl<'g, 'p> Compiler<'g, 'p> {
             prompt::issue_text(&issue)
         );
         append_briefing_history(&mut briefing, &issue, input.epics);
+        if let Some(binding) = issue.get("work_binding") {
+            append_adopted_work(&mut briefing, binding);
+        }
         if !instructions.is_empty() {
             briefing.push_str("\n## Instructions\n\n");
             briefing.push_str(&instructions);
@@ -949,7 +985,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
         let RunSelection {
             harness_ref,
             integrations,
-            landing_kind,
+            landing,
             ..
         } = selection;
         let settings = &self.catalog.settings;
@@ -987,10 +1023,12 @@ impl<'g, 'p> Compiler<'g, 'p> {
             name: name.as_str().into(),
             availability: Availability::Unresolved,
         }));
-        if matches!(landing_kind, Some(LandingKind::GithubPr)) {
+        if let Some(authentication) =
+            landing.and_then(|(_, resource)| resource.setup.as_ref()?.value.authentication.as_ref())
+        {
             availability.push(AvailabilityCandidate {
                 kind: AvailabilityKind::LandingAuthentication,
-                name: "github".into(),
+                name: authentication.as_str().into(),
                 availability: Availability::Unresolved,
             });
         }
@@ -1078,9 +1116,17 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 gates
             ),
             landing: landing.map(|(reference, resource)| {
-                selection!(reference, resource, description, kind, guidance, gate)
+                selection!(
+                    reference,
+                    resource,
+                    description,
+                    kind,
+                    setup,
+                    guidance,
+                    gate
+                )
             }),
-            landing_kind: *landing_kind,
+            landing_kind: landing_kind.cloned(),
             compute: selection!(
                 compute_ref,
                 compute_def,

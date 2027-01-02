@@ -458,17 +458,24 @@ pub enum Deliverable {
 pub struct Landing {
     pub extends: Option<LandingRef>,
     pub description: Option<String>,
-    pub kind: Option<LandingKind>,
+    pub kind: Option<Name>,
+    pub setup: Option<LandingSetup>,
     pub guidance: Option<Vec<PromptRef>>,
     pub append_guidance: Vec<PromptRef>,
     pub gate: Option<GateRef>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LandingKind {
-    LocalMerge,
-    GithubPr,
+/// Presentation and availability hints only. A landing's gate defines its authority.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct LandingSetup {
+    pub label: Option<String>,
+    /// Short name used in the setup preview and `config.run.landing` prompt context.
+    pub mode: Option<Name>,
+    pub authentication: Option<Name>,
+    pub command: Option<Name>,
+    pub notice: Option<String>,
+    pub empty_verify_warning: Option<String>,
 }
 
 /// Bind landing to the referenced workflow, not to every route in a composition.

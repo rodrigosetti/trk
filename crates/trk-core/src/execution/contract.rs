@@ -11,23 +11,25 @@ use sha2::{Digest, Sha256};
 use crate::config_v2::effective::Resolver;
 use crate::config_v2::gate_discovery::fingerprint;
 use crate::config_v2::gate_execution::GateExecutionBinding;
-use crate::config_v2::gates::{GateBroker, GateHandler};
+use crate::config_v2::gates::{
+    GateBroker, GateFirstCheck, GateHandler, GatePurpose as Purpose, GateRequirements,
+};
 use crate::config_v2::graph::{ImportGraph, ResourceKind};
 use crate::config_v2::resources::{
     BuiltinResources, BundleId, PreLockResources, ResourceProvider, Standard300Resources,
+    Standard330Resources,
 };
 use crate::waits::{AcceptedWait, GatePurpose, GatedWait, WaitPayload};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum GateClass {
+enum GateClass {
     Timer,
-    Github,
-    Production,
-    Build,
-    Exclusive,
+    Isolated,
+    Completion,
 }
 
-struct Contract {
+pub(super) struct Contract {
+    pub(super) requirements: GateRequirements,
     class: GateClass,
     fingerprint: String,
     executable: String,
@@ -42,8 +44,9 @@ struct Contract {
 
 // Resolve just the embedded declarations once. The discovery fingerprint includes
 // defining lineage (including bundle version), not the public alias used to wait.
-type Contracts = Result<[Contract; 4], String>;
+type Contracts = Result<BTreeMap<String, Contract>, String>;
 static STANDARD: LazyLock<Contracts> = LazyLock::new(|| contracts(&BuiltinResources));
+static STANDARD_330: LazyLock<Contracts> = LazyLock::new(|| contracts(&Standard330Resources));
 static STANDARD_300: LazyLock<Contracts> = LazyLock::new(|| contracts(&Standard300Resources));
 static PRIOR: LazyLock<Contracts> = LazyLock::new(|| contracts(&PreLockResources));
 
@@ -59,12 +62,35 @@ fn contracts(provider: &dyn ResourceProvider) -> Contracts {
     };
     let graph = ImportGraph::load_root(root, None, provider).map_err(|e| e.to_string())?;
     let resolver = Resolver::new(&graph);
-    let contract = |name: &str, class| -> Result<Contract, String> {
+    let mut contracts = BTreeMap::new();
+    for name in graph.manifest(&graph.root).gates.keys() {
+        let name = format!("gates.{}", name.as_str());
         let reference = graph
-            .resolve(&graph.root, ResourceKind::Gate, name, &[])
+            .resolve(&graph.root, ResourceKind::Gate, &name, &[])
             .map_err(|e| e.to_string())?;
         let gate = resolver.gate(&reference).map_err(|e| e.to_string())?;
+        let Some(permissions) = &gate.permissions else {
+            continue;
+        };
+        let class = match gate.purpose.as_ref().map(|field| field.value) {
+            Some(Purpose::Completion) => GateClass::Completion,
+            Some(Purpose::Prerequisite)
+                if permissions.value == ["clock:read"]
+                    && gate.schedule.as_ref().is_some_and(|schedule| {
+                        schedule.value.first == GateFirstCheck::Deadline
+                            && !schedule.value.repeat
+                            && schedule.value.deadline_from.is_some()
+                    }) =>
+            {
+                GateClass::Timer
+            }
+            Some(Purpose::Prerequisite) if permissions.value == ["script:observe"] => {
+                GateClass::Isolated
+            }
+            _ => continue,
+        };
         let fingerprint = fingerprint(&gate);
+        let requirements = gate.requirements();
         let GateHandler::Executable {
             argv,
             brokers,
@@ -75,7 +101,7 @@ fn contracts(provider: &dyn ResourceProvider) -> Contracts {
             .ok_or_else(|| format!("{name} has no handler"))?
             .value
         else {
-            return Err(format!("{name} requires an executable"));
+            continue;
         };
         let path = Path::new(
             argv.first()
@@ -86,16 +112,14 @@ fn contracts(provider: &dyn ResourceProvider) -> Contracts {
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
             .ok_or_else(|| format!("{name} has an invalid executable name"))?;
-        let permissions = gate
-            .permissions
-            .ok_or_else(|| format!("{name} has no permissions"))?;
-        Ok(Contract {
+        let contract = Contract {
+            requirements,
             class,
             fingerprint,
             executable: executable.into(),
             digest: data_encoding::HEXLOWER.encode(&Sha256::digest(bytes)),
             brokers,
-            permissions: serde_json::to_value(permissions.value).map_err(|e| e.to_string())?,
+            permissions: serde_json::to_value(&permissions.value).map_err(|e| e.to_string())?,
             receipt: serde_json::to_value(gate.receipt.map(|field| field.value))
                 .map_err(|e| e.to_string())?,
             schedule: serde_json::to_value(gate.schedule.map(|field| field.value))
@@ -105,42 +129,53 @@ fn contracts(provider: &dyn ResourceProvider) -> Contracts {
                 gate.completion_policy.map(|field| field.value),
             )
             .map_err(|e| e.to_string())?,
-        })
-    };
-    Ok([
-        contract("gates.timer", GateClass::Timer)?,
-        contract("gates.pr_merged", GateClass::Github)?,
-        contract("gates.production_check", GateClass::Production)?,
-        contract("gates.local_merged", GateClass::Build)?,
-    ])
+        };
+        contracts.insert(name, contract);
+    }
+    Ok(contracts)
 }
 
-pub(super) fn classify(wait: &AcceptedWait) -> crate::Result<GateClass> {
+fn embedded(release: &'static Contracts) -> crate::Result<&'static BTreeMap<String, Contract>> {
+    release.as_ref().map_err(|message| {
+        crate::Error::new(
+            crate::Code::Internal,
+            format!("invalid embedded gate contracts: {message}"),
+        )
+    })
+}
+
+pub(super) fn classify(wait: &AcceptedWait) -> crate::Result<Option<&'static Contract>> {
     let WaitPayload::Gated { gate } = &wait.payload else {
-        return Ok(GateClass::Exclusive);
+        return Ok(None);
     };
-    let releases: &[_] = if wait.obligations.get("requirements").is_some() {
-        &[&STANDARD, &STANDARD_300]
-    } else {
+    let legacy = wait.obligations.get("requirements").is_none();
+    let releases: &[_] = if legacy {
         &[&PRIOR]
+    } else {
+        &[&STANDARD, &STANDARD_330, &STANDARD_300]
     };
     for release in releases {
-        let contracts = release.as_ref().map_err(|message| {
-            crate::Error::new(
-                crate::Code::Internal,
-                format!("invalid embedded gate contracts: {message}"),
-            )
-        })?;
-        if let Some(contract) = contracts.iter().find(|contract| {
+        if let Some((name, contract)) = embedded(release)?.iter().find(|(_, contract)| {
             contract.fingerprint == gate.definition_fingerprint && contract.matches(wait, gate)
         }) {
-            return Ok(contract.class);
+            // The pre-lock tree is constructed from 3.0.0 by removing only
+            // locks and pool. After authenticating that exact earlier snapshot,
+            // use its counterpart's explicit policy, never a live declaration.
+            return if legacy {
+                Ok(embedded(&STANDARD_300)?.get(name))
+            } else {
+                Ok(Some(contract))
+            };
         }
     }
-    Ok(GateClass::Exclusive)
+    Ok(None)
 }
 
 impl Contract {
+    pub(super) fn is_timer(&self) -> bool {
+        self.class == GateClass::Timer
+    }
+
     fn matches(&self, wait: &AcceptedWait, gate: &GatedWait) -> bool {
         let handler = &gate.handler;
         let context = &gate.context;
@@ -156,13 +191,13 @@ impl Contract {
         {
             return false;
         }
-        if self.class == GateClass::Production {
+        if self.class == GateClass::Isolated {
             return gate.purpose == GatePurpose::Prerequisite && isolated(gate);
         }
         if handler.get("executor").is_some() || handler.get("execution").is_some() {
             return false;
         }
-        if self.class == GateClass::Timer {
+        if self.is_timer() {
             return gate.purpose == GatePurpose::Prerequisite
                 && gate.schedule.deadline.is_some()
                 && context["deadline"].as_str() == gate.schedule.deadline.as_deref();
@@ -256,11 +291,12 @@ fn isolated(gate: &GatedWait) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::GateRequest;
     use serde_json::json;
 
     // Produce a persisted wait using the public reference, independently of the
     // local declaring names used to index the embedded contracts.
-    fn snapshot(reference: &str) -> Value {
+    fn snapshot(reference: &str, provider: &dyn ResourceProvider) -> Value {
         let graph = ImportGraph::load_root(
             BundleId::File("/project/config.toml".into()),
             Some(
@@ -272,7 +308,7 @@ mod tests {
                 timeout = "7s"
                 "#,
             ),
-            &BuiltinResources,
+            provider,
         )
         .unwrap();
         let resolved = graph
@@ -280,6 +316,7 @@ mod tests {
             .unwrap();
         let gate = Resolver::new(&graph).gate(&resolved).unwrap();
         let fingerprint = fingerprint(&gate);
+        let requirements = gate.requirements();
         let GateHandler::Executable {
             argv,
             brokers,
@@ -290,7 +327,7 @@ mod tests {
             unreachable!()
         };
         let path = Path::new(&argv[0]);
-        let bytes = BuiltinResources
+        let bytes = provider
             .bundle("builtin:standard@1")
             .unwrap()
             .text(path)
@@ -324,7 +361,7 @@ mod tests {
                 "argv":[path], "cwd":cwd, "pin":pin,
             },
             "obligations": {
-                "requirements": {},
+                "requirements": requirements,
                 "permissions":gate.permissions.unwrap().value,
                 "receipt":gate.receipt.map(|f| f.value),
                 "schedule":gate.schedule.map(|f| f.value),
@@ -332,40 +369,61 @@ mod tests {
         })
     }
 
-    fn class(snapshot: &Value) -> GateClass {
-        classify(&AcceptedWait::deserialize(snapshot).unwrap()).unwrap()
+    fn legacy(reference: &str) -> Value {
+        let mut wait = snapshot(reference, &PreLockResources);
+        wait["obligations"]
+            .as_object_mut()
+            .unwrap()
+            .remove("requirements");
+        wait
+    }
+
+    fn request(snapshot: &Value) -> GateRequest {
+        GateRequest::new("issue", &AcceptedWait::deserialize(snapshot).unwrap()).unwrap()
     }
 
     #[test]
     fn alias_is_trusted_but_an_override_using_the_same_artifact_is_not() {
-        let mut timer = snapshot("alias.gates.timer");
-        assert_eq!(class(&timer), GateClass::Timer);
-        let custom = snapshot("gates.timer");
+        let mut timer = snapshot("alias.gates.timer", &BuiltinResources);
+        assert!(request(&timer).timer);
+        let mut custom = snapshot("gates.timer", &BuiltinResources);
         assert_eq!(custom["handler"], timer["handler"]);
-        assert_eq!(class(&custom), GateClass::Exclusive);
+        custom["obligations"]["requirements"] = timer["obligations"]["requirements"].clone();
+        assert!(!request(&custom).timer);
+        assert!(request(&legacy("gates.timer")).resources.contains("global"));
         timer["handler"]["executor"] = json!({"argv":["/unrelated"]});
-        assert_eq!(class(&timer), GateClass::Exclusive);
+        assert!(!request(&timer).timer);
+        let previous: [&dyn ResourceProvider; 2] = [&Standard330Resources, &Standard300Resources];
+        for provider in previous {
+            assert!(request(&snapshot("alias.gates.timer", provider)).timer);
+        }
+        assert!(request(&legacy("alias.gates.timer")).timer);
     }
 
     #[test]
     fn copied_fingerprints_do_not_authorize_replaced_brokers_or_incomplete_old_policies() {
-        let mut pr = snapshot("alias.gates.pr-merged");
-        assert_eq!(class(&pr), GateClass::Github);
-        pr["handler"]["brokers"]["provider:read"]["argv"][1] = json!("--publish");
-        assert_eq!(class(&pr), GateClass::Exclusive);
-        let mut landing = snapshot("alias.gates.local-merged");
-        assert_eq!(class(&landing), GateClass::Build);
+        let mut observation = legacy("alias.gates.pr-merged");
+        let accepted = request(&observation);
+        assert_eq!(accepted.pool.as_deref(), Some("github"));
+        assert!(!accepted.resources.contains("global"));
+        observation["handler"]["brokers"]["provider:read"]["argv"][1] = json!("--publish");
+        assert!(request(&observation).resources.contains("global"));
+        let mut landing = legacy("alias.gates.local-merged");
+        let accepted = request(&landing);
+        assert_eq!(accepted.pool.as_deref(), Some("build"));
+        assert!(accepted.resources.contains("repository:1:2"));
+        assert!(!accepted.resources.contains("global"));
         landing["obligations"]
             .as_object_mut()
             .unwrap()
             .remove("permissions");
-        assert_eq!(class(&landing), GateClass::Exclusive);
+        assert!(request(&landing).resources.contains("global"));
     }
 
     #[test]
     fn production_requires_the_same_isolated_operator_binding_on_both_sides() {
-        let mut wait = snapshot("alias.gates.production-check");
-        assert_eq!(class(&wait), GateClass::Exclusive);
+        let mut wait = legacy("alias.gates.production-check");
+        assert!(request(&wait).resources.contains("global"));
         let sha = format!("sha256:{}", "a".repeat(64));
         let binding = json!({
             "context":"probe",
@@ -391,10 +449,10 @@ mod tests {
         });
         wait["handler"]["execution"] = binding.clone();
         wait["context"]["execution"] = binding;
-        assert_eq!(class(&wait), GateClass::Production);
+        assert_eq!(request(&wait).pool.as_deref(), Some("production"));
         wait["context"]["execution"]["profile"]["isolation"]["no_host_access"] = json!(false);
-        assert_eq!(class(&wait), GateClass::Exclusive);
+        assert!(request(&wait).resources.contains("global"));
         wait["handler"]["execution"]["profile"]["isolation"]["no_host_access"] = json!(false);
-        assert_eq!(class(&wait), GateClass::Exclusive);
+        assert!(request(&wait).resources.contains("global"));
     }
 }

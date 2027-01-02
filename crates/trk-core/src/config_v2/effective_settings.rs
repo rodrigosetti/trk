@@ -123,8 +123,8 @@ impl EffectiveSettings {
             queue: settings::Queue {
                 concurrency: NonZeroUsize::new(queue.concurrency),
                 pools: config::DEFAULT_POOLS
-                    .into_iter()
-                    .map(|(name, limit)| (Name(name.into()), limit))
+                    .iter()
+                    .map(|&(name, limit)| (Name(name.into()), limit))
                     .collect(),
                 interval: Some(queue.interval),
                 timeout: Some(queue.timeout),

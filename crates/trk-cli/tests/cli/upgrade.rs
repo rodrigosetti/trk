@@ -190,7 +190,8 @@ fn pending_preview_checks_durable_owners_without_opening_the_scheduler() {
     let e = Env::with_install(true);
     let db = rusqlite::Connection::open(e.trk_dir().join("trk.db")).unwrap();
     db.execute_batch(
-        "DROP TABLE queue_execution; PRAGMA user_version=30;
+        "DROP TABLE work_binding; DROP TABLE adoption_intent;
+         DROP TABLE queue_execution; PRAGMA user_version=30;
          UPDATE queue_setting SET enabled=1;
          INSERT INTO worker_setting(name,enabled) VALUES('preserve',1);",
     )

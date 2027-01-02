@@ -212,7 +212,11 @@ impl Ctx<'_> {
             .successor()?;
         let lease_until = self.lease_deadline(self.opts.agent_lease)?;
         let cause = self.restoration_cause(&id, previous.id)?;
-        self.check_gc_overlap(previous.worktree.as_deref(), previous.terminal.as_deref())?;
+        self.check_claim_resources(
+            &id,
+            previous.worktree.as_deref(),
+            previous.terminal.as_deref(),
+        )?;
         self.conn.execute(
             "INSERT INTO claim (issue_id, actor, claimed_at, lease_until, worktree, host,
                 agent, terminal, launcher, run_id, authority_generation)

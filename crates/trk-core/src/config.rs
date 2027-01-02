@@ -179,28 +179,16 @@ pub struct CheckSection {
     clippy::expect_used,
     reason = "a zero built-in capacity fails compilation, not execution"
 )]
-pub(crate) const DEFAULT_POOLS: [(&str, std::num::NonZeroUsize); 3] = [
-    (
-        "build",
-        std::num::NonZeroUsize::new(2).expect("positive build capacity"),
-    ),
-    (
-        "github",
-        std::num::NonZeroUsize::new(4).expect("positive GitHub capacity"),
-    ),
-    (
-        "production",
-        std::num::NonZeroUsize::new(2).expect("positive production capacity"),
-    ),
-];
+pub(crate) const DEFAULT_POOLS: &[(&str, NonZeroUsize)] =
+    include!(concat!(env!("OUT_DIR"), "/pools.rs"));
 
 impl Default for CheckSection {
     fn default() -> Self {
         CheckSection {
             concurrency: 8,
             pools: DEFAULT_POOLS
-                .into_iter()
-                .map(|(name, limit)| (name.into(), limit.get()))
+                .iter()
+                .map(|&(name, limit)| (name.into(), limit.get()))
                 .collect(),
             interval: default_check_interval(),
             timeout: default_check_timeout(),

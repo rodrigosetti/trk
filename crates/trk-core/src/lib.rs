@@ -1,6 +1,7 @@
 //! trk-core: domain types, the four-state issue machine, claims, the waiting
 //! queue, the query language, and `Store` (the only writer).
 
+pub mod adoption;
 pub mod config;
 pub mod config_v2;
 pub mod content;

@@ -48,7 +48,7 @@ pub struct Gate {
     pub parameters: Option<BTreeMap<Name, GateParameter>>,
     pub handler: Option<GateHandler>,
     pub purpose: Option<GatePurpose>,
-    pub completion_policy: Option<GateCompletionPolicy>,
+    pub completion_policy: Option<Name>,
     pub permissions: Option<Vec<String>>,
     pub display: Option<GateDisplay>,
     pub constraints: Option<GateConstraints>,
@@ -112,13 +112,6 @@ impl GateRequirements {
 pub enum GatePurpose {
     Completion,
     Prerequisite,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum GateCompletionPolicy {
-    PrLevel,
-    StrictAncestry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -310,7 +303,11 @@ impl GateParameter {
         Ok(())
     }
 
-    fn validate_value(&self, field: &str, value: Value) -> Result<Value, GateValidationError> {
+    /// Validate one input and return the same representation used in accepted waits.
+    ///
+    /// # Errors
+    /// Rejects values outside the parameter's declared type or bounds.
+    pub fn validate_value(&self, field: &str, value: Value) -> Result<Value, GateValidationError> {
         let wrong_type = || invalid(field, format!("expected {} input", self.type_name()));
         match self {
             Self::Integer { min, max, .. } => {
@@ -391,7 +388,58 @@ pub enum GateHandler {
         /// Explicit trusted capability executors, never selected from agent inputs.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         brokers: BTreeMap<String, GateBroker>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolver: Option<GateResolver>,
     },
+}
+
+/// Fixed arguments for read-only target resolution by this gate's executable.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GateResolver {
+    #[schemars(length(min = 1))]
+    pub args: Vec<String>,
+    pub capability: String,
+}
+
+impl GateResolver {
+    fn validate(
+        &self,
+        purpose: GatePurpose,
+        permissions: &[String],
+    ) -> Result<(), GateValidationError> {
+        if purpose != GatePurpose::Completion {
+            return Err(invalid(
+                "handler.resolver",
+                "only completion gates can resolve targets",
+            ));
+        }
+        if self.args.is_empty()
+            || self.args.iter().any(|arg| {
+                arg.trim().is_empty()
+                    || arg.contains('\0')
+                    || ["{{", "{%", "${", "$("]
+                        .iter()
+                        .any(|token| arg.contains(token))
+            })
+        {
+            return Err(invalid(
+                "handler.resolver.args",
+                "expected nonempty fixed arguments without templates or NUL bytes",
+            ));
+        }
+        if !permissions.contains(&self.capability)
+            || !self.capability.strip_suffix(":read").is_some_and(|scope| {
+                !scope.is_empty() && !scope.chars().any(|c| c.is_whitespace() || c.is_control())
+            })
+        {
+            return Err(invalid(
+                "handler.resolver.capability",
+                "resolver requires a declared <name>:read permission",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -609,7 +657,7 @@ impl EffectiveGate {
                 "blockers_satisfied is a parameterless prerequisite without permissions, display fields or a schedule",
             ));
         }
-        self.validate_handler(permissions)?;
+        self.validate_handler(*purpose, permissions)?;
         self.validate_display()?;
         self.validate_schedule(parameters)?;
         self.validate_receipt(*purpose, permissions)?;
@@ -621,11 +669,16 @@ impl EffectiveGate {
         Ok(())
     }
 
-    fn validate_handler(&self, permissions: &[String]) -> Result<(), GateValidationError> {
+    fn validate_handler(
+        &self,
+        purpose: GatePurpose,
+        permissions: &[String],
+    ) -> Result<(), GateValidationError> {
         let GateHandler::Executable {
             argv,
             context,
             brokers,
+            resolver,
             ..
         } = required("handler", self.handler.as_ref())?
         else {
@@ -644,6 +697,9 @@ impl EffectiveGate {
                 "handler",
                 "argv requires an explicit executable path without parent traversal or NUL bytes; PATH search is forbidden",
             ));
+        }
+        if let Some(resolver) = resolver {
+            resolver.validate(purpose, permissions)?;
         }
         for (capability, broker) in brokers {
             if !permissions.contains(capability) {
@@ -680,6 +736,10 @@ impl EffectiveGate {
             "completion_policy",
             "display_fields",
             "provider",
+            "target",
+            "source_repository",
+            "destination_repository",
+            "work_binding",
             "verify",
             "operation_dir",
         ]) {

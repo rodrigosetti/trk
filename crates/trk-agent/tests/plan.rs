@@ -256,6 +256,38 @@ fn compiles_ordered_content_guidance_and_default_without_difficulty() {
 }
 
 #[test]
+fn landing_kind_is_opaque_and_only_declared_authentication_is_reported() {
+    for (kind, setup, mode, auth) in [
+        ("github_pr", "", "github_pr", None),
+        (
+            "artifact",
+            "setup = {mode = 'release', authentication = 'store'}",
+            "release",
+            Some("store"),
+        ),
+    ] {
+        let config = CONFIG
+            .replace(
+                "kind = \"local_merge\"",
+                &format!("kind = '{kind}'\n{setup}"),
+            )
+            .replace(
+                "LAND {{ base }} {{ verify }}",
+                "LAND {{ landing }} {{ config.run.landing }}",
+            );
+        let plan = compile(&config, &issue("bug"), Overrides::default(), true, None).unwrap();
+        assert_eq!(plan.fragments[3].text, format!("LAND {kind} {mode}"));
+        assert_eq!(
+            plan.availability
+                .iter()
+                .find(|item| matches!(item.kind, AvailabilityKind::LandingAuthentication))
+                .map(|item| item.name.as_str()),
+            auth
+        );
+    }
+}
+
+#[test]
 fn managed_identity_wins_before_rendering_harness_and_stdio_helper_settings() {
     let config = CONFIG
         .replace(

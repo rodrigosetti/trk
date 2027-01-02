@@ -100,3 +100,8 @@ service_operation_workflow = "workflows.prompts.service_operation_workflow"
 project_configuration_workflow = "workflows.prompts.project_configuration_workflow"
 local_merge_landing = "landings.prompts.local_merge_landing"
 github_pr_landing = "landings.prompts.github_pr_landing"
+
+[queue.pools]
+build = 2
+github = 4
+production = 2

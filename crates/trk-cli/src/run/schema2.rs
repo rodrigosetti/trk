@@ -6,9 +6,9 @@ use super::{
     ActorId, BTreeMap, ClaimOpts, Code, DirBuilderExt, Duration, Env, Error, Launcher,
     OpenOptionsExt, Out, Path, PathBuf, PermissionsExt, Replacement, Result, RexInput, RunArgs,
     RunOpts, State, Value, With, WorktreePlan, Write, delivery, ensure_worktree, foreground_status,
-    harness, hostname, issue_branch, issue_branch_binding, json, launch_store, launcher,
-    original_admission, qualify_launch, require_ready, select_worktree, send_with_retry, trk_bin,
-    worktree_identity,
+    harness, hostname, issue_branch, json, launch_store, launch_workspace, launcher,
+    original_admission, qualify_launch, recorded_branch, require_ready, select_worktree,
+    send_with_retry, trk_bin, worktree_identity,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -16,6 +16,7 @@ use trk_agent::plan::{
     Availability, AvailabilityKind, CompileInput, Overrides, RunPlan, SessionContext,
 };
 use trk_app::launch::{Destination, Launch, Preview};
+use trk_core::adoption::WorkBinding;
 use trk_core::config_v2::Workspace;
 use trk_core::context::RunPaths;
 use trk_core::model::Epic;
@@ -200,6 +201,30 @@ fn check_session_root(session_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn adapter_collision(path: &Path) -> Error {
+    Error::new(
+        Code::InvalidState,
+        format!("refusing to overwrite an existing adapter path for adopted work: {}", path.display()),
+    )
+    .with_detail("path", json!(path))
+    .with_hint("preserve the existing file and configure the harness to generate files under {{ session_dir }}")
+}
+
+fn check_adapter_paths(plan: &RunPlan, session: &Path) -> Result<()> {
+    for path in plan.execution.files.keys().map(Path::new) {
+        // The per-run session directory is created exclusively at launch.
+        if path.starts_with(session) {
+            continue;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err(adapter_collision(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 fn write_files(
     plan: &RunPlan,
     paths: &trk_core::context::RunPaths<'_>,
@@ -224,6 +249,7 @@ fn write_files(
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&paths.session_dir)?;
+    let adopted = plan.issue.get("work_binding").is_some();
     for (path, content) in &plan.execution.files {
         let path = Path::new(path);
         if let Some(parent) = path.parent() {
@@ -235,11 +261,22 @@ fn write_files(
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
+            // A file (including a symlink) can appear after preflight.
+            .create_new(adopted)
             .truncate(false)
             .mode(0o600)
-            .open(path)?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        file.set_len(0)?;
+            .open(path)
+            .map_err(|error| {
+                if adopted && error.kind() == std::io::ErrorKind::AlreadyExists {
+                    adapter_collision(path)
+                } else {
+                    Error::from(error)
+                }
+            })?;
+        if !adopted {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.set_len(0)?;
+        }
         file.write_all(content.as_bytes())?;
         if checkout.is_some()
             && plan.workspace.cwd != paths.session_dir
@@ -256,7 +293,7 @@ fn write_files(
 
 /// A bounded selection summary: never serialize rendered prompts or provenance here.
 fn receipt(plan: &RunPlan, identity: &Value, status: &str, delivery: &str) -> Value {
-    json!({
+    let mut data = json!({
         "issue": plan.issue["id"],
         "repository": plan.issue["repository"],
         "run_id": identity["run_id"],
@@ -280,7 +317,13 @@ fn receipt(plan: &RunPlan, identity: &Value, status: &str, delivery: &str) -> Va
         "status": status,
         "briefing_delivery": delivery,
         "warnings": [],
-    })
+    });
+    if let Some(binding) = plan.issue.get("work_binding") {
+        data["branch"] = identity["branch"].clone();
+        data["work_binding"] = binding.clone();
+        data["fresh_verification_required"] = json!(true);
+    }
+    data
 }
 
 #[derive(Default)]
@@ -294,7 +337,7 @@ struct Admission<'a> {
 #[derive(Clone, Copy)]
 struct Browser<'a> {
     destination: Option<&'a Destination>,
-    approval: Option<&'a str>,
+    approval: Option<(&'a str, &'a BrowserLaunch)>,
 }
 
 pub(crate) fn browser_preview(
@@ -309,16 +352,67 @@ pub(crate) fn browser_preview(
     .run(env, store, &request.issue, request.note.as_deref())
 }
 
+// Browser approval includes notes and dependencies, not just lifecycle changes.
+#[derive(PartialEq, serde::Serialize)]
+enum Revision {
+    Browser(String),
+    Lifecycle(i64),
+}
+
+/// A resolver result is valid only for this issue snapshot, including the
+/// absence of adopted work. Dispatch still recompiles under the current policy.
+pub(crate) struct BrowserLaunch {
+    revision: Revision,
+    // The binding pins directory identity and resolver bytes. Its original
+    // observed_head is historical; carry the head actually validated now.
+    adopted: Option<(WorkBinding, String)>,
+}
+
 pub(crate) fn browser_launch(
     env: &Env,
     store: &trk_core::Store,
     request: &Launch,
-) -> Result<Value> {
-    Browser {
-        destination: Some(&request.destination),
-        approval: Some(&request.approval),
+) -> Result<BrowserLaunch> {
+    let id = &request.issue;
+    let (revision, binding, issue) = store.read(Some(env.actor()?), |c| {
+        let issue = trk_app::detail(
+            c,
+            id,
+            With {
+                deps: true,
+                ..Default::default()
+            },
+        )?;
+        require_ready(&issue)?;
+        let revision = Revision::Browser(trk_app::issues::revision(c, &issue)?);
+        let binding = c.work_binding(id)?;
+        Ok((revision, binding, issue))
+    })?;
+    let adopted = if let Some(binding) = binding {
+        let issue = json!(issue);
+        let selected = env.for_issue(&issue)?;
+        let env = selected.as_ref().unwrap_or(env);
+        let head = crate::adopt::validate_launch(env, &issue, &binding, false, None)?;
+        Some((binding, head))
+    } else {
+        None
+    };
+    Ok(BrowserLaunch { revision, adopted })
+}
+
+impl BrowserLaunch {
+    pub(crate) fn dispatch(
+        self,
+        env: &Env,
+        store: &trk_core::Store,
+        request: &Launch,
+    ) -> Result<Value> {
+        Browser {
+            destination: Some(&request.destination),
+            approval: Some((&request.approval, &self)),
+        }
+        .run(env, store, &request.issue, request.note.as_deref())
     }
-    .run(env, store, &request.issue, request.note.as_deref())
 }
 
 impl Browser<'_> {
@@ -369,7 +463,7 @@ fn stale_preview() -> Error {
 fn approval(
     env: &Env,
     uuid: &str,
-    revision: i64,
+    revision: &Revision,
     plan: &RunPlan,
     identity: &Value,
     launcher: &Launcher,
@@ -437,11 +531,12 @@ struct Proposal<'a> {
     id: &'a str,
     sponsor: &'a str,
     admission: Admission<'a>,
-    revision: i64,
+    revision: Revision,
     launch_id: Uuid,
     uuid: String,
     repository: Option<Repository>,
     paths: RunPaths<'a>,
+    binding: Option<WorkBinding>,
     branch: Option<String>,
     base: String,
     binary: PathBuf,
@@ -472,7 +567,7 @@ fn execute(
     admission: Admission<'_>,
 ) -> Result<Out> {
     let browser = admission.browser;
-    let queue_replacement = matches!(&admission.replacement, Some(Replacement::Queue(_)));
+    let queue_replacement = matches!(&admission.replacement, Some(Replacement::Queue(..)));
     let sponsor = if queue_replacement {
         trk_core::wake::QUEUE_WAKE_ACTOR
     } else {
@@ -482,7 +577,7 @@ fn execute(
     // Opening a second source reader can create sidecars before validation;
     // raw snapshot file descriptors can release another Store's POSIX locks.
     // This read transaction ends before compilation, claims or external work.
-    let (mut issue, epics, revision) = read_store.read(Some(sponsor), |c| {
+    let (mut issue, epics, revision, binding, branch) = read_store.read(Some(sponsor), |c| {
         let issue = trk_app::detail(
             c,
             id,
@@ -492,11 +587,43 @@ fn execute(
                 ..Default::default()
             },
         )?;
-        if browser.is_some() {
+        let revision = if browser.is_some() {
             require_ready(&issue)?;
-        }
-        Ok((json!(issue), c.epics(false)?, c.issue_revision(id)?))
+            Revision::Browser(trk_app::issues::revision(c, &issue)?)
+        } else {
+            Revision::Lifecycle(c.issue_revision(id)?)
+        };
+        let binding = c.work_binding(id)?;
+        let original = admission
+            .replacement
+            .as_ref()
+            .and_then(|r| r.previous().run_id.as_deref());
+        let branch = if let Some(binding) = &binding {
+            if original.is_some()
+                && recorded_branch(c, id, original)?.as_ref() != Some(&binding.branch)
+            {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "replacement would change the original run's branch",
+                )
+                .with_issue(id)
+                .with_hint("inspect the original run and adopted work before retrying"));
+            }
+            Some(binding.branch.clone())
+        } else if issue.repository.is_some() {
+            Some(recorded_branch(c, id, original)?.unwrap_or_else(|| issue_branch(id)))
+        } else {
+            None
+        };
+        Ok((json!(issue), c.epics(false)?, revision, binding, branch))
     })?;
+    let approved = browser.and_then(|request| request.approval);
+    if let Some((_, resolved)) = approved
+        && (resolved.revision != revision
+            || resolved.adopted.as_ref().map(|(binding, _)| binding) != binding.as_ref())
+    {
+        return Err(stale_preview().with_issue(id));
+    }
     let repository = issue
         .get("repository")
         .filter(|v| !v.is_null())
@@ -511,37 +638,25 @@ fn execute(
         None
     };
     let env = selected_env.as_ref().unwrap_or(env);
-    let config = &env.schema2;
-    let submitted = browser.and_then(|request| request.approval);
-    let launch_id = match submitted {
-        Some(token) => token
+    if let Some(binding) = &binding {
+        issue["work_binding"] = json!(binding);
+    }
+    let launch_id = match approved {
+        Some((token, _)) => token
             .split_once(':')
             .and_then(|(id, _)| Uuid::parse_str(id).ok())
             .ok_or_else(stale_preview)?,
         None => Uuid::new_v4(),
     };
     let uuid = launch_id.to_string();
-    let paths = env.loc.run_paths(
-        config,
+    let (paths, base) = launch_workspace(
+        env,
         id,
         repository.as_ref().map(|repo| repo.id.as_str()),
         &uuid,
+        binding.as_ref(),
     )?;
     check_session_root(&paths.session_dir)?;
-    let worktree = paths
-        .repository
-        .as_ref()
-        .map(|repo| repo.worktree.as_path());
-    let branch = worktree
-        .map(|_| {
-            let original = admission
-                .replacement
-                .as_ref()
-                .and_then(|r| r.previous().run_id.as_deref());
-            read_store.read(Some(sponsor), |c| issue_branch_binding(c, id, original))
-        })
-        .transpose()?
-        .map(|recorded| recorded.unwrap_or_else(|| issue_branch(id)));
     let proposal = Proposal {
         env,
         args,
@@ -553,19 +668,47 @@ fn execute(
         uuid,
         repository,
         paths,
+        binding,
         branch,
-        base: env.base(),
+        base,
         binary: PathBuf::from(trk_bin()),
     };
     let mut prepared = proposal.compile(read_store, &mut issue, &epics)?;
+    let validated_head;
+    let adopted = if let Some((_, resolved)) = approved {
+        resolved
+            .adopted
+            .as_ref()
+            .map(|(binding, head)| (binding, head.as_str()))
+    } else if let Some(binding) = &proposal.binding {
+        let delivered = match &proposal.admission.replacement {
+            Some(Replacement::Queue(_, delivery)) => *delivery,
+            _ => None,
+        };
+        validated_head = crate::adopt::validate_launch(
+            env,
+            &issue,
+            binding,
+            proposal.admission.replacement.is_some(),
+            delivered,
+        )?;
+        Some((binding, validated_head.as_str()))
+    } else {
+        None
+    };
+    if adopted.is_some() {
+        check_adapter_paths(&prepared.plan, &proposal.paths.session_dir)?;
+    }
     let (mut identity, reuse_worktree, reuse) = proposal.workspace(&prepared)?;
     if let Some(preview) = proposal.preflight(&mut prepared, &mut identity, reuse)? {
+        read_store.read(Some(sponsor), |c| proposal.check_binding(c, &prepared.plan))?;
         return Ok(preview);
     }
     proposal.start(
         prepared,
         identity,
         reuse_worktree,
+        adopted,
         issue["title"].as_str().unwrap_or_default(),
     )
 }
@@ -770,6 +913,24 @@ impl Proposal<'_> {
         plan.workspace.worktree.as_ref().and(self.branch.as_deref())
     }
 
+    fn check_binding(&self, c: &trk_core::Ctx<'_>, plan: &RunPlan) -> Result<()> {
+        if let Revision::Browser(expected) = &self.revision {
+            trk_app::issues::checked_issue(c, self.id, expected)?;
+        }
+        if c.work_binding(self.id)? != self.binding {
+            return Err(Error::new(
+                Code::StaleIssue,
+                "adopted work changed while preparing the launch",
+            )
+            .with_issue(self.id)
+            .with_hint("inspect the new binding and preview the launch again"));
+        }
+        if let (Some(repository), Some(branch)) = (&self.repository, self.branch_for(plan)) {
+            c.check_branch_owner(self.id, &repository.id, branch)?;
+        }
+        Ok(())
+    }
+
     fn workspace(&self, prepared: &Prepared) -> Result<(Value, bool, bool)> {
         let Prepared {
             actor,
@@ -779,7 +940,7 @@ impl Proposal<'_> {
         } = prepared;
         let (env, id, sponsor) = (self.env, self.id, self.sponsor);
         let replacement = &self.admission.replacement;
-        let queue_replacement = matches!(replacement, Some(Replacement::Queue(_)));
+        let queue_replacement = matches!(replacement, Some(Replacement::Queue(..)));
         let checkout = self.paths.repository.as_ref().map(|repo| repo.primary);
         if let Some(old) = replacement
             .as_ref()
@@ -801,7 +962,21 @@ impl Proposal<'_> {
             "restore the original issue worktree routing before retrying; no worktree was moved",
         ));
         }
-        let reuse_worktree = queue_replacement && plan.workspace.worktree.is_some();
+        if let Some(binding) = &self.binding
+            && (plan.workspace.worktree.as_deref() != Some(Path::new(&binding.worktree))
+                || plan.workspace.cwd != Path::new(&binding.worktree)
+                || plan.base.as_deref() != Some(binding.base.as_str())
+                || self.branch_for(plan) != Some(binding.branch.as_str()))
+        {
+            return Err(Error::new(
+                Code::InvalidState,
+                "compiled launch does not match the adopted workspace",
+            )
+            .with_issue(id)
+            .with_hint("review the issue workflow and adopted binding before launching"));
+        }
+        let reuse_worktree =
+            self.binding.is_some() || (queue_replacement && plan.workspace.worktree.is_some());
         if reuse_worktree
             && replacement
                 .as_ref()
@@ -960,7 +1135,7 @@ impl Proposal<'_> {
                     approval(
                         env,
                         &self.uuid,
-                        self.revision,
+                        &self.revision,
                         plan,
                         identity,
                         launcher,
@@ -968,7 +1143,7 @@ impl Proposal<'_> {
                     )
                 })
                 .transpose()?;
-            if !args.dry_run && request.approval != token.as_deref() {
+            if !args.dry_run && request.approval.map(|(token, _)| token) != token.as_deref() {
                 return Err(stale_preview().with_issue(id));
             }
             if let Some(launcher) = selected.as_ref() {
@@ -1055,7 +1230,7 @@ impl Proposal<'_> {
 
     fn reservation(&self) -> Option<&trk_core::execution::Execution> {
         self.admission.replacement.as_ref().map(|r| match r {
-            Replacement::Queue(request) => request.execution,
+            Replacement::Queue(request, _) => request.execution,
             Replacement::Human { execution, .. } => *execution,
         })
     }
@@ -1065,6 +1240,7 @@ impl Proposal<'_> {
         prepared: Prepared,
         mut identity: Value,
         reuse_worktree: bool,
+        adopted: Option<(&WorkBinding, &str)>,
         title: &str,
     ) -> Result<Out> {
         let (env, args, id) = (self.env, self.args, self.id);
@@ -1085,6 +1261,23 @@ impl Proposal<'_> {
             // Both reservation and the irreversible launching boundary must
             // survive power loss before an external launcher can observe the run.
             store.conn().pragma_update(None, "synchronous", "FULL")?;
+        }
+        if let Some((binding, head)) = adopted {
+            crate::adopt::recheck_launch(
+                env,
+                self.repository.as_ref().ok_or_else(stale_preview)?,
+                &plan.gates,
+                binding,
+                head,
+                self.admission.replacement.is_some(),
+            )
+            .map_err(|error| {
+                if self.admission.browser.is_some() {
+                    stale_preview().with_issue(id)
+                } else {
+                    error.with_issue(id)
+                }
+            })?;
         }
         let (run, attempt) = self.reserve(
             &mut store,
@@ -1170,8 +1363,7 @@ impl Proposal<'_> {
         selected: Option<&Launcher>,
         snapshot: &Value,
     ) -> Result<(RunRecord, Option<WorkerAttempt>)> {
-        let (id, sponsor, revision, launch_id) =
-            (self.id, self.sponsor, self.revision, self.launch_id);
+        let (id, sponsor, launch_id) = (self.id, self.sponsor, self.launch_id);
         let (worker, selection_query) = (self.admission.worker, self.admission.selection_query);
         let reservation = self.reservation();
         let claim_opts = ClaimOpts {
@@ -1193,8 +1385,12 @@ impl Proposal<'_> {
         let mut attempt = None;
         let run = store.write(actor, false, |c| {
             crate::query::revalidate(c, id, selection_query)?;
+            self.check_binding(c, plan)?;
             let current = c.issue(id)?;
-            if current.state == State::Open && c.issue_revision(id)? != revision {
+            if let Revision::Lifecycle(revision) = self.revision
+                && current.state == State::Open
+                && c.issue_revision(id)? != revision
+            {
                 return Err(Error::new(
                     Code::InvalidState,
                     "issue changed while preparing the launch",
@@ -1259,7 +1455,7 @@ impl Proposal<'_> {
                         attempt =
                             c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
                     }
-                    Replacement::Queue(request) => {
+                    Replacement::Queue(request, _) => {
                         attempt = c.claim_replacing_gate_wait(request, note, claim_opts)?;
                     }
                 }
@@ -1538,11 +1734,24 @@ impl Proposal<'_> {
         if self.args.full {
             data = json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot});
         }
-        Ok(Out::Text(
-            format!(
-                "Started {agent_name} ({harness_name}) on {id} in terminal {terminal}\n  cwd {cwd}"
-            ),
-            data,
-        ))
+        let mut text = format!(
+            "Started {agent_name} ({harness_name}) on {id} in terminal {terminal}\n  cwd {cwd}"
+        );
+        if let Some(binding) = &self.binding {
+            let _ = write!(
+                text,
+                "\n  Adopted {}:{} → {}:{} (revision {})",
+                binding.source_repository,
+                binding.branch,
+                binding.destination_repository,
+                binding.base,
+                binding.revision
+            );
+            if let Some(target) = &binding.target {
+                let _ = write!(text, "\n  {} {}", target.label, target.reference);
+            }
+            text.push_str("\n  Fresh verification required.");
+        }
+        Ok(Out::Text(text, data))
     }
 }
